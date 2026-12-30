@@ -135,10 +135,13 @@ pub fn category_badge(cx: &mut UiContext<'_>, category: Category, size: f32, the
     .border(theme.hairline_width, theme.tint_on_surface(category.color(), 0x44));
 }
 
-/// The width a name keeps beside an amount. Where large type leaves less, the amount goes to the next line. Pressed to
-/// nothing, the name would have a letter in each line, or none. At the usual size an amount of five figures still fits
-/// beside it on the narrowest phone.
-pub const NAME_WIDTH: f32 = 96.0;
+/// The width a name keeps beside an amount: about ten letters, however large the type. Where less is left, the amount goes to
+/// the next line. Pressed to nothing, the name would have a letter in each line, or none. At the usual size an amount of
+/// five figures still fits beside it on the narrowest phone.
+#[must_use]
+pub fn name_width(viewport: Viewport) -> f32 {
+    (96.0 * viewport.font_scale).clamp(96.0, 190.0)
+}
 
 /// One line of a transactions list: who, what, when, how much.
 ///
@@ -153,6 +156,7 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
         format!("{} · {}", category.label(), short_date(date))
     };
     let name = format!("{merchant}, {}, {}", money(amount, &currency), short_date(date));
+    let name_room = name_width(cx.viewport());
     cx.hstack(move |cx| {
         category_badge(cx, category, 40.0, theme);
         cx.vstack(move |cx| {
@@ -160,7 +164,7 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
             cx.text(subtitle).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(1);
         })
         .gap(2.0)
-        .width(Dimension::Px(NAME_WIDTH))
+        .width(Dimension::Px(name_room))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
         cx.vstack(move |cx| {
@@ -192,13 +196,13 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
 /// told when the filter changes them.
 pub type Rows = Signal<Rc<Vec<Transaction>>>;
 
-/// Whether an amount of five figures leaves a name less than [`NAME_WIDTH`] in a row of a list. A recycled row cannot wrap
+/// Whether an amount of five figures leaves a name less than [`name_width`] in a row of a list. A recycled row cannot wrap
 /// by itself: its height is given before it is laid out.
 fn stacks_amounts(viewport: Viewport) -> bool {
     // The margins of the screen and of the row, the badge, and the gaps on both sides of the name.
     let beside_the_badge = viewport.width - 120.0;
     let amount = 100.0 * viewport.font_scale;
-    beside_the_badge - amount < NAME_WIDTH
+    beside_the_badge - amount < name_width(viewport)
 }
 
 /// How high a [`transaction_cell`] is. A recycled list has to know before a row is laid out, and a row grows with the
@@ -231,6 +235,8 @@ pub fn transaction_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows
     let theme = app.theme;
     let row = move |i: usize| rows.with(|rows| rows.get(i).cloned());
     let is_stacked = stacks_amounts(cx.viewport());
+    // The card fills the height the list gives it. Real type is lower than what the list reckons with.
+    let height = transaction_cell_height(cx.viewport());
 
     cx.hstack(move |cx| {
         cx.zstack(move |cx| {
@@ -280,7 +286,7 @@ pub fn transaction_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows
     .gap(theme.m)
     .align_items(Align::Center)
     .padding(Theme::inset_vh(theme.s, theme.m))
-    .min_height(Dimension::Px(64.0))
+    .min_height(Dimension::Px(height))
     .width(Dimension::Percent(100.0))
     .corner_radius(theme.radius_card)
     // Spoken as one item — "Tesco, Groceries · 12 Dec, -24.10" — from the three texts above, not
@@ -305,6 +311,7 @@ pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: 
         (account.id, account.name.clone(), account.kind, account.last4.clone(), account.balance);
     let color = tint(account.tint, theme);
     let label = format!("{name}, {}", money(balance, &currency));
+    let name_room = name_width(cx.viewport());
     cx.hstack(move |cx| {
         cx.zstack(move |cx| {
             Icon::system(kind.symbol(), 20.0, color).mount(cx);
@@ -320,7 +327,7 @@ pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: 
             cx.text(format!("•••• {last4}")).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
         })
         .gap(2.0)
-        .width(Dimension::Px(NAME_WIDTH))
+        .width(Dimension::Px(name_room))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
         cx.text(money(balance, &currency)).text_style(

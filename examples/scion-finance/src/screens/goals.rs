@@ -6,7 +6,7 @@ use crate::data::Day;
 use crate::domain::{money as typed_money, recurrence};
 use crate::format::{compact_money, long_date, money, month_title, relative_day, short_date};
 use crate::routes::Route;
-use crate::ui::{App, NAME_WIDTH, category_badge, nothing_here, section_heading, tint, transaction_row};
+use crate::ui::{App, category_badge, name_width, nothing_here, section_heading, tint, transaction_row};
 
 /// 22 — every savings goal, as a ring and a bar.
 pub fn goals(cx: &mut UiContext<'_>, app: App) {
@@ -27,8 +27,7 @@ pub fn goals(cx: &mut UiContext<'_>, app: App) {
         card(cx, theme, move |cx| {
             cx.text("Put aside").text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06));
             cx.text(format!("{} of {}", money(saved, &summary_unit), money(target, &summary_unit)))
-                .text_style(TextStyle::title(theme).weight(800).tabular())
-                .max_lines(1);
+                .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6));
             progress_bar(cx, if target > 0 { saved as f32 / target as f32 } else { 0.0 }, theme);
         })
         .gap(theme.s);
@@ -57,8 +56,7 @@ pub fn goals(cx: &mut UiContext<'_>, app: App) {
                         .gap(theme.xs)
                         .align_items(Align::Center);
                         cx.text(format!("{} of {}", money(amount_saved, &unit), money(amount_target, &unit)))
-                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular())
-                            .max_lines(1);
+                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
                         cx.text(format!("by {}", short_date(due)))
                             .text_style(TextStyle::caption(theme).color(theme.ink_muted));
                     })
@@ -133,8 +131,7 @@ pub fn goal_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                 .align_items(Align::Center)
                 .max_width(Dimension::Percent(100.0));
                 cx.text(format!("{} of {}", money(saved_now, &hero_unit), money(target, &hero_unit)))
-                    .text_style(TextStyle::body(theme).color(theme.ink_secondary).tabular())
-                    .max_lines(1);
+                    .text_style(TextStyle::body(theme).color(theme.ink_secondary).tabular());
             })
             .gap(theme.s)
             .align_items(Align::Center)
@@ -356,6 +353,7 @@ pub fn recurring(cx: &mut UiContext<'_>, app: App) {
                 }),
             ];
             let label = format!("{name}, {} {}", money(amount, &unit), period.label());
+            let name_room = name_width(cx.viewport());
             swipe_action_row(cx, actions, theme, move |cx| {
                 card(cx, theme, move |cx| {
                     cx.hstack(move |cx| {
@@ -370,7 +368,7 @@ pub fn recurring(cx: &mut UiContext<'_>, app: App) {
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                         })
                         .gap(2.0)
-                        .width(Dimension::Px(NAME_WIDTH))
+                        .width(Dimension::Px(name_room))
                         .flex_grow(1.0)
                         .min_width(Dimension::Px(0.0));
                         cx.vstack(move |cx| {

@@ -7,7 +7,7 @@ use crate::domain::report;
 use crate::domain::search::Filter;
 use crate::format::{compact_money, delta_percent, money, month_title, percent};
 use crate::routes::Route;
-use crate::ui::{App, NAME_WIDTH, category_badge, nothing_here, section_heading, transaction_row};
+use crate::ui::{App, category_badge, name_width, nothing_here, section_heading, transaction_row};
 
 /// 16 — the month's spending, by share and by size.
 pub fn analytics(cx: &mut UiContext<'_>, app: App) {
@@ -76,6 +76,7 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
     section_heading(cx, "BY CATEGORY", theme, None);
     let rows = by_category.clone();
     let row_unit = unit.clone();
+    let name_room = name_width(cx.viewport());
     card(cx, theme, move |cx| {
         for (index, (category, amount)) in rows.iter().enumerate() {
             if index > 0 {
@@ -93,7 +94,7 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
                     })
                     .gap(2.0)
-                    .width(Dimension::Px(NAME_WIDTH))
+                    .width(Dimension::Px(name_room))
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                     cx.text(money(amount, &unit))
@@ -187,6 +188,8 @@ pub fn category_detail(cx: &mut UiContext<'_>, app: App, category: Category) {
     super::pushed(cx, app, category.label(), move |cx| {
         let unit = currency.clone();
         let summary_unit = unit.clone();
+        // What "$112.92" needs. Where large type leaves less beside the pill, the pill goes below.
+        let headline_room = (88.0 * cx.viewport().font_scale).min(230.0);
         card(cx, theme, move |cx| {
             cx.hstack(move |cx| {
                 category_badge(cx, category, 48.0, theme);
@@ -194,11 +197,12 @@ pub fn category_detail(cx: &mut UiContext<'_>, app: App, category: Category) {
                 let pill = compact_money(average, &summary_unit);
                 cx.vstack(move |cx| {
                     cx.text(headline)
-                        .text_style(TextStyle::title(theme).weight(800).tabular())
+                        .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6))
                         .max_lines(1);
                     cx.text("this month").text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                 })
                 .gap(2.0)
+                .width(Dimension::Px(headline_room))
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
                 status_pill(
@@ -208,6 +212,7 @@ pub fn category_detail(cx: &mut UiContext<'_>, app: App, category: Category) {
                     theme,
                 );
             })
+            .flex_wrap(true)
             .gap(theme.m)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
@@ -276,17 +281,23 @@ pub fn cash_flow(cx: &mut UiContext<'_>, app: App) {
     super::pushed(cx, app, "Cash flow", move |cx| {
         let unit = currency.clone();
         let tile_unit = unit.clone();
+        // What "$9.5k" needs with the tile's padding. Where three do not fit side by side the last goes below.
+        let tile = 32.0 + (76.0 * cx.viewport().font_scale).min(240.0);
         cx.hstack(move |cx| {
             stat_tile(cx, "In", compact_money(total_in, &tile_unit), theme)
+                .width(Dimension::Px(tile))
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
             stat_tile(cx, "Out", compact_money(total_out, &tile_unit), theme)
+                .width(Dimension::Px(tile))
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
             stat_tile(cx, "Kept", compact_money(total_in - total_out, &tile_unit), theme)
+                .width(Dimension::Px(tile))
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
         })
+        .flex_wrap(true)
         .gap(theme.s)
         .width(Dimension::Percent(100.0));
 
@@ -301,6 +312,7 @@ pub fn cash_flow(cx: &mut UiContext<'_>, app: App) {
 
         section_heading(cx, "MONTH BY MONTH", theme, None);
         let table_unit = unit.clone();
+        let name_room = name_width(cx.viewport());
         card(cx, theme, move |cx| {
             for (index, (month, earned, spent)) in flow.iter().enumerate() {
                 if index > 0 {
@@ -311,9 +323,9 @@ pub fn cash_flow(cx: &mut UiContext<'_>, app: App) {
                 cx.hstack(move |cx| {
                     cx.text(month_title(*month))
                         .text_style(TextStyle::body(theme).weight(600))
+                        .width(Dimension::Px(name_room))
                         .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0))
-                        .max_lines(1);
+                        .min_width(Dimension::Px(0.0));
                     status_pill(
                         cx,
                         money(kept, &unit),
@@ -321,6 +333,7 @@ pub fn cash_flow(cx: &mut UiContext<'_>, app: App) {
                         theme,
                     );
                 })
+                .flex_wrap(true)
                 .gap(theme.s)
                 .align_items(Align::Center)
                 .padding(Theme::inset_vh(theme.s, theme.m))

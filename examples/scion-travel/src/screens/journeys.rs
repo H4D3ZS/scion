@@ -61,6 +61,8 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
                 money(budget, &currency)
             );
             let spoken = format!("{name}, {range}, {}", countdown(until));
+            // Where large type leaves the line less than this beside "3/11 packed", that goes below it.
+            let line_room = (190.0 * cx.viewport().font_scale).clamp(190.0, 300.0);
             cx.vstack(move |cx| {
                 cx.zstack(move |cx| {
                     plate(cx, cover, &alt, theme).a11y_hidden(true);
@@ -93,14 +95,15 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
                 cx.hstack(move |cx| {
                     cx.text(line)
                         .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                        .flex_grow(1.0)
-                        .max_lines(2);
+                        .width(Dimension::Px(line_room))
+                        .flex_grow(1.0);
                     if total > 0 {
                         cx.text(format!("{packed}/{total} packed"))
                             .text_style(TextStyle::caption(theme).weight(700).color(theme.accent))
                             .max_lines(1);
                     }
                 })
+                .flex_wrap(true)
                 .gap(theme.s)
                 .align_items(Align::Center)
                 .width(Dimension::Percent(100.0));
@@ -159,10 +162,14 @@ pub fn journey(cx: &mut UiContext<'_>, app: App, id: u32) {
         move |cx| {
             super::column(cx, theme, move |cx| {
                 cx.hstack(move |cx| {
-                    StatTile::new("Days", day_count.to_string(), theme).icon("calendar").mount(cx);
-                    StatTile::new("Stops", stops.to_string(), theme).icon("mappin").mount(cx);
-                    StatTile::new("Travelling", travellers.to_string(), theme).icon("person.2").mount(cx);
+                    let tile = crate::ui::tile_width(cx.viewport());
+                    for (label, figure, symbol) in
+                        [("Days", day_count.to_string(), "calendar"), ("Stops", stops.to_string(), "mappin"), ("Travelling", travellers.to_string(), "person.2")]
+                    {
+                        StatTile::new(label, figure, theme).icon(symbol).mount(cx).width(tile).flex_grow(1.0);
+                    }
                 })
+                .flex_wrap(true)
                 .gap(theme.s)
                 .width(Dimension::Percent(100.0));
 
@@ -673,16 +680,19 @@ pub fn budget(cx: &mut UiContext<'_>, app: App, id: u32) {
                 let plan_share = planned as f32 / biggest as f32;
                 let line = format!("{} of {}", money(spent, &currency), money(planned, &currency));
                 let spoken = format!("{name}: {line}");
+                let name_room = (110.0 * cx.viewport().font_scale).clamp(110.0, 220.0);
                 cx.vstack(move |cx| {
                     cx.hstack(move |cx| {
                         cx.text(name)
                             .text_style(TextStyle::body(theme).weight(600))
+                            .width(Dimension::Px(name_room))
                             .flex_grow(1.0)
                             .max_lines(1);
                         cx.text(line)
                             .text_style(TextStyle::caption(theme).tabular().color(theme.ink_secondary))
                             .max_lines(1);
                     })
+                    .flex_wrap(true)
                     .gap(theme.s)
                     .align_items(Align::Center)
                     .width(Dimension::Percent(100.0));

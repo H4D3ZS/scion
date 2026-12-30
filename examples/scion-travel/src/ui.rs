@@ -323,10 +323,19 @@ pub fn rail_card(cx: &mut UiContext<'_>, app: App, city: &City, width: f32) {
         .gap(theme.s);
 }
 
+/// The width of one of three small tiles: three in a row at the usual size on an ordinary phone, and fewer where the type is larger, so
+/// that "Travelling" stays one word.
+#[must_use]
+pub fn tile_width(viewport: Viewport) -> Dimension {
+    Dimension::Px(32.0 + (76.0 * viewport.font_scale).clamp(76.0, 230.0))
+}
+
 /// One cell of a facts strip: a symbol, what it is, and what it says.
 pub fn fact(cx: &mut UiContext<'_>, symbol: &str, label: &str, value: &str, theme: Theme) {
     let (symbol, label, value) = (symbol.to_string(), label.to_string(), value.to_string());
     let spoken = format!("{label}: {value}");
+    // Three stand side by side at the usual size. With larger type the row wraps: a price without its end is another price.
+    let room = (84.0 * cx.viewport().font_scale).clamp(84.0, 200.0);
     cx.vstack(move |cx| {
         Icon::system(symbol, 18.0, theme.accent).mount(cx).a11y_hidden(true);
         cx.text(value).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
@@ -335,6 +344,7 @@ pub fn fact(cx: &mut UiContext<'_>, symbol: &str, label: &str, value: &str, them
             .max_lines(2);
     })
     .gap(theme.xs)
+    .width(Dimension::Px(room))
     .flex_grow(1.0)
     .min_width(Dimension::Px(0.0))
     .padding(Theme::inset_vh(theme.m, theme.s))

@@ -33,8 +33,8 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
                         money(overall.spent, &summary_unit),
                         money(overall.cap, &summary_unit)
                     ))
-                    .text_style(TextStyle::title(theme).weight(800).tabular())
-                    .max_lines(1);
+                    // Two amounts may stand in two lines, and neither of them is cut.
+                    .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6));
                 })
                 .gap(2.0)
                 .flex_grow(1.0)
@@ -170,8 +170,7 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                 category_badge(cx, category, 48.0, theme);
                 cx.vstack(move |cx| {
                     cx.text(format!("{used} of {cap}"))
-                        .text_style(TextStyle::title(theme).weight(800).tabular())
-                        .max_lines(1);
+                        .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6));
                     cx.text(format!("{set_as} · day {} of {days}", today.day))
                         .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                 })

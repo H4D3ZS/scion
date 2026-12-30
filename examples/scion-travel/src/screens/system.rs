@@ -50,8 +50,7 @@ pub fn documents(cx: &mut UiContext<'_>, app: App) {
                     cx.vstack(move |cx| {
                         cx.text(title).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
                         cx.text(format!("{kind} \u{b7} {reference}"))
-                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                            .max_lines(1);
+                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                     })
                     .gap(2.0)
                     // What a name keeps beside the pill. Where large type leaves less, the pill goes to the next line.
@@ -308,10 +307,14 @@ pub fn traveller(cx: &mut UiContext<'_>, app: App) {
         .width(Dimension::Percent(100.0));
 
         cx.hstack(move |cx| {
-            StatTile::new("Countries", visited_count.to_string(), theme).icon("globe").mount(cx);
-            StatTile::new("Saved", saved.to_string(), theme).icon("bookmark").mount(cx);
-            StatTile::new("Days planned", planned_days.to_string(), theme).icon("calendar").mount(cx);
+            let tile = crate::ui::tile_width(cx.viewport());
+            for (label, figure, symbol) in
+                [("Countries", visited_count.to_string(), "globe"), ("Saved", saved.to_string(), "bookmark"), ("Days planned", planned_days.to_string(), "calendar")]
+            {
+                StatTile::new(label, figure, theme).icon(symbol).mount(cx).width(tile).flex_grow(1.0);
+            }
         })
+        .flex_wrap(true)
         .gap(theme.s)
         .width(Dimension::Percent(100.0));
 

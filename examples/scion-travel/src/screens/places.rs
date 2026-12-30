@@ -64,12 +64,14 @@ pub fn country(cx: &mut UiContext<'_>, app: App, id: u32) {
                         fact(cx, "text.bubble", "Language", &language, theme);
                         fact(cx, "banknote", "Currency", &currency, theme);
                     })
+                    .flex_wrap(true)
                     .width(Dimension::Percent(100.0));
                     divider(cx, theme);
                     cx.hstack(move |cx| {
                         fact(cx, season.symbol(), "Best season", season.months(), theme);
                         fact(cx, "wallet.pass", "A day costs", &money(budget.per_day(), &unit), theme);
                     })
+                    .flex_wrap(true)
                     .width(Dimension::Percent(100.0));
                 })
                 .gap(0.0)
@@ -172,6 +174,7 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
                         fact(cx, "calendar", "Worth", &days(ideal), theme);
                         fact(cx, "wallet.pass", "A day", &money(cost, &unit), theme);
                     })
+                    .flex_wrap(true)
                     .width(Dimension::Percent(100.0));
                 })
                 .gap(0.0)
@@ -337,6 +340,7 @@ pub fn attraction(cx: &mut UiContext<'_>, app: App, id: u32) {
                         fact(cx, "clock", "Allow", &duration(minutes), theme);
                         fact(cx, "ticket", "Entry", &entry_price(price, &unit), theme);
                     })
+                    .flex_wrap(true)
                     .width(Dimension::Percent(100.0));
                     divider(cx, theme);
                     key_value_row(cx, "Open", hours, false, theme);

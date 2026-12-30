@@ -8,8 +8,7 @@ use crate::domain::search::Filter;
 use crate::format::{compact_money, long_date, money, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, NAME_WIDTH, account_row, budget_bar, category_badge, nothing_here, section_heading, tint,
-    transaction_row,
+    App, account_row, budget_bar, category_badge, name_width, nothing_here, section_heading, tint, transaction_row,
 };
 
 /// 6 — net worth, what this month looks like, and what just happened.
@@ -86,6 +85,10 @@ fn net_worth_card(cx: &mut UiContext<'_>, app: App, currency: &str) {
     let spent = store.spent_in(month);
     let earned = store.earned_in(month);
     let net = earned - spent;
+    // The figure grows with the type, up to the role's own limit, and never past the card.
+    let size = theme.title + 12.0;
+    let digits = money(store.net_worth(), &unit).chars().count().max(10) as f32;
+    let widest = (cx.viewport().usable_width() - 64.0) / (0.65 * size * digits);
     let _hero = card(cx, theme, move |cx| {
         cx.text("Net worth").text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06));
         animated_counter(
@@ -96,7 +99,7 @@ fn net_worth_card(cx: &mut UiContext<'_>, app: App, currency: &str) {
             // did not hold the number to 44pt — it replaced the display role's own 1.35 cap with a
             // 44x one, letting the net worth scale the full 2.0 and crowd the card. Leaving the
             // role's cap in place is what was meant.
-            TextStyle::display(theme).weight(800).size(theme.title + 12.0),
+            TextStyle::display(theme).weight(800).size(size).max_scale(widest.clamp(1.0, 1.35)),
         )
         .max_lines(1);
         cx.hstack(move |cx| {
@@ -143,6 +146,9 @@ fn month_row(cx: &mut UiContext<'_>, app: App, currency: &str) {
     let ring = cx.create_signal(share);
     ring.set(share);
     let percent = (share * 100.0).round() as i32;
+    // What "$12.3k" needs with the tile's padding. Where two of them do not fit beside the ring they go below it, and below each
+    // other after that: a figure that is cut is another figure.
+    let tile = 32.0 + (80.0 * cx.viewport().font_scale).min(180.0);
     cx.hstack(move |cx| {
         cx.vstack(move |cx| {
             progress_ring(cx, ring, 72.0, "", theme);
@@ -153,6 +159,7 @@ fn month_row(cx: &mut UiContext<'_>, app: App, currency: &str) {
         // Spoken as "Spent, $1,240" from the tile's own two texts. A tile that announces itself as
         // a button and then says nothing is the single most common finding in this lab's audit.
         stat_tile(cx, "Spent", compact_money(spent, &out_unit), theme)
+            .width(Dimension::Px(tile))
             .flex_grow(1.0)
             .min_width(Dimension::Px(0.0))
             .interactive_press()
@@ -160,6 +167,7 @@ fn month_row(cx: &mut UiContext<'_>, app: App, currency: &str) {
             .a11y_role(A11yRole::Button)
             .on_tap(move || router.push(Route::CashFlow));
         stat_tile(cx, "Earned", compact_money(earned, &unit), theme)
+            .width(Dimension::Px(tile))
             .flex_grow(1.0)
             .min_width(Dimension::Px(0.0))
             .interactive_press()
@@ -167,10 +175,14 @@ fn month_row(cx: &mut UiContext<'_>, app: App, currency: &str) {
             .a11y_role(A11yRole::Button)
             .on_tap(move || router.push(Route::CashFlow));
         })
+        .flex_wrap(true)
         .gap(theme.s)
+        .width(Dimension::Px(2.0 * tile + theme.s))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
     })
+    .flex_wrap(true)
+    .justify_content(Justify::Center)
     .gap(theme.m)
     .align_items(Align::Center)
     .width(Dimension::Percent(100.0));
@@ -182,6 +194,8 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
     let currency = store.currency();
     let accounts = store.with(|l| l.accounts.clone());
     section_heading(cx, "ACCOUNTS", theme, Some(("See all", Box::new(move || router.push(Route::Accounts)))));
+    // They scroll, so a card can be as wide as the balance on it.
+    let scale = cx.viewport().font_scale.clamp(1.0, 1.7);
     cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
         for (index, account) in accounts.iter().enumerate() {
             let (id, name, kind, last4, balance) = (
@@ -214,14 +228,15 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
                         TextStyle::title(theme)
                             .weight(800)
                             .tabular()
+                            .max_scale(1.7)
                             .color(if balance < 0 { theme.danger } else { theme.ink }),
                     )
                     .max_lines(1);
             })
             .gap(theme.xs)
             .padding(Insets::all(theme.m))
-            .width(Dimension::Px(180.0))
-            .height(Dimension::Px(128.0))
+            .width(Dimension::Px(180.0 * scale))
+            .min_height(Dimension::Px(128.0))
             .corner_radius(theme.radius_card)
             .background(theme.surface_elevated)
             .border(theme.hairline_width, theme.hairline)
@@ -245,6 +260,7 @@ fn budgets_glance(cx: &mut UiContext<'_>, app: App, currency: &str) {
         return;
     }
     section_heading(cx, "BUDGETS", theme, Some(("See all", Box::new(move || router.switch_tab(3)))));
+    let name_room = name_width(cx.viewport());
     for (budget, standing) in progress {
         let unit = currency.to_string();
         let (id, category) = (budget.id, budget.category);
@@ -259,7 +275,7 @@ fn budgets_glance(cx: &mut UiContext<'_>, app: App, currency: &str) {
                 category_badge(cx, category, 32.0, theme);
                 cx.text(category.label())
                     .text_style(TextStyle::body(theme).weight(600))
-                    .width(Dimension::Px(NAME_WIDTH))
+                    .width(Dimension::Px(name_room))
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                 cx.text(format!("{} of {}", money(standing.spent, &unit), money(standing.cap, &unit)))
@@ -289,6 +305,7 @@ fn upcoming_strip(cx: &mut UiContext<'_>, app: App, currency: &str) {
     }
     let today = store.today;
     section_heading(cx, "COMING UP", theme, Some(("Calendar", Box::new(move || router.push(Route::Calendar)))));
+    let name_room = name_width(cx.viewport());
     card(cx, theme, move |cx| {
         for (index, item) in due.iter().take(4).enumerate() {
             if index > 0 {
@@ -304,7 +321,7 @@ fn upcoming_strip(cx: &mut UiContext<'_>, app: App, currency: &str) {
                         .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                 })
                 .gap(2.0)
-                .width(Dimension::Px(NAME_WIDTH))
+                .width(Dimension::Px(name_room))
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
                 cx.text(money(amount, &unit))
