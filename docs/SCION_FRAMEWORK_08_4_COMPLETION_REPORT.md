@@ -1748,7 +1748,7 @@ candidate**, and neither are the seven that were tried after it. The eighth is C
 | `45f562c` | 67 of 67 | ***passed***: 2,622 of 2,622 workspace tests, 3,282 in all steps, 1,601 seconds. No candidate all the same: the third reading below had found two ways to a masked secret by then |
 | `9f9cac9` | 67 of 67 | ***passed***, 1,285 seconds. No candidate either: a test of the finished program found a way around the check of patches |
 | `3f82a51` | 25 | stopped by hand, all 25 passed: the reference apps were being repaired |
-| **`2cdbf8f`, candidate C4** | **69 of 69** | ***passed***: 2,634 of 2,634 workspace tests, 3,297 in all steps, every screen of both reference apps, 1,555 seconds. One run, by who assembled it |
+| **`2cdbf8f`, candidate C4** | **69 of 69** | ***passed***: 2,634 of 2,634 workspace tests, 3,297 in all steps, every screen of both reference apps, 1,555 seconds, by who assembled it; and three rounds by a verifier, one from nothing |
 
 **The second review** ([`c4-acceptance.md`](evidence/framework-09/acceptance/c4-acceptance.md), read at `4865d74` by
 somebody who had built none of it) confirms F1, F3, F5, F7, F8 and F12, and most of F2, F4 and F6. It found ten things,
@@ -2017,7 +2017,9 @@ effort are reported **separately**, never combined into one figure.
 
 **Production readiness: NO-GO** (30 December 2026). Candidate C4, `2cdbf8f`, passed the whole gate,
 its own packages did what they should on one Android emulator
-([`c4-emulator.md`](evidence/framework-09/acceptance/c4-emulator.md)), and independent rounds of the gate are under way. That does not change the verdict: the
+([`c4-emulator.md`](evidence/framework-09/acceptance/c4-emulator.md)), and three independent rounds of the gate, the first of them a build from nothing, passed and
+agree in every one of 3,313 test results ([`c4-gate-rounds.md`](evidence/framework-09/c4-gate-rounds.md)). **So C4 has passed its own
+gates.** That does not change the verdict: the
 gate compiles, lints and tests on this Mac, an emulator is no phone, and nothing has been seen on iOS.
 
 ### 8.1 What stands between C4 and a release
@@ -2025,10 +2027,13 @@ gate compiles, lints and tests on this Mac, an emulator is no phone, and nothing
 | Blocker | State | What would lift it |
 |---|---|---|
 | **The last fixes have not been reviewed** | C3 was not accepted (`docs/evidence/framework-09/acceptance/c3-acceptance.md`). The second review (`c4-acceptance.md`, read at `4865d74`) confirms those fixes and found ten things more, and the third (`c4-fixes-review.md`, up to `45f562c`) confirms most of the fixes for these and found two ways to a masked secret. They are closed, and nobody but who closed them has looked | a reader who built none of it, on C4 |
-| **Independent gate rounds** | C3: one round *void* (the checkout folder was renamed under it), then three rounds **passed** and agree, 56 of 56 steps each (`docs/evidence/framework-09/c3-gate-rounds.md`), none of them a cold build. C4: one run by its assembler, 69 of 69; the independent rounds are *not executed* as this is written, and under way | three rounds that agree, by a workstream that built none of it, the first after every build root has been emptied |
+| **C4 was built from nothing once** | Three independent rounds *passed* and agree: from nothing in 2,299 seconds, then warm and restored in 784 and 782. The last two repeat the running of the tests and not the compiling | a second build from nothing, best on another machine |
+| **A new app is not checked for SCION021 at first** | found by the rounds, *open*: the check asks Cargo offline, and a scaffolded app resolves a newer `jni` than the framework's lockfile until something has fetched its Android dependencies. `scion check` says *NOT RUN*, and only `--require-tools` fails on it. In the gate, the self-test of the benchmark therefore does not show why its seven faulty apps fail | the scaffold brings the framework's lockfile, or the check says what to fetch |
+| **`round.sh` ends with 0 also after a failed round** | found by the rounds, *open*: the gate's own status is in `result.txt`, and a file called `<name>-run.done` beside it says `exit=0` | the script exits as the gate did |
 | **Android beyond one emulator session** | C4's own packages *passed* every part on one virtual device, Android 16, arm64: a task's database, the pickers and their failures, the native plugin, backup and restore, ten runs of the motion app (`docs/evidence/framework-09/acceptance/c4-emulator.md`) | a phone |
 | **Nothing has been seen on iOS** | *blocked*: no Simulator may be created on this machine and no iPhone is attached | a device, or the owner's leave to use one. Eleven rows of the Apple UI work, every fade and gesture of the motion work, and every SDK module wait for it |
 | **A real iOS archive** | *blocked*: Xcode answers that the iOS 26.2 platform is not installed | the owner's leave to download it (several GB). Until then every staged or production iOS build on this Mac is refused by Xcode, and the archive and dSYM test runs with stand-in tools |
+| **GitHub's own CI** | *not executed* on this line: the workflows run on `main` and on pull requests. So nothing of it has been built on Linux since it was published | a pull request, which is the owner's to open |
 | **Android on hardware** | *not executed*: no phone, no Android before 16, no restart, no TalkBack | a phone |
 | **Signing, stores, commerce, push** | *blocked*: no Apple or Google account, no Firebase project, no Play Console; no purchase can be made on any path | accounts, and the owner's decisions of §4.1 |
 | **Native plugins** | one of 150 catalogue entries has run, on the emulator. On iOS all are *blocked*: no build compiles a Swift adapter | an iOS adapter build path, which needs the two rows above |
