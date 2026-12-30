@@ -202,10 +202,15 @@ scion phonycode run --package hello-lippie --target usb --logs
 # Capture a screenshot from a running Simulator
 scion phonycode screenshot --target sim --out /tmp/sim.png
 
-# Production release build (requires official .p12 + .mobileprovision, enforces 2.5.2)
+# An optimized build for your own iPhones (a development certificate and its profile, enforces 2.5.2)
 scion phonycode build --package hello-lippie --release \
   --p12 "$SCION_IOS_P12" --profile "$SCION_IOS_PROFILE" --out /tmp/hello-lippie-release.ipa
 ```
+
+These commands sign for development only. A certificate and a profile that sign for distribution are refused, whatever
+the command, because what is distributed has to pass the checks of `scion ship` first: the audit of the dependencies,
+`scion check` and `scion verify`. `scion ship --platform ios --p12 .. --provisioning-profile ..` runs them and makes the
+`.ipa`; `scion deploy --ios --app <ipa> --no-sign` installs one that is for registered devices.
 
 A ready-made `.ipa` passed to `scion phonycode build --app` answers **`unsupported`** and says what to
 use instead; an operation that ends without a signature or without the archive it was asked for does

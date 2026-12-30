@@ -44,7 +44,7 @@ needs and this machine cannot tell.
 | --- | --- | --- |
 | `unsigned` | not produced | the output of `--cloud` |
 | `ad-hoc-signed` | does not exist | `--ad-hoc`: no certificate, does not install on an iPhone |
-| `debug-signed` | `--ad-hoc`, or a key with "debug" in its name | a certificate that Apple did not issue |
+| `debug-signed` | `--ad-hoc`, or the debug key of the Android SDK or of Scion, by its name | a certificate that Apple did not issue |
 | `development-signed` | does not exist | an Apple Development certificate, or a profile that allows a debugger |
 | `release-signed` | any other key | an Apple Distribution certificate |
 | `store-ready` | never reported | only after Apple's own validation accepted the file (`--upload`) |

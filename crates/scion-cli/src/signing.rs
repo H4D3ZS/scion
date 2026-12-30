@@ -204,13 +204,11 @@ fn inspect_android(package: &Path, format: AndroidFormat) -> Result<SigningRepor
     })
 }
 
-/// Whether a key is a debug key: the Android SDK's ("Android Debug"), or one Scion made
-/// ("Scion AdHoc", "Scion Debug"). A key without a name is not one to release with either.
+/// Whether a key is a debug key: the Android SDK's, or one Scion made. Every other one counts as a release key, also
+/// without a common name or with "debug" somewhere in it. Taken for a debug key, it would sign a package that nobody
+/// held to the checks of a release.
 fn is_debug_key(common_name: Option<&str>) -> bool {
-    common_name.is_none_or(|name| {
-        name.split(|c: char| !c.is_alphanumeric())
-            .any(|word| word.eq_ignore_ascii_case("debug") || word.eq_ignore_ascii_case("adhoc"))
-    })
+    matches!(common_name, Some("Android Debug" | "Scion AdHoc" | "Scion Debug"))
 }
 
 /// How long a tool may take to read a key or a signature.
@@ -461,7 +459,8 @@ pub(crate) mod tests {
         pub(crate) static TRUSTS_ITS_OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    fn profile(app_id: &str, extra: &str) -> Vec<u8> {
+    /// A provisioning profile for the App Store.
+    pub(crate) fn profile(app_id: &str, extra: &str) -> Vec<u8> {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
              <key>Name</key><string>Demo</string>\
@@ -498,11 +497,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_debug_key_is_one_however_it_was_given() {
-        for name in [Some("Android Debug"), Some("Scion AdHoc"), Some("Scion Debug"), None] {
-            assert!(is_debug_key(name), "{name:?}");
+    fn a_debug_key_is_one_however_it_was_given_and_no_other_key_is() {
+        for name in ["Android Debug", "Scion AdHoc", "Scion Debug"] {
+            assert_eq!(android_state(Some(name)), SigningState::DebugSigned, "{name}");
         }
-        assert!(!is_debug_key(Some("Example Ltd")) && !is_debug_key(Some("Debugger Ltd")));
+        for name in [Some("Example Ltd"), Some("Debug Ltd"), Some("Example (debug)"), Some("AdHoc Studio"), Some(""), None] {
+            assert_eq!(android_state(name), SigningState::ReleaseSigned, "{name:?}");
+        }
     }
 
     #[test]

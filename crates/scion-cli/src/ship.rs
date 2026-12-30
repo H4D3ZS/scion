@@ -1150,6 +1150,10 @@ pub fn run_cargo_audit(project_root: &Path, policy: AuditPolicy) -> CargoAuditRe
         ));
     };
 
+    let Some(vulnerable) = vulnerabilities(&report) else {
+        return unrun("cargo audit printed a report without a list of vulnerabilities".to_string());
+    };
+
     for (kind, found) in report["warnings"].as_object().into_iter().flatten() {
         for entry in found.as_array().into_iter().flatten() {
             let id = entry["advisory"]["id"].as_str().unwrap_or("advisory");
@@ -1157,20 +1161,6 @@ pub fn run_cargo_audit(project_root: &Path, policy: AuditPolicy) -> CargoAuditRe
             warnings.push(format!("{kind}: {package} ({id}) — informational, never blocking"));
         }
     }
-
-    let vulnerable: Vec<String> = report["vulnerabilities"]["list"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|entry| {
-            format!(
-                "{} in {} {}",
-                entry["advisory"]["id"].as_str().unwrap_or("advisory"),
-                entry["package"]["name"].as_str().unwrap_or("a dependency"),
-                entry["package"]["version"].as_str().unwrap_or("")
-            )
-        })
-        .collect();
 
     if vulnerable.is_empty() {
         let detail = if warnings.is_empty() {
@@ -1206,6 +1196,20 @@ pub fn run_cargo_audit(project_root: &Path, policy: AuditPolicy) -> CargoAuditRe
         detail: summary,
         warnings,
     }
+}
+
+/// The vulnerabilities in the `report` of `cargo audit`. `None` when it does not say whether there are any, which is
+/// not the same as none.
+fn vulnerabilities(report: &serde_json::Value) -> Option<Vec<String>> {
+    let named = |entry: &serde_json::Value| {
+        format!(
+            "{} in {} {}",
+            entry["advisory"]["id"].as_str().unwrap_or("advisory"),
+            entry["package"]["name"].as_str().unwrap_or("a dependency"),
+            entry["package"]["version"].as_str().unwrap_or("")
+        )
+    };
+    Some(report["vulnerabilities"]["list"].as_array()?.iter().map(named).collect())
 }
 
 /// Executes the complete pre-flight release gate: `scion check` + `scion verify` +

@@ -23,7 +23,8 @@ use serde::Serialize;
 use crate::app_icon;
 use crate::app_identity::AppIdentity;
 use crate::plugin::discover_app_plugins;
-use crate::ship::{ShipOptions, ShipPlatform, brand_ios_template, ios_plist, raise_minimum_os};
+use crate::ship::{IosSigningConfig, ShipOptions, ShipPlatform, brand_ios_template, ios_plist, raise_minimum_os};
+use crate::signing::SigningState;
 use crate::store_audit::{MIN_IOS_VERSION, parse_version};
 
 /// Environment variable for the default PKCS#12 signing identity path.
@@ -559,6 +560,32 @@ fn defines_ios_deploy_profile(root: &Path) -> bool {
     })
 }
 
+/// The password of the `.p12` that `opts` names.
+fn p12_password(opts: &IosDeployCliOptions) -> Result<String, String> {
+    let given = match &opts.p12_password {
+        Some(password) => Some(password.expose().clone()),
+        None => crate::signing::secret(P12_PASSWORD_ENV)?,
+    };
+    resolve_p12_password(given.as_deref()).map_err(|e| e.to_string())
+}
+
+/// What is signed for distribution has to pass the checks of `scion ship` first, and the commands here run none.
+const FOR_DISTRIBUTION: &str = "the certificate and the profile sign for distribution, and nothing was signed. An app \
+     for distribution has to pass the checks of `scion ship` first: `scion ship --platform ios --package <name> --p12 \
+     <path> --provisioning-profile <path>` runs them and makes the .ipa, and `scion deploy --ios --app <ipa> --no-sign` \
+     installs it. For a development build pass a development certificate and its profile";
+
+/// Whether the `.p12` and the profile that `opts` names sign for distribution.
+///
+/// # Errors
+/// When one of them cannot be read. That is not a development certificate.
+fn signs_for_distribution(opts: &IosDeployCliOptions) -> Result<bool, String> {
+    let (Some(p12), Some(profile)) = (&opts.p12_path, &opts.profile_path) else { return Ok(false) };
+    let signing = IosSigningConfig::P12 { path: p12.clone(), password: p12_password(opts)?, bundle_id: String::new() };
+    let profile = fs::read(profile).map_err(|e| format!("cannot read {}: {e}", profile.display()))?;
+    Ok(crate::signing::ios_state(&signing, Some(&profile))? == SigningState::ReleaseSigned)
+}
+
 /// Executes `scion deploy --ios`: resolves the target, signs (or ad-hoc signs) the bundle, warns
 /// when a push-enabled app is deployed unsigned, installs, optionally launches, and streams logs.
 ///
@@ -600,6 +627,11 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
     } else {
         None
     };
+
+    // Compiling takes minutes. A key that cannot be read is an error where it signs.
+    if signing_policy == Some(SigningPolicy::DeveloperP12) && signs_for_distribution(opts) == Ok(true) {
+        return Err(FOR_DISTRIBUTION.to_string());
+    }
 
     let artifact_path = if need_artifact {
         match &opts.app_path {
@@ -643,16 +675,14 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
                         artifact.display()
                     )
                 })?;
-                let given = match &opts.p12_password {
-                    Some(password) => Some(password.expose().clone()),
-                    None => crate::signing::secret(P12_PASSWORD_ENV)?,
-                };
-                let p12_password = resolve_p12_password(given.as_deref()).map_err(|e| e.to_string())?;
+                if signs_for_distribution(opts)? {
+                    return Err(FOR_DISTRIBUTION.to_string());
+                }
 
                 let report = sign_app_bundle(&SignOptions {
                     app_path: artifact.clone(),
                     p12_path: p12_path.clone(),
-                    p12_password,
+                    p12_password: p12_password(opts)?,
                     profile_path: profile_path.clone(),
                     bundle_id_override: opts.bundle_id.clone(),
                     release: opts.release,
@@ -1325,6 +1355,50 @@ mod tests {
         assert_eq!(state(&["--no-sign"]), "passed");
         let _ = fs::remove_file(&ipa);
         assert_eq!(state(&["--sign-only"]), "not executed");
+    }
+
+    /// `scion build --ios --release --p12 dist.p12` made a package for the App Store that nobody had audited.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nothing_is_signed_for_distribution_without_the_checks_of_ship() {
+        let made = crate::ship::release_path_tests::Distribution::new(false, None);
+        let path = |name: &str| made.dir.path().join(name);
+        let exported = Command::new("/usr/bin/openssl")
+            .args(["pkcs12", "-export", "-passout", "pass:throwaway", "-inkey"])
+            .arg(path("key.pem"))
+            .arg("-in")
+            .arg(path("cert.pem"))
+            .arg("-out")
+            .arg(path("dist.p12"))
+            .output()
+            .unwrap();
+        assert!(exported.status.success(), "{}", String::from_utf8_lossy(&exported.stderr));
+        let profile = |name: &str, allows_debugger: &str| {
+            let store = String::from_utf8(crate::signing::tests::profile("com.example.app", "")).unwrap();
+            let text = store.replace("<key>get-task-allow</key><false/>", &format!("<key>get-task-allow</key><{allows_debugger}/>"));
+            fs::write(path(name), text).unwrap();
+        };
+        profile("store.mobileprovision", "false");
+        profile("development.mobileprovision", "true");
+        let app = path("Payload/Demo.app");
+        let deploy = |profile: &str, password: &str| {
+            let args = ["--app", "--p12", "--profile"].into_iter().zip([app.clone(), path("dist.p12"), path(profile)]);
+            let args: Vec<String> = args.flat_map(|(flag, value)| [flag.to_string(), value.display().to_string()]).collect();
+            let mut opts = options(&[&["--sign-only", "--release"][..], &args.iter().map(String::as_str).collect::<Vec<_>>()].concat());
+            opts.p12_password = Some(scion_core::Redacted::new(password.to_string()));
+            opts
+        };
+        let decided = |profile: &str, password: &str| signs_for_distribution(&deploy(profile, password));
+        assert_eq!(decided("store.mobileprovision", "throwaway"), Ok(true));
+        assert_eq!(decided("development.mobileprovision", "throwaway"), Ok(false));
+        // What cannot be read is not taken for a development certificate, and nothing is signed with it.
+        let before = fs::read(app.join("demo")).unwrap();
+        for (profile, password) in [("store.mobileprovision", "wrong"), ("absent.mobileprovision", "throwaway")] {
+            assert!(decided(profile, password).is_err(), "{profile}");
+            assert!(run_deploy_ios(&deploy(profile, password)).is_err(), "{profile}");
+        }
+        assert_eq!(run_deploy_ios(&deploy("store.mobileprovision", "throwaway")).unwrap_err(), FOR_DISTRIBUTION);
+        assert_eq!(fs::read(app.join("demo")).unwrap(), before);
     }
 
     #[test]
