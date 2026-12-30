@@ -10,7 +10,9 @@ use crate::domain::money as typed_money;
 use crate::domain::search::Filter;
 use crate::format::{long_date, money, short_date, signed_money};
 use crate::routes::Route;
-use crate::ui::{App, chip_tint, Rows, category_badge, nothing_here, section_heading, transaction_cell};
+use crate::ui::{
+    App, Rows, category_badge, chip_tint, nothing_here, section_heading, transaction_cell, transaction_cell_height,
+};
 
 /// 12 — every transaction the filter allows, recycled through a native scroll view.
 pub fn transactions(cx: &mut UiContext<'_>, app: App) {
@@ -18,6 +20,7 @@ pub fn transactions(cx: &mut UiContext<'_>, app: App) {
     let filter = app.filter;
     // Row height (64) plus the gap, times the rows that fit under the header and over the dock.
     let list_height = (cx.viewport().height - 200.0).max(240.0);
+    let row_height = transaction_cell_height(cx.viewport());
 
     PageScaffold::new(theme).scrollable(false).gap(theme.s).mount(cx, move |cx| {
         cx.hstack(move |cx| {
@@ -64,7 +67,7 @@ pub fn transactions(cx: &mut UiContext<'_>, app: App) {
         virtual_list(
             cx,
             move || rows.with(|rows| rows.len()),
-            64.0,
+            row_height,
             theme.xs,
             list_height,
             move |cx, index| {

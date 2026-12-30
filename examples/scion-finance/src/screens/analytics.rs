@@ -7,7 +7,7 @@ use crate::domain::report;
 use crate::domain::search::Filter;
 use crate::format::{compact_money, delta_percent, money, month_title, percent};
 use crate::routes::Route;
-use crate::ui::{App, category_badge, nothing_here, section_heading, transaction_row};
+use crate::ui::{App, NAME_WIDTH, category_badge, nothing_here, section_heading, transaction_row};
 
 /// 16 — the month's spending, by share and by size.
 pub fn analytics(cx: &mut UiContext<'_>, app: App) {
@@ -93,12 +93,14 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
                     })
                     .gap(2.0)
+                    .width(Dimension::Px(NAME_WIDTH))
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                     cx.text(money(amount, &unit))
                         .text_style(TextStyle::body(theme).weight(700).tabular())
                         .max_lines(1);
                 })
+                .flex_wrap(true)
                 .gap(theme.s)
                 .align_items(Align::Center)
                 .width(Dimension::Percent(100.0));

@@ -279,6 +279,10 @@ impl Harness {
             if f.width <= 0.0 && f.height <= 0.0 {
                 continue;
             }
+            // A neighbour that does not give way presses a text to nothing.
+            if f.width <= 0.0 && n.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                out.push(format!("{what}: no room for a text :: {}", self.label(id)));
+            }
             // 1. Horizontal overflow.
             if !self.in_horizontal_scroller(id) && (f.x < -EPS || f.x + f.width > vp.width + EPS) {
                 out.push(format!(
@@ -301,7 +305,8 @@ impl Harness {
                         self.label(id)
                     ));
                 }
-                let named = n.a11y_label.as_deref().is_some_and(|s| !s.trim().is_empty())
+                // A group is called by all the texts in it, however deep.
+                let named = self.rt.effective_a11y_label(id).is_some_and(|s| !s.trim().is_empty())
                     || n.text.as_deref().is_some_and(|s| !s.trim().is_empty())
                     || n.placeholder.as_deref().is_some_and(|s| !s.trim().is_empty())
                     || n.children.iter().any(|c| {

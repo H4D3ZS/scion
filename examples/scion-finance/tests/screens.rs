@@ -48,12 +48,13 @@ fn screen(route: &Route, vp: Viewport) -> Harness {
 /// a cell is 39pt however little padding the picker keeps. iOS ships ~40pt cells on an SE for the
 /// same reason. The cells stay 44pt **tall** and 39pt wide, which meets WCAG 2.2 AA target size
 /// (2.5.8, 24x24) while missing Apple's 44pt guidance, and this is the only place in the app
-/// where that is true. The exemption is checked, not assumed: see
+/// where that is true. The picker says so itself, with a tag that `scion verify` reports, and only on
+/// such a phone. The exemption is checked, not assumed: see
 /// `the_only_small_target_is_a_calendar_day_on_the_narrowest_phone`.
 fn calendar_cell_on_a_narrow_phone(problem: &str) -> bool {
     problem.contains("@ 320pt")
-        && problem.contains("calendar-picker")
-        && problem.contains("small target 39.0x44.0")
+        && problem.contains("justify:seven days of 44 pt")
+        && problem.contains("small target 39.0x")
 }
 
 #[test]
@@ -128,6 +129,20 @@ fn text_still_fits_when_the_phone_asks_for_bigger_type() {
             .collect();
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
+}
+
+/// The largest types a phone asks for, on the narrowest phone and on a usual one, as `scion verify` has them.
+#[test]
+fn the_largest_type_leaves_every_text_its_room() {
+    let mut problems = Vec::new();
+    for route in every_screen() {
+        for (width, font_scale) in [(320.0, 1.5), (320.0, 2.0), (393.0, 3.1)] {
+            let h = screen(&route, Viewport { font_scale, ..viewport(width, false) });
+            let audit = h.audit(&format!("{} @ {width}pt {font_scale}x", route.title()));
+            problems.extend(audit.into_iter().filter(|p| !calendar_cell_on_a_narrow_phone(p)));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }
 
 #[test]

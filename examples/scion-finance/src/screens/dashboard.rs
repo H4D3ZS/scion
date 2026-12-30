@@ -8,7 +8,7 @@ use crate::domain::search::Filter;
 use crate::format::{compact_money, long_date, money, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, account_row, budget_bar, category_badge, nothing_here, section_heading, tint,
+    App, NAME_WIDTH, account_row, budget_bar, category_badge, nothing_here, section_heading, tint,
     transaction_row,
 };
 
@@ -259,12 +259,13 @@ fn budgets_glance(cx: &mut UiContext<'_>, app: App, currency: &str) {
                 category_badge(cx, category, 32.0, theme);
                 cx.text(category.label())
                     .text_style(TextStyle::body(theme).weight(600))
+                    .width(Dimension::Px(NAME_WIDTH))
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                 cx.text(format!("{} of {}", money(standing.spent, &unit), money(standing.cap, &unit)))
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular())
-                    .max_lines(1);
+                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
             })
+            .flex_wrap(true)
             .gap(theme.s)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
@@ -303,11 +304,13 @@ fn upcoming_strip(cx: &mut UiContext<'_>, app: App, currency: &str) {
                         .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                 })
                 .gap(2.0)
+                .width(Dimension::Px(NAME_WIDTH))
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
                 cx.text(money(amount, &unit))
                     .text_style(TextStyle::body(theme).weight(700).tabular());
             })
+            .flex_wrap(true)
             .gap(theme.s)
             .align_items(Align::Center)
             .min_height(Dimension::Px(52.0))

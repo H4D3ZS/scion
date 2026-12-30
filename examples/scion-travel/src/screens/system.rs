@@ -54,6 +54,8 @@ pub fn documents(cx: &mut UiContext<'_>, app: App) {
                             .max_lines(1);
                     })
                     .gap(2.0)
+                    // What a name keeps beside the pill. Where large type leaves less, the pill goes to the next line.
+                    .width(Dimension::Px(120.0))
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                     status_pill(
@@ -67,6 +69,7 @@ pub fn documents(cx: &mut UiContext<'_>, app: App) {
                         theme,
                     );
                 })
+                .flex_wrap(true)
                 .gap(theme.m)
                 .align_items(Align::Center)
                 .width(Dimension::Percent(100.0));

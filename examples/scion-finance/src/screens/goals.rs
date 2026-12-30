@@ -6,7 +6,7 @@ use crate::data::Day;
 use crate::domain::{money as typed_money, recurrence};
 use crate::format::{compact_money, long_date, money, month_title, relative_day, short_date};
 use crate::routes::Route;
-use crate::ui::{App, category_badge, nothing_here, section_heading, tint, transaction_row};
+use crate::ui::{App, NAME_WIDTH, category_badge, nothing_here, section_heading, tint, transaction_row};
 
 /// 22 — every savings goal, as a ring and a bar.
 pub fn goals(cx: &mut UiContext<'_>, app: App) {
@@ -130,7 +130,8 @@ pub fn goal_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                     cx.text(name).text_style(TextStyle::title(theme).weight(800)).max_lines(2);
                 })
                 .gap(theme.xs)
-                .align_items(Align::Center);
+                .align_items(Align::Center)
+                .max_width(Dimension::Percent(100.0));
                 cx.text(format!("{} of {}", money(saved_now, &hero_unit), money(target, &hero_unit)))
                     .text_style(TextStyle::body(theme).color(theme.ink_secondary).tabular())
                     .max_lines(1);
@@ -369,6 +370,7 @@ pub fn recurring(cx: &mut UiContext<'_>, app: App) {
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                         })
                         .gap(2.0)
+                        .width(Dimension::Px(NAME_WIDTH))
                         .flex_grow(1.0)
                         .min_width(Dimension::Px(0.0));
                         cx.vstack(move |cx| {
@@ -381,6 +383,7 @@ pub fn recurring(cx: &mut UiContext<'_>, app: App) {
                         .gap(2.0)
                         .align_items(Align::End);
                     })
+                    .flex_wrap(true)
                     .gap(theme.s)
                     .align_items(Align::Center)
                     .width(Dimension::Percent(100.0));

@@ -142,7 +142,7 @@ The API digest changes with any public declaration.
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 477 | `7535d2fa0b00` |
-| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 76 | `1badb89025da` |
+| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 78 | `3556b6fb0888` |
 | `scion-framework` | # Scion, batteries included | 2 | `be00b86dc234` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |

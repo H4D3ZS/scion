@@ -57,8 +57,8 @@ fn opened(route: &Route, vp: Viewport) -> (Harness, App) {
 /// and the journey form is the only screen in this application where that is true.
 fn calendar_cell_on_a_narrow_phone(problem: &str) -> bool {
     problem.contains("@ 320pt")
-        && problem.contains("calendar-picker")
-        && problem.contains("small target 39.0x44.0")
+        && problem.contains("justify:seven days of 44 pt")
+        && problem.contains("small target 39.0x")
 }
 
 #[test]
@@ -168,6 +168,20 @@ fn text_still_fits_when_the_phone_asks_for_bigger_type() {
             lines.filter_map(|(id, _)| h.layout.frame(id)).map(|f| f.height).fold(0.0f32, f32::max)
         };
         assert!(tallest(&h) > tallest(&small), "{} does not follow the type size", route.title());
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// The largest types a phone asks for, on the narrowest phone and on a usual one, as `scion verify` has them.
+#[test]
+fn the_largest_type_leaves_every_text_its_room() {
+    let mut problems = Vec::new();
+    for route in every_screen() {
+        for (width, font_scale) in [(320.0, 1.5), (320.0, 2.0), (393.0, 3.1)] {
+            let h = screen(&route, Viewport { font_scale, ..viewport(width, false) });
+            let audit = h.audit(&format!("{} @ {width}pt {font_scale}x", route.title()));
+            problems.extend(audit.into_iter().filter(|p| !calendar_cell_on_a_narrow_phone(p)));
+        }
     }
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }

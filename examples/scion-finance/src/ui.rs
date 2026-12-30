@@ -135,6 +135,10 @@ pub fn category_badge(cx: &mut UiContext<'_>, category: Category, size: f32, the
     .border(theme.hairline_width, theme.tint_on_surface(category.color(), 0x44));
 }
 
+/// The width a name keeps beside an amount. Where large type leaves less, the amount goes to the next line. Pressed to
+/// nothing, the name would have a letter in each line, or none.
+pub const NAME_WIDTH: f32 = 120.0;
+
 /// One line of a transactions list: who, what, when, how much.
 ///
 /// `on_tap` opens it. The row is 64pt, which is what the virtual lists are told.
@@ -155,6 +159,7 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
             cx.text(subtitle).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(1);
         })
         .gap(2.0)
+        .width(Dimension::Px(NAME_WIDTH))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
         cx.vstack(move |cx| {
@@ -169,6 +174,7 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
         })
         .align_items(Align::End);
     })
+    .flex_wrap(true)
     .gap(theme.m)
     .align_items(Align::Center)
     .padding(Theme::inset_vh(theme.s, theme.m))
@@ -185,6 +191,32 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
 /// told when the filter changes them.
 pub type Rows = Signal<Rc<Vec<Transaction>>>;
 
+/// Whether the type is so large that a row of a list has no room for an amount beside the name.
+fn stacks_amounts(viewport: Viewport) -> bool {
+    viewport.font_scale > 1.6
+}
+
+/// How high a [`transaction_cell`] is. A recycled list has to know before a row is laid out, and a row grows with the
+/// type in it: two lines, or three where the amount goes below the name.
+#[must_use]
+pub fn transaction_cell_height(viewport: Viewport) -> f32 {
+    let lines = if stacks_amounts(viewport) { 72.0 } else { 48.0 };
+    16.0 + lines * viewport.font_scale.max(1.0)
+}
+
+/// The amount of the transaction that is in a recycled row now.
+fn amount_in_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows, app: App) {
+    let (theme, unit) = (app.theme, app.currency());
+    let row = move || rows.with(|rows| rows.get(index.get()).cloned());
+    cx.reactive_text(move || row().map_or_else(String::new, |t| signed_money(t.amount, &unit)))
+        .text_style(TextStyle::body(theme).weight(700).tabular())
+        .max_lines(1)
+        .reactive(move |patch| {
+            let Some(t) = row() else { return };
+            patch.set_text_color(if t.amount > 0 { theme.success } else { theme.ink });
+        });
+}
+
 /// One row of a **virtualized** transactions list.
 ///
 /// A recycled cell is built once and then reused for whatever row scrolls into it, so every part
@@ -192,9 +224,8 @@ pub type Rows = Signal<Rc<Vec<Transaction>>>;
 /// [`Transaction`]. [`transaction_row`] is the plain version, for the short lists.
 pub fn transaction_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows, app: App) {
     let theme = app.theme;
-    let currency = app.currency();
     let row = move |i: usize| rows.with(|rows| rows.get(i).cloned());
-    let unit = currency.clone();
+    let is_stacked = stacks_amounts(cx.viewport());
 
     cx.hstack(move |cx| {
         cx.zstack(move |cx| {
@@ -230,19 +261,16 @@ pub fn transaction_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows
             })
             .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
             .max_lines(1);
+            if is_stacked {
+                amount_in_cell(cx, index, rows, app);
+            }
         })
         .gap(2.0)
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
-        cx.reactive_text(move || {
-            row(index.get()).map_or_else(String::new, |t| signed_money(t.amount, &unit))
-        })
-        .text_style(TextStyle::body(theme).weight(700).tabular())
-        .max_lines(1)
-        .reactive(move |patch| {
-            let Some(t) = row(index.get()) else { return };
-            patch.set_text_color(if t.amount > 0 { theme.success } else { theme.ink });
-        });
+        if !is_stacked {
+            amount_in_cell(cx, index, rows, app);
+        }
     })
     .gap(theme.m)
     .align_items(Align::Center)
@@ -287,12 +315,14 @@ pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: 
             cx.text(format!("•••• {last4}")).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
         })
         .gap(2.0)
+        .width(Dimension::Px(NAME_WIDTH))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
         cx.text(money(balance, &currency)).text_style(
             TextStyle::body(theme).weight(700).tabular().color(if balance < 0 { theme.danger } else { theme.ink }),
         );
     })
+    .flex_wrap(true)
     .gap(theme.m)
     .align_items(Align::Center)
     .padding(Theme::inset_vh(theme.s, theme.m))
