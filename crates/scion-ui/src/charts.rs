@@ -50,11 +50,9 @@ pub fn bar_chart<'a>(
     theme: Theme,
 ) -> NodeBuilder<'a> {
     let bars = bars.to_vec();
-    let max_val = bars
-        .iter()
-        .map(|b| b.value.max(0.0))
-        .fold(0.0_f32, f32::max)
-        .max(1.0);
+    let largest = bars.iter().map(|b| b.value.max(0.0)).fold(0.0_f32, f32::max).max(1.0);
+    let (_, step) = scale(0.0, largest);
+    let max_val = 2.0 * step;
     let plot_h = (height - 28.0).max(60.0);
     let summary = if bars.is_empty() {
         "Empty bar chart".to_string()
@@ -226,13 +224,14 @@ pub fn line_chart<'a>(
         min_v = 0.0;
         max_v = 1.0;
     }
-    let span = (max_v - min_v).max(1e-3);
     let summary = format!(
         "Line chart with {} series, range {} to {}",
         series.len(),
         format_axis_value(min_v),
         format_axis_value(max_v)
     );
+    let (min_v, step) = scale(min_v, max_v);
+    let (max_v, span) = (min_v + 2.0 * step, 2.0 * step);
     let palette = [theme.accent, theme.info, theme.success, theme.warning];
     let legend_series = series.clone();
     // A label belongs under its tick, so they grow with the type only until they fill the line together.
@@ -536,11 +535,31 @@ fn plot_width(cx: &UiContext<'_>, theme: Theme) -> f32 {
     fit.room() - fit.line("999.9k", TextStyle::caption(theme)) - theme.s
 }
 
+/// The least value of an axis with three lines and the distance between them, so that `low` and `high` lie on it and each line
+/// stands for a round number.
+fn scale(low: f32, high: f32) -> (f32, f32) {
+    // Values that are all the same still need an axis with a height.
+    let half = ((high - low) / 2.0).max(high.abs() * 0.005).max(0.05);
+    let mut power = 10.0_f32.powf(half.log10().floor());
+    loop {
+        for step in [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0].map(|step| step * power) {
+            // An axis that begins at nothing says so.
+            let grid = if low == 0.0 { step } else { power / 2.0 };
+            let least = (low / grid).floor() * grid;
+            if least + 2.0 * step >= high {
+                return (least, step);
+            }
+        }
+        power *= 10.0;
+    }
+}
+
 fn format_axis_value(v: f32) -> String {
+    let short = |v: f32, unit: &str| format!("{}{unit}", format!("{v:.2}").trim_end_matches('0').trim_end_matches('.'));
     if v.abs() >= 1_000_000.0 {
-        format!("{:.1}M", v / 1_000_000.0)
+        short(v / 1_000_000.0, "M")
     } else if v.abs() >= 1_000.0 {
-        format!("{:.1}k", v / 1_000.0)
+        short(v / 1_000.0, "k")
     } else if (v - v.round()).abs() < 0.05 {
         format!("{:.0}", v.round())
     } else {
@@ -551,6 +570,22 @@ fn format_axis_value(v: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_axis_has_round_numbers_and_room_for_every_value() {
+        let labels = |low, high| {
+            let (least, step) = scale(low, high);
+            assert!(least <= low && least + 2.0 * step >= high, "{low} to {high}: {least} and {step}");
+            [least, least + step, least + 2.0 * step].map(format_axis_value)
+        };
+        assert_eq!(labels(0.0, 474.5), ["0", "250", "500"]);
+        assert_eq!(labels(0.0, 710.0), ["0", "400", "800"]);
+        assert_eq!(labels(4_283.0, 6_120.0), ["4k", "5.5k", "7k"]);
+        assert_eq!(labels(-120.0, 80.0), ["-150", "0", "150"]);
+        for (low, high) in [(0.0, 0.0), (47_636.0, 47_636.0), (-3.0, -3.0), (0.0, 1.0), (0.2, 0.3), (0.0, 9_999_999.0)] {
+            labels(low, high);
+        }
+    }
     use scion_core::Runtime;
     use scion_layout::motion as lay_motion;
 
