@@ -7,7 +7,12 @@ use objc2_ui_kit::{UIRectEdge, UIScrollEdgeElementContainerInteraction, UIScroll
 use scion_core::{MutationOp, NodeId, Runtime};
 
 use super::IosMounter;
-use crate::edges::{Edge, scroller_under};
+use crate::edges::{Edge, painted_behind, scroller_under};
+
+/// Whether applying `op` can change the colour behind something, where nothing moved.
+fn repaints(op: &MutationOp) -> bool {
+    matches!(op, MutationOp::SetBackground { .. } | MutationOp::SetSurface { .. })
+}
 
 /// Whether applying `op` can change what lies over what.
 fn moves_edges(op: &MutationOp) -> bool {
@@ -23,12 +28,30 @@ fn moves_edges(op: &MutationOp) -> bool {
 
 impl IosMounter {
     pub(super) fn settle_edges(&mut self, ops: &[MutationOp], runtime: &Runtime) {
-        if !ops.iter().any(moves_edges) || AnyClass::get(c"UIScrollEdgeElementContainerInteraction").is_none() {
+        let moved = ops.iter().any(moves_edges);
+        if moved {
+            let bars: Vec<NodeId> = self.native.bars().collect();
+            let under = bars.into_iter().filter_map(|id| Some((id, scroller_under(runtime, id)?.0)));
+            self.native.scrollers = under.collect();
+        }
+        if AnyClass::get(c"UIScrollEdgeElementContainerInteraction").is_none() {
+            // The bars of these systems have a background of their own.
+            return;
+        }
+        if moved || ops.iter().any(repaints) {
+            let bars: Vec<NodeId> = self.native.bars().collect();
+            self.native.behind = bars.into_iter().map(|id| (id, painted_behind(runtime, id))).collect();
+        }
+        if !moved {
             return;
         }
         let glass = self.glass.iter().filter(|(_, glass)| glass.is_liquid()).map(|(id, _)| *id);
         let chrome: Vec<NodeId> = glass.chain(self.native.bars()).collect();
         for id in chrome {
+            if self.native.fades_itself(id) {
+                self.release_edge(id);
+                continue;
+            }
             let Some(view) = self.views.get(&id) else { continue };
             let under = scroller_under(runtime, id).and_then(|(scroller, edge)| {
                 Some((self.views.get(&scroller)?.downcast_ref::<UIScrollView>()?, edge))

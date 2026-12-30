@@ -16,6 +16,7 @@ compile_error!(
     "the `ota` / `hot-reload` features (the wasmi interpreter) are debug-only: release builds ship pure AOT native Rust (App Store guideline 2.5.2). Drop the feature for `--release`."
 );
 
+pub mod choices;
 pub mod common;
 pub mod edges;
 pub mod glass;

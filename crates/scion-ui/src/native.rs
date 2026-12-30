@@ -19,13 +19,13 @@ use std::rc::Rc;
 use scion_core::native::{self, part};
 use scion_core::{
     A11yRole, A11yState, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, NodeId, ResolvedTextStyle,
-    ReturnKeyType, Signal, UiContext, node_id_to_u64,
+    KeyboardBehavior, ReturnKeyType, ScrollAxis, Signal, UiContext, node_id_to_u64,
 };
 
 use crate::blocks::icon_button;
 use crate::components::{
-    AlertDialog, BottomSheet, SearchBar, SegmentedControl, app_bar_inner, claim_safe_bottom, search_cancel,
-    stepper_named, sticky_bar, tab_dock,
+    AlertDialog, BottomSheet, SearchBar, SegmentedControl, app_bar_inner, claim_safe_bottom, large_title_compact, large_title_display, search_cancel,
+    stepper_named, sticky_bar, tab_dock_with,
 };
 use crate::controls::{
     CalendarDate, SheetAction, TimeOfDay, action_sheet_with_cancel, calendar_picker, select_picker, time_picker,
@@ -40,6 +40,14 @@ use crate::typography::{TextStyle, Typography};
 pub const NATIVE_TAB_BAR_HEIGHT: f32 = 49.0;
 /// Height of a [`NativeAppBar`], and of a [`native_toolbar`] above the bottom inset.
 const BAR_HEIGHT: f32 = 44.0;
+/// Height of a [`NativeAppBar::page`]'s bar below the top inset, with its large title: the row of buttons and the
+/// line of the title. The title grows with the user's text up to [`LARGE_TITLE_SCALE`].
+const LARGE_BAR_ROW: f32 = 54.0;
+const LARGE_TITLE_LINE: f32 = 52.0;
+/// UIKit's large title is 34 points, and 60 at the largest text size.
+const LARGE_TITLE_SCALE: f32 = 60.0 / 34.0;
+/// What a subtitle adds.
+const SUBTITLE_LINE: f32 = 19.0;
 /// Room for a month: the weekdays, six weeks and the header.
 const CALENDAR_HEIGHT: f32 = 340.0;
 /// Room for the two buttons of a stepper.
@@ -145,7 +153,12 @@ fn labeled_row<'a>(
     .width(Dimension::Percent(100.0))
 }
 
-/// [`labeled_row`] with a request that takes half of it.
+/// From this size on, a label and a control beside each other have no room for a word: the control goes under
+/// the label, as in the system's own settings.
+const STACKS_FROM: f32 = 1.6;
+
+/// [`labeled_row`] with a request that takes half of it, or a line of its own under the label where text is
+/// large.
 fn half_row<'a>(
     cx: &'a mut UiContext<'_>,
     tag: &'static str,
@@ -154,6 +167,18 @@ fn half_row<'a>(
     parts: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
     let name = label.clone();
+    if cx.viewport().font_scale >= STACKS_FROM {
+        return cx
+            .vstack(move |cx| {
+                cx.text(label).text_style(TextStyle::body(theme).weight(600)).a11y_hidden(true);
+                embedded(cx, tag, theme, parts)
+                    .a11y_label(name)
+                    .width(Dimension::Percent(100.0))
+                    .height(theme.min_hit * 1.4);
+            })
+            .gap(theme.xs)
+            .width(Dimension::Percent(100.0));
+    }
     labeled_row(cx, label, theme, move |cx| {
         embedded(cx, tag, theme, parts)
             .a11y_label(name)
@@ -204,7 +229,9 @@ impl AlertDialog {
 /// An [`action_sheet`](crate::controls::action_sheet) the platform draws, with `cancel_label` on the
 /// button that closes it.
 ///
-/// It is a sheet at the bottom of an iPhone, a popover on an iPad and a dialog on Android.
+/// It is a sheet at the bottom of an iPhone, or in its middle from iOS 26, a popover on an iPad and a dialog on
+/// Android. Where it opens
+/// from a button, use [`native_action_sheet_from`]: a popover has to point at something.
 pub fn native_action_sheet<'a>(
     cx: &'a mut UiContext<'_>,
     visible: Signal<bool>,
@@ -213,11 +240,37 @@ pub fn native_action_sheet<'a>(
     cancel_label: impl Into<String>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
-    let (title, cancel_label) = (title.into(), cancel_label.into());
+    sheet_of_actions(cx, visible, None, title.into(), actions, cancel_label.into(), theme)
+}
+
+/// [`native_action_sheet`] for the button or card `anchor`. The popover of an iPad points at it, and from
+/// iOS 26 the sheet of an iPhone grows out of it. Everywhere else it makes no difference.
+pub fn native_action_sheet_from<'a>(
+    cx: &'a mut UiContext<'_>,
+    visible: Signal<bool>,
+    anchor: NodeId,
+    title: impl Into<String>,
+    actions: Vec<SheetAction>,
+    cancel_label: impl Into<String>,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    sheet_of_actions(cx, visible, Some(anchor), title.into(), actions, cancel_label.into(), theme)
+}
+
+fn sheet_of_actions<'a>(
+    cx: &'a mut UiContext<'_>,
+    visible: Signal<bool>,
+    anchor: Option<NodeId>,
+    title: String,
+    actions: Vec<SheetAction>,
+    cancel_label: String,
+    theme: Theme,
+) -> NodeBuilder<'a> {
     if !native::supports(native::ACTION_SHEET) {
         return action_sheet_with_cancel(cx, visible, title, actions, cancel_label, theme);
     }
-    presented(cx, native::ACTION_SHEET, title.clone(), theme, move |cx| {
+    let anchor = anchor.map(|anchor| format!(":anchor={}", node_id_to_u64(anchor))).unwrap_or_default();
+    presented(cx, format!("{}{anchor}", native::ACTION_SHEET), title.clone(), theme, move |cx| {
         text_part(cx, part::TITLE, title);
         for SheetAction { label, destructive, on_tap } in actions {
             item_part(cx, label, if destructive { ":destructive" } else { "" }).on_tap(move || {
@@ -296,6 +349,7 @@ impl SearchBar {
                 .tag(native::SEARCH)
                 .a11y_label(placeholder.clone())
                 .placeholder(placeholder)
+                .text_color(theme.ink)
                 .return_key_type(ReturnKeyType::Search)
                 .min_height(theme.min_hit)
                 .flex_grow(1.0)
@@ -620,11 +674,12 @@ fn bottom_bar_body(cx: &mut UiContext<'_>, height: f32) {
     cx.view(|_| {}).tag(scion_layout::SAFE_BOTTOM_TAG);
 }
 
-/// A [`tab_dock`] the platform draws, from `items` of `(symbol, label)`. It belongs at the bottom
+/// A [`tab_dock`](crate::components::tab_dock) the platform draws, from `items` of `(symbol, label)`. It belongs at the bottom
 /// edge of the window: the bottom inset is inside it.
 ///
 /// It only shows and reports: `is_active` says which tab is current, and `on_select(i)` runs for each
 /// tap, also on the current tab. Two to five items; with any other number the dock is built.
+/// [`NativeTabs`] is the same with badges and a tab that searches.
 pub fn native_tab_bar<'a>(
     cx: &'a mut UiContext<'_>,
     items: &[(&str, &str)],
@@ -632,28 +687,87 @@ pub fn native_tab_bar<'a>(
     is_active: impl Fn(usize) -> bool + Clone + 'static,
     on_select: impl Fn(usize) + Clone + 'static,
 ) -> NodeBuilder<'a> {
-    if !native::supports(native::TAB_BAR) || !(2..=5).contains(&items.len()) {
-        return tab_dock(cx, items, theme, is_active, on_select);
+    NativeTabs::new(items, theme).mount(cx, is_active, on_select)
+}
+
+/// What the badge of a tab says, by its place in the bar. It runs in a reactive closure: read a signal in
+/// it, and the badge follows. `None` is no badge, and an empty text is a dot.
+pub type TabBadge = Rc<dyn Fn(usize) -> Option<String>>;
+
+/// [`native_tab_bar`] with what else a bar of tabs may have.
+#[must_use = "it is a bar once it is mounted"]
+pub struct NativeTabs<'s> {
+    items: &'s [(&'s str, &'s str)],
+    theme: Theme,
+    badge: Option<TabBadge>,
+    search: Option<usize>,
+}
+
+impl std::fmt::Debug for NativeTabs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeTabs").field("items", &self.items).field("search", &self.search).finish_non_exhaustive()
     }
-    cx.view(|cx| {
-        embedded(cx, native::TAB_BAR, theme, |cx| {
-            for (i, (symbol, label)) in items.iter().enumerate() {
-                let (is_active, on_select) = (is_active.clone(), on_select.clone());
-                item_part(cx, *label, &symbol_option(symbol))
-                    .reactive(move |patch| patch.set_a11y_state(A11yState::selected(is_active(i))))
-                    .on_tap(move || on_select(i));
-            }
-            bottom_bar_body(cx, NATIVE_TAB_BAR_HEIGHT);
-        });
-    })
-    .width(Dimension::Percent(100.0))
+}
+
+impl<'s> NativeTabs<'s> {
+    /// Tabs of `(symbol, label)`.
+    pub fn new(items: &'s [(&'s str, &'s str)], theme: Theme) -> Self {
+        Self { items, theme, badge: None, search: None }
+    }
+
+    /// Has each tab ask `badge` what to say.
+    pub fn badges(mut self, badge: impl Fn(usize) -> Option<String> + 'static) -> Self {
+        self.badge = Some(Rc::new(badge));
+        self
+    }
+
+    /// Makes the tab at `index` the one that searches. From iOS 26 it stands apart, at the end of the bar.
+    /// It is a tab like the others in every other way, and on every other host.
+    pub fn search(mut self, index: usize) -> Self {
+        self.search = Some(index);
+        self
+    }
+
+    pub(crate) fn with(mut self, badge: Option<TabBadge>, search: Option<usize>) -> Self {
+        (self.badge, self.search) = (badge, search);
+        self
+    }
+
+    /// Mounts the bar. `is_active` says which tab is current, and `on_select(i)` runs for each tap, also on
+    /// the current tab.
+    pub fn mount<'a>(
+        self,
+        cx: &'a mut UiContext<'_>,
+        is_active: impl Fn(usize) -> bool + Clone + 'static,
+        on_select: impl Fn(usize) + Clone + 'static,
+    ) -> NodeBuilder<'a> {
+        let Self { items, theme, badge, search } = self;
+        if !native::supports(native::TAB_BAR) || !(2..=5).contains(&items.len()) {
+            return tab_dock_with(cx, items, theme, badge, is_active, on_select);
+        }
+        cx.view(|cx| {
+            embedded(cx, native::TAB_BAR, theme, |cx| {
+                for (i, (symbol, label)) in items.iter().enumerate() {
+                    let (is_active, on_select, badge) = (is_active.clone(), on_select.clone(), badge.clone());
+                    let options = format!("{}{}", if search == Some(i) { ":search" } else { "" }, symbol_option(symbol));
+                    item_part(cx, *label, &options)
+                        .reactive(move |patch| {
+                            let value = badge.as_ref().and_then(|badge| badge(i));
+                            patch.set_a11y_state(A11yState { value, ..A11yState::selected(is_active(i)) });
+                        })
+                        .on_tap(move || on_select(i));
+                }
+                bottom_bar_body(cx, NATIVE_TAB_BAR_HEIGHT);
+            });
+        })
+        .width(Dimension::Percent(100.0))
+    }
 }
 
 /// A navigation bar the platform draws: a title, a way back, and actions.
 ///
 /// It is only a bar. Going back is the app's `on_back`, usually `router.pop()`, and the router keeps
-/// the one back stack. Large titles that collapse are
-/// [`PageScaffold`](crate::responsive::PageScaffold)'s.
+/// the one back stack. [`Self::page`] is a whole page under such a bar, with a large title that collapses.
 ///
 /// ```
 /// use scion_ui::prelude::*;
@@ -668,8 +782,9 @@ pub fn native_tab_bar<'a>(
 /// ```
 pub struct NativeAppBar {
     title: String,
+    subtitle: Option<String>,
     theme: Theme,
-    back: Option<(String, Box<dyn Fn()>)>,
+    back: Option<Back>,
     items: Vec<MenuItem>,
     on_action: Rc<dyn Fn(usize)>,
 }
@@ -688,7 +803,14 @@ impl NativeAppBar {
     /// A bar that says `title`.
     #[must_use]
     pub fn new(title: impl Into<String>, theme: Theme) -> Self {
-        Self { title: title.into(), theme, back: None, items: Vec::new(), on_action: Rc::new(|_| {}) }
+        Self { title: title.into(), subtitle: None, theme, back: None, items: Vec::new(), on_action: Rc::new(|_| {}) }
+    }
+
+    /// Adds a line under the title, where the platform has room for one: on iOS from 26.
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
     }
 
     /// Adds a button that goes back; `label` is where to.
@@ -709,7 +831,7 @@ impl NativeAppBar {
 
     /// Mounts the bar at the top of the safe area.
     pub fn mount<'a>(self, cx: &'a mut UiContext<'_>) -> NodeBuilder<'a> {
-        let Self { title, theme, back, items, on_action } = self;
+        let Self { title, subtitle, theme, back, items, on_action } = self;
         if !native::supports(native::NAV_BAR) {
             return cx
                 .hstack(move |cx| {
@@ -723,17 +845,117 @@ impl NativeAppBar {
                 .width(Dimension::Percent(100.0));
         }
         cx.view(move |cx| {
-            embedded(cx, native::NAV_BAR, theme, move |cx| {
-                cx.text(title).tag(part::TITLE).hidden(true);
-                if let Some((label, on_back)) = back {
-                    item_part(cx, label, ":back").on_tap(on_back);
-                }
-                action_parts(cx, &items, &on_action);
-            })
-            .height(BAR_HEIGHT);
+            embedded(cx, native::NAV_BAR, theme, move |cx| bar_parts(cx, title, subtitle, back, &items, &on_action))
+                .height(BAR_HEIGHT);
         })
         .width(Dimension::Percent(100.0))
     }
+
+    /// Mounts a page that scrolls, with the bar over its start: the title is large above the content, and moves
+    /// into the bar as the page is scrolled. It takes the whole window and keeps clear of the insets, so it is
+    /// what a screen consists of.
+    ///
+    /// ```
+    /// use scion_ui::prelude::*;
+    /// # let mut rt = Runtime::new();
+    /// # rt.build(|cx| {
+    /// let theme = Theme::light();
+    /// NativeAppBar::new("Trips", theme).page(cx, |cx| {
+    ///     cx.text("Kyoto, in April");
+    /// });
+    /// # });
+    /// ```
+    ///
+    /// Where the host has no such bar, the title, the way back and the actions are drawn, and the title
+    /// collapses there as well.
+    pub fn page<'a>(self, cx: &'a mut UiContext<'_>, body: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'a> {
+        let Self { title, subtitle, theme, back, items, on_action } = self;
+        if !native::supports(native::NAV_BAR) {
+            let scrolled = cx.create_signal(0.0f32);
+            let small = title.clone();
+            return crate::responsive::PageScaffold::new(theme).track_scroll(scrolled).mount_with_header(
+                cx,
+                move |cx| {
+                    cx.hstack(move |cx| {
+                        if let Some((label, on_back)) = back {
+                            icon_button(cx, "chevron.backward", label, theme.accent, theme).on_tap(on_back);
+                        }
+                        large_title_compact(cx, small, scrolled, theme)
+                            .width(Dimension::Auto)
+                            .min_width(Dimension::Px(0.0))
+                            .flex_grow(1.0);
+                        drawn_actions(cx, &items, theme, &on_action);
+                    })
+                    .align_items(Align::Center)
+                    .width(Dimension::Percent(100.0));
+                },
+                move |cx| {
+                    large_title_display(cx, title, scrolled, theme);
+                    if let Some(subtitle) = subtitle {
+                        cx.text(subtitle).text_style(TextStyle::body(theme)).text_color(theme.ink_secondary);
+                    }
+                    body(cx);
+                },
+            );
+        }
+        let vp = cx.viewport();
+        let line = LARGE_TITLE_LINE * vp.font_scale.clamp(1.0, LARGE_TITLE_SCALE);
+        let height = LARGE_BAR_ROW + line + if subtitle.is_some() { SUBTITLE_LINE } else { 0.0 };
+        let gutter = if vp.width >= 390.0 { theme.l } else { theme.m };
+        let room = move |cx: &mut UiContext<'_>| {
+            cx.view(|_| {}).tag(scion_layout::SAFE_TOP_TAG);
+            cx.view(|_| {}).height(height).flex_shrink(0.0);
+        };
+        cx.screen(move |cx| {
+            cx.zstack(move |cx| {
+                cx.scroll_view(ScrollAxis::Vertical, move |cx| {
+                    room(cx);
+                    cx.vstack(body)
+                        .gap(theme.m)
+                        .padding(Insets { top: theme.s, bottom: theme.l, left: gutter, right: gutter })
+                        .width(Dimension::Percent(100.0))
+                        .max_width(Dimension::Px(crate::responsive::PageScaffold::DEFAULT_MAX_WIDTH))
+                        .align_self(Align::Center);
+                    cx.view(|_| {}).tag(scion_layout::SAFE_BOTTOM_TAG);
+                })
+                .width(Dimension::Percent(100.0))
+                .height(Dimension::Percent(100.0));
+                // The last child, so that it is over the page. `scion-layout` knows that a page does not end in it.
+                embedded(cx, format!("{}:large", native::NAV_BAR), theme, move |cx| {
+                    bar_parts(cx, title, subtitle, back, &items, &on_action);
+                    room(cx);
+                })
+                .width(Dimension::Percent(100.0))
+                .align_self(Align::Start);
+            })
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0));
+        })
+        .tag(scion_layout::SAFE_SIDES_TAG)
+        .background(theme.surface)
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Percent(100.0))
+        .avoid_keyboard(KeyboardBehavior::PadBottom)
+    }
+}
+
+/// A way back: where to, and how.
+type Back = (String, Box<dyn Fn()>);
+
+fn bar_parts(
+    cx: &mut UiContext<'_>,
+    title: String,
+    subtitle: Option<String>,
+    back: Option<Back>,
+    items: &[MenuItem],
+    on_action: &Rc<dyn Fn(usize)>,
+) {
+    cx.text(title).tag(part::TITLE).hidden(true);
+    text_part(cx, part::MESSAGE, subtitle.unwrap_or_default());
+    if let Some((label, on_back)) = back {
+        item_part(cx, label, ":back").on_tap(on_back);
+    }
+    action_parts(cx, items, on_action);
 }
 
 /// A bar of actions at the bottom edge, drawn by the platform. The bottom inset is inside it, so a

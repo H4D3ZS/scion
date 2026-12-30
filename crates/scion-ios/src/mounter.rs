@@ -7,14 +7,19 @@ use std::cell::{Cell, RefCell};
 mod async_text;
 mod backdrop;
 mod button;
+mod chrome;
 mod control;
+mod dialogs;
 mod edges;
 mod entry;
 mod feedback;
 mod glass;
 mod hero;
+mod menus;
 pub(crate) mod motion;
 mod native;
+mod pickers;
+mod progress;
 pub(crate) mod shader;
 mod surface;
 mod velocity;
@@ -43,17 +48,16 @@ use objc2_ui_kit::{
     UIColor, UIControl, UIControlEvents, UIEdgeInsets, UIGestureRecognizerState, UIImage,
     UIImageView, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel,
     UILongPressGestureRecognizer, UINavigationController,
-    UINotificationFeedbackGenerator, UINotificationFeedbackType, UIProgressView,
-    UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollEdgeElementContainerInteraction,
-    UIScrollView, UIScrollViewDelegate,
-    UISelectionFeedbackGenerator, UISemanticContentAttribute, UISwitch,
-    UITextBorderStyle, UITextField, UITextFieldViewMode, UITextView, UIUserInterfaceStyle, UIView, UIViewAnimating,
-    UIViewAnimatingPosition, UIViewAnimationCurve, UIViewContentMode,
+    UINotificationFeedbackGenerator, UINotificationFeedbackType, UIRefreshControl, UIReturnKeyType, UIScrollEdgeElementContainerInteraction,
+    UIScrollView, UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
+    UISelectionFeedbackGenerator, UISemanticContentAttribute, UISwitch, UITraitCollection, UITraitEnvironment,
+    UITextField, UITextView, UIUserInterfaceStyle, UIView, UIViewAnimating,
+    UIViewAnimatingPosition, UIViewAnimationCurve, UIViewAnimationOptions, UIViewContentMode,
     UIViewPropertyAnimator,
 };
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, Frame, HandlerId, HapticStyle,
-    ImageSource, MutationOp, NodeId, ProgressValue, ROUTE_TAG, ReturnKeyType, Runtime, ScrollAxis,
+    ImageSource, MutationOp, NodeId, ProgressValue, ROUTE_TAG, ResolvedTextStyle, ReturnKeyType, Runtime, ScrollAxis,
     TextEntry, TransitionSpec, WebViewConfig, WidgetKind,
 };
 
@@ -106,6 +110,14 @@ define_class!(
         fn layer_class() -> &'static AnyClass {
             CAGradientLayer::class()
         }
+
+        /// The app went dark or light, or the view came into an app that is.
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn traits_changed(&self, before: Option<&UITraitCollection>) {
+            // SAFETY: `traitCollectionDidChange:` of the superclass.
+            let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: before] };
+            self.paint();
+        }
     }
 );
 
@@ -115,21 +127,22 @@ impl ScionShimmerView {
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; this subclass has `()` ivars.
         let this: Retained<Self> =
             unsafe { msg_send![mtm.alloc::<Self>(), initWithFrame: CGRect::ZERO] };
+        this.paint();
         this.start_shimmer();
         this
     }
 
-    /// Configures a horizontal 3-stop (base → highlight → base) gradient and attaches a repeating
-    /// `locations` animation producing the classic left-to-right shimmer sweep.
-    fn start_shimmer(&self) {
+    /// Two greys next to each other: light ones on a light page, dark ones on a dark one.
+    fn paint(&self) {
         let layer = self.layer();
         let Some(gradient) = layer.downcast_ref::<CAGradientLayer>() else {
             return;
         };
-
-        // Neutral skeleton grays: base ~0.85 white, highlight ~0.95 white.
-        let base = UIColor::colorWithWhite_alpha(0.85, 1.0);
-        let highlight = UIColor::colorWithWhite_alpha(0.95, 1.0);
+        // SAFETY: a plain read on the main thread.
+        let dark = unsafe { self.traitCollection().userInterfaceStyle() } == UIUserInterfaceStyle::Dark;
+        let (base, highlight) = if dark { (0.17, 0.26) } else { (0.85, 0.95) };
+        let base = UIColor::colorWithWhite_alpha(base, 1.0);
+        let highlight = UIColor::colorWithWhite_alpha(highlight, 1.0);
         // SAFETY: the three `CGColor`s outlive the `arrayWithObjects:count:` call that retains them,
         // and `setColors:` expects an `NSArray` of `CGColorRef`.
         unsafe {
@@ -146,6 +159,16 @@ impl ScionShimmerView {
                 msg_send![array_cls, arrayWithObjects: ptrs.as_ptr(), count: 3usize];
             gradient.setColors(Some(&colors));
         }
+    }
+
+    /// Configures a horizontal 3-stop (base → highlight → base) gradient and attaches a repeating
+    /// `locations` animation producing the classic left-to-right shimmer sweep.
+    fn start_shimmer(&self) {
+        let layer = self.layer();
+        let Some(gradient) = layer.downcast_ref::<CAGradientLayer>() else {
+            return;
+        };
+
         gradient.setStartPoint(CGPoint::new(0.0, 0.5));
         gradient.setEndPoint(CGPoint::new(1.0, 0.5));
 
@@ -209,10 +232,13 @@ fn pose(view: &UIView) -> Pose {
 /// Tactile press feedback: a subtle scale (0.96) + opacity (0.85) on top of the `rest` pose on
 /// touch-down, back to it on release. Applied to `UIControl`s via touch events and pulsed on
 /// gesture-tapped views.
+///
+/// Someone who asked for less motion sees it fade and not shrink, as the system's own buttons do.
 fn animate_press(view: &UIView, rest: Pose, down: bool, mtm: MainThreadMarker) {
+    let still = UIAccessibilityIsReduceMotionEnabled();
     let (matrix, alpha) = if down {
         let pressed = rest.pressed();
-        (Some(pressed.matrix), Some(pressed.alpha))
+        ((!still).then_some(pressed.matrix), Some(pressed.alpha))
     } else {
         rest.release(pose(view))
     };
@@ -645,6 +671,8 @@ pub struct IosMounter {
     /// Last-applied `secureTextEntry` state per `TextInput` node (tracks changes in Rust because
     /// `UITextField` forwards `isSecureTextEntry` dynamically, which fails `objc2`'s debug check).
     last_secure: HashMap<NodeId, bool>,
+    /// The colours of the hints of text fields.
+    hints: HashMap<NodeId, textview::Hint>,
     /// What each text field is for, as its view was last told.
     entries: HashMap<NodeId, TextEntry>,
     /// `scion:native:*` bars and sheets, and the router's sheet.
@@ -660,6 +688,10 @@ pub struct IosMounter {
     pending_modal_announcement: Option<Option<NodeId>>,
     /// Whether the app was dark when the top views were last told.
     dark: Option<bool>,
+    /// Whether the app reads from right to left.
+    rtl: bool,
+    /// How the system moves the keyboard that the next batch of frames makes room for.
+    keyboard_move: Cell<Option<(f64, usize)>>,
     frames: FrameResolver,
     fonts: FontRegistry,
 }
@@ -707,6 +739,9 @@ fn place(view: &UIView, rect: CGRect) {
             rect.origin.y + rect.size.height / 2.0,
         ));
         return;
+    }
+    if let Some(bar) = view.downcast_ref::<progress::ScionProgressView>() {
+        bar.set_height(rect.size.height);
     }
     let t = view.transform();
     if (t.a, t.b, t.c, t.d, t.tx, t.ty) == (1.0, 0.0, 0.0, 1.0, 0.0, 0.0) {
@@ -846,6 +881,7 @@ impl IosMounter {
             anchors: HashMap::new(),
             last_hidden: HashMap::new(),
             last_secure: HashMap::new(),
+            hints: HashMap::new(),
             entries: HashMap::new(),
             native: native::Natives::default(),
             web_views: HashMap::new(),
@@ -855,6 +891,8 @@ impl IosMounter {
             text_alerts: HashSet::new(),
             pending_modal_announcement: None,
             dark: None,
+            rtl: false,
+            keyboard_move: Cell::new(None),
             frames: FrameResolver::new(),
             fonts: FontRegistry::shared(),
         }
@@ -889,6 +927,11 @@ impl IosMounter {
             // SAFETY: as in `scroll_offset`; `setContentOffset:` takes a `CGPoint`.
             let _: () = unsafe { msg_send![&**view, setContentOffset: offset] };
         }
+    }
+
+    /// Has the next batch, if it is made of frames alone, move for as long and on the curve as the keyboard does.
+    pub(crate) fn move_with_keyboard(&self, (seconds, curve): (f64, usize)) {
+        self.keyboard_move.set((seconds > 0.0).then_some((seconds, curve)));
     }
 
     /// Returns the number of live native `UIView`s currently mounted.
@@ -977,8 +1020,16 @@ impl IosMounter {
         let mut animated_frames: Vec<(NodeId, Frame, TransitionSpec)> = Vec::new();
         let mut animated_visibility: Vec<(NodeId, bool, f32, TransitionSpec)> = Vec::new();
 
+        self.rtl = runtime.viewport().direction.is_rtl();
+        // Only frames: what else a batch holds appears at once, and a view that was just made would fly in.
+        let with_keyboard = self
+            .keyboard_move
+            .take()
+            .filter(|(seconds, _)| *seconds > 0.0 && !UIAccessibilityIsReduceMotionEnabled())
+            .filter(|_| ops.iter().all(|op| matches!(op, MutationOp::SetFrame { .. } | MutationOp::SetContentSize { .. })));
         CATransaction::begin();
-        CATransaction::setDisableActions(true);
+        // The animation of the keyboard is made of the layers' own actions.
+        CATransaction::setDisableActions(with_keyboard.is_none());
         let mtm = self.mtm;
         let this = RefCell::new(self);
         let this_ref = &this;
@@ -993,7 +1044,24 @@ impl IosMounter {
             scion_core::ingress::set_applying("Flush");
             mounter.texts.flush(runtime.viewport().scale_factor);
         });
-        UIView::performWithoutAnimation(&block, mtm);
+        match with_keyboard {
+            Some((seconds, curve)) => {
+                let block: &block2::DynBlock<dyn Fn() + '_> = &block;
+                // SAFETY: only the lifetime changes. UIKit runs the animations before the call returns, and
+                // keeps nothing of them.
+                let block: &block2::DynBlock<dyn Fn()> = unsafe { std::mem::transmute(block) };
+                UIView::animateWithDuration_delay_options_animations_completion(
+                    seconds,
+                    0.0,
+                    // The curve of the keyboard has no name. Its number is in the bits for one all the same.
+                    UIViewAnimationOptions(curve << 16) | UIViewAnimationOptions::BeginFromCurrentState,
+                    block,
+                    None,
+                    mtm,
+                );
+            }
+            None => UIView::performWithoutAnimation(&block, mtm),
+        }
         CATransaction::commit();
 
         let mounter = this.into_inner();
@@ -1323,6 +1391,9 @@ impl IosMounter {
             WidgetKind::View if runtime.get_node(id).is_some_and(|n| n.is_overlay) => {
                 backdrop::ScionOverlayView::new(self.mtm).into_super()
             }
+            WidgetKind::View if runtime.get_node(id).and_then(|n| n.tag.as_deref()).is_some_and(is_bar_tag) => {
+                chrome::ScionChromeView::new(self.mtm).into_super()
+            }
             WidgetKind::Screen | WidgetKind::View => {
                 UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO)
             }
@@ -1342,15 +1413,12 @@ impl IosMounter {
             {
                 self.create_text_view(id)
             }
+            WidgetKind::TextInput if runtime.get_node(id).and_then(|n| n.tag.as_deref()) == Some(scion_core::native::SEARCH) => {
+                entry::search_field(self.mtm)
+            }
             WidgetKind::TextInput => {
                 let field = UITextField::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
-                field.setBorderStyle(UITextBorderStyle::RoundedRect);
-                let left_pad = UIView::initWithFrame(
-                    self.mtm.alloc(),
-                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(10.0, 1.0)),
-                );
-                field.setLeftView(Some(&left_pad));
-                field.setLeftViewMode(UITextFieldViewMode::Always);
+                entry::pad(&field, self.mtm);
                 field.into_super().into_super()
             }
             WidgetKind::ScrollView | WidgetKind::LazyList => {
@@ -1359,6 +1427,11 @@ impl IosMounter {
                 scroll.setShowsHorizontalScrollIndicator(false);
                 scroll.setScrollEnabled(true);
                 scroll.setAlwaysBounceVertical(true);
+                // Rust has made room for the status bar, the home indicator and the bars. UIKit would do it again
+                // for a scroll view that reaches the edge of the window.
+                scroll.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
+                // The keyboard goes with the finger that pushes it down, as in the system's own lists.
+                scroll.setKeyboardDismissMode(UIScrollViewKeyboardDismissMode::Interactive);
                 scroll.setDelaysContentTouches(false);
                 // Paged carousels snap one page per swipe (`scion:paged` tag convention).
                 if runtime
@@ -1386,13 +1459,7 @@ impl IosMounter {
                 image_view.setClipsToBounds(true);
                 image_view.into_super()
             }
-            WidgetKind::ProgressBar => {
-                let progress = UIProgressView::initWithProgressViewStyle(
-                    self.mtm.alloc(),
-                    UIProgressViewStyle::Default,
-                );
-                progress.into_super()
-            }
+            WidgetKind::ProgressBar => progress::ScionProgressView::new(self.mtm).into_super().into_super(),
             WidgetKind::Shimmer => ScionShimmerView::new(self.mtm).into_super(),
             WidgetKind::WebView => {
                 self.web_views
@@ -1708,6 +1775,7 @@ impl IosMounter {
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
         self.entries.remove(&id);
+        self.hints.remove(&id);
         self.scroll_delegates.remove(&id);
         self.swipe_rows.remove(&id);
         self.entered.remove(&id);
@@ -2242,6 +2310,9 @@ impl IosMounter {
                     field.setFont(Some(&font));
                     field.setTextColor(Some(&color));
                     field.setTextAlignment(setting.align);
+                    let hint = self.hints.entry(id).or_default();
+                    hint.ink = color_rgba;
+                    hint.paint(field);
                     // Password masking rides the reactive traits channel, so a "show password"
                     // toggle flips it live without any new mutation op. Track state in Rust
                     // because `UITextField` forwards `isSecureTextEntry` dynamically.
@@ -2260,6 +2331,14 @@ impl IosMounter {
                             );
                         }
                     }
+                }
+            }
+            Some(WidgetKind::ProgressBar) => {
+                // As with a spinner, the text colour is the accent, and a bar without one has the system's.
+                if let Some(bar) = view.downcast_ref::<progress::ScionProgressView>()
+                    && color_rgba != ResolvedTextStyle::default().color_rgba
+                {
+                    bar.set_colors(Some(&color), None);
                 }
             }
             Some(WidgetKind::RichTextInput) => {
@@ -2300,8 +2379,14 @@ impl IosMounter {
             return;
         }
         let bg_color = uicolor_from_rgba(color_rgba);
-        // Sets the layer's background too.
-        view.setBackgroundColor(Some(&bg_color));
+        if let Some(bar) = view.downcast_ref::<progress::ScionProgressView>() {
+            // What is left of it, in the shape of the whole.
+            bar.set_colors(None, Some(&bg_color));
+            bar.setClipsToBounds(true);
+        } else {
+            // Sets the layer's background too.
+            view.setBackgroundColor(Some(&bg_color));
+        }
         if let Some(image) = view.downcast_ref::<UIImageView>() {
             crate::images::background_changed(image, scion_core::node_id_to_u64(id), &bg_color);
         }
@@ -2584,20 +2669,13 @@ impl IosMounter {
         }
     }
 
-    /// Updates a `UIProgressView`'s value (`Indeterminate` shows an animating bar at ~0.5).
+    /// Shows how far a progress bar is, or that nobody knows.
     fn set_progress(&self, id: NodeId, value: ProgressValue) {
         let Some(view) = self.views.get(&id) else {
             return;
         };
-        if let Some(progress) = view.downcast_ref::<UIProgressView>() {
-            match value {
-                ProgressValue::Determinate(fraction) => {
-                    progress.setProgress(fraction.clamp(0.0, 1.0));
-                }
-                ProgressValue::Indeterminate => {
-                    progress.setProgress(0.5);
-                }
-            }
+        if let Some(bar) = view.downcast_ref::<progress::ScionProgressView>() {
+            bar.show(value);
         }
     }
 
@@ -2651,6 +2729,11 @@ impl IosMounter {
             }
         }
     }
+}
+
+/// Whether `tag` asks for one of the system's bars.
+fn is_bar_tag(tag: &str) -> bool {
+    matches!(crate::navigation::Request::of(tag, WidgetKind::View), Some(Ok(crate::navigation::Request::Bar(_))))
 }
 
 /// Drops what the views of an earlier runtime left on this thread. It is all kept by node, and the

@@ -100,7 +100,7 @@ pub mod part {
     /// A `Text`: the message.
     pub const MESSAGE: &str = "scion:part:message";
     /// A `Button`: one choice, in order. Options: `cancel`, `destructive`, `separated`, `back` and
-    /// `symbol=<name>`.
+    /// `symbol=<name>`. In a bar of tabs also `search`. The value of its accessibility state is its badge.
     pub const ITEM: &str = "scion:part:item";
     /// A `Slider`: a number with its range, step, enabled state and color.
     pub const VALUE: &str = "scion:part:value";
@@ -223,10 +223,14 @@ pub struct NativeItem {
     pub separated: bool,
     /// Goes back.
     pub back: bool,
+    /// The tab that searches.
+    pub search: bool,
     /// Whether it can be picked.
     pub enabled: bool,
     /// Whether it is the current choice.
     pub selected: bool,
+    /// What its badge says. Empty is a badge without words: a dot.
+    pub badge: Option<String>,
     /// What to send a [`Click`](crate::EventPayload::Click) to when the user picks it.
     pub tap: Option<HandlerId>,
 }
@@ -295,8 +299,10 @@ fn item(part: &UiNode, tag: &str) -> NativeItem {
         destructive: has_flag(tag, "destructive"),
         separated: has_flag(tag, "separated"),
         back: has_flag(tag, "back"),
+        search: has_flag(tag, "search"),
         enabled: !part.a11y_disabled,
         selected: part.a11y_state.selected == Some(true),
+        badge: part.a11y_state.value.clone(),
         tap: part.event_handlers.get(&EventKind::Tap).copied(),
     }
 }

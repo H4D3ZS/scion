@@ -475,6 +475,8 @@ fn bottom_scroller(runtime: &Runtime, screen: &UiNode, viewport: &Viewport) -> O
         let mut shown = at.children.iter().rev().filter_map(|&id| runtime.get_node(id)).filter(|child| {
             !child.is_overlay
                 && child.tag.as_deref() != Some(SAFE_BOTTOM_TAG)
+                // It lies over the start of the page, and is the last child to be painted over it.
+                && !child.tag.as_deref().is_some_and(|tag| tag.starts_with(scion_core::native::NAV_BAR))
                 && !child.resolved_visibility(viewport).hidden
         });
         let last = shown.next()?;

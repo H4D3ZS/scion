@@ -7,12 +7,12 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSObject, NSObjectProtocol, NSString};
 use objc2_ui_kit::{
-    NSTextAlignment, UIColor, UIEdgeInsets, UIFont, UILabel, UITextField, UITextView, UITextViewDelegate, UIView,
+    NSForegroundColorAttributeName, NSTextAlignment, UIColor, UIEdgeInsets, UIFont, UILabel, UITextField, UITextView, UITextViewDelegate, UIView,
     UIScrollViewDelegate,
 };
 use scion_core::{EventKind, EventPayload, HandlerId, NodeId};
@@ -173,18 +173,25 @@ impl IosMounter {
     }
 
     /// Sets the hint of an empty field, single- or multi-line.
-    pub(super) fn set_placeholder_text(&self, id: NodeId, text: &str) {
+    pub(super) fn set_placeholder_text(&mut self, id: NodeId, text: &str) {
         let text = NSString::from_str(text);
         if let Some((_, ph)) = self.multiline_views.get(&id) {
             ph.setText(Some(&text));
             self.layout_placeholder(id);
         } else if let Some(field) = self.views.get(&id).and_then(|v| v.downcast_ref::<UITextField>()) {
             field.setPlaceholder(Some(&text));
+            // UIKit draws a new one in its own color.
+            self.hints.entry(id).or_default().paint(field);
         }
     }
 
-    /// Colors a multi-line field's hint. A `UITextField` keeps the system color.
-    pub(super) fn set_placeholder_color(&self, id: NodeId, color_rgba: u32) {
+    /// Colors a field's hint.
+    pub(super) fn set_placeholder_color(&mut self, id: NodeId, color_rgba: u32) {
+        let hint = self.hints.entry(id).or_default();
+        hint.chosen = Some(color_rgba);
+        if let Some(field) = self.views.get(&id).and_then(|v| v.downcast_ref::<UITextField>()) {
+            hint.paint(field);
+        }
         if let Some((_, ph)) = self.multiline_views.get(&id) {
             // SAFETY: the color is a valid retained UIColor; main thread.
             unsafe {
@@ -209,5 +216,38 @@ impl IosMounter {
             CGPoint::new(INSET_H, INSET_V),
             CGSize::new(width, fit.height.min(room)),
         ));
+    }
+}
+
+/// The colors a hint is drawn with.
+#[derive(Clone, Copy)]
+pub(super) struct Hint {
+    /// That of the field's text.
+    pub(super) ink: u32,
+    /// The app's own for the hint.
+    pub(super) chosen: Option<u32>,
+}
+
+impl Default for Hint {
+    fn default() -> Self {
+        Self { ink: 0x0000_00FF, chosen: None }
+    }
+}
+
+impl Hint {
+    /// Gives the hint of a `UITextField` the color the app chose, or else its text's own, as faint as the system
+    /// draws a hint. The system's is dark in a light app, whatever the field lies on.
+    pub(super) fn paint(self, field: &UITextField) {
+        /// The alpha of `UIColor.placeholderText`.
+        const FAINT: u32 = 0x4C;
+        let Some(text) = field.placeholder().filter(|text| !text.is_empty()) else { return };
+        let color = uicolor_from_rgba(self.chosen.unwrap_or((self.ink & 0xFFFF_FF00) | FAINT));
+        // SAFETY: the key is an immutable constant of UIKit's, and its value a color.
+        let colored = unsafe {
+            let attributes =
+                NSDictionary::<NSString, AnyObject>::from_slices(&[NSForegroundColorAttributeName], &[super::any_ref(&*color)]);
+            NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &text, Some(&attributes))
+        };
+        field.setAttributedPlaceholder(Some(&colored));
     }
 }

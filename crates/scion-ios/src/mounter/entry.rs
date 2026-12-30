@@ -1,10 +1,13 @@
 //! What is typed in a text field ([`TextEntry`]): its keyboard, what the system may offer to fill in,
 //! capitals and correction. The names are those of `scion_core::component::EntryNames`.
 
+use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::sel;
+use objc2::{MainThreadMarker, sel};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
 use objc2_ui_kit::{
+    UISearchTextField, UITextBorderStyle, UITextField, UITextFieldViewMode,
     UIKeyboardType, UITextAutocapitalizationType, UITextAutocorrectionType, UITextContentTypeEmailAddress,
     UITextContentTypeFamilyName, UITextContentTypeFullStreetAddress, UITextContentTypeGivenName,
     UITextContentTypeName, UITextContentTypeNewPassword, UITextContentTypeOneTimeCode, UITextContentTypePassword,
@@ -14,6 +17,27 @@ use objc2_ui_kit::{
 use scion_core::{Capitals, Keyboard, NodeId, TextContent, TextEntry};
 
 use super::{IosMounter, any_ref};
+
+/// Leaves a new field without a box, with room at both ends of its text. The app paints the box, or the row
+/// the field is in, and on Android and the web a field has none either. UIKit's own rounded one is white, or
+/// black in the dark, on whatever the app has there.
+pub(super) fn pad(field: &UITextField, mtm: MainThreadMarker) {
+    /// Where the text of the rounded box began and ended.
+    const ROOM: (f64, f64) = (17.0, 7.0);
+    field.setBorderStyle(UITextBorderStyle::None);
+    let room = |width| UIView::initWithFrame(mtm.alloc(), CGRect::new(CGPoint::ZERO, CGSize::new(width, 1.0)));
+    field.setLeftView(Some(&room(ROOM.0)));
+    field.setLeftViewMode(UITextFieldViewMode::Always);
+    field.setRightView(Some(&room(ROOM.1)));
+    field.setRightViewMode(UITextFieldViewMode::Always);
+}
+
+/// The system's search field. It brings its own shape, magnifier and clear button.
+pub(super) fn search_field(mtm: MainThreadMarker) -> Retained<UIView> {
+    let field = UISearchTextField::new(mtm);
+    field.setClearButtonMode(UITextFieldViewMode::WhileEditing);
+    field.into_super().into_super().into_super()
+}
 
 /// Sets a number of `UITextInputTraits` on a `UITextField` or `UITextView`.
 ///

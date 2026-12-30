@@ -6,7 +6,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{
     NSLocale, NSLocaleLanguageDirection, NSNotification, NSNotificationCenter, NSObject,
-    NSObjectProtocol, NSProcessInfoPowerStateDidChangeNotification, NSValue,
+    NSNumber, NSObjectProtocol, NSProcessInfoPowerStateDidChangeNotification, NSValue,
 };
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIAccessibilityIsReduceMotionEnabled,
@@ -15,7 +15,7 @@ use objc2_ui_kit::{
     UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
     UIApplicationWillResignActiveNotification,
     UIContentSizeCategoryDidChangeNotification,
-    UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification, UIScreen,
+    UIKeyboardAnimationCurveUserInfoKey, UIKeyboardAnimationDurationUserInfoKey, UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification, UIScreen,
     UITraitEnvironment, UIUserInterfaceStyle, UIView, UIViewController, UIWindow,
 };
 use scion_core::{Insets, LayoutDirection, LifecycleEvent, Viewport};
@@ -43,7 +43,7 @@ define_class!(
                 return;
             };
             // SAFETY: `UIKeyboardFrameEndUserInfoKey` is a static UIKit key whose value is an `NSValue` wrapping `CGRect`.
-            let kb_height = unsafe {
+            let (kb_height, moves) = unsafe {
                 let raw: Option<Retained<AnyObject>> =
                     user_info.objectForKey(UIKeyboardFrameEndUserInfoKey);
                 let Some(obj) = raw else {
@@ -56,9 +56,15 @@ define_class!(
                 let mtm = MainThreadMarker::new_unchecked();
                 #[allow(deprecated)]
                 let screen_height = UIScreen::mainScreen(mtm).bounds().size.height;
-                (screen_height - end_frame.origin.y).max(0.0) as f32
+                let number = |key| {
+                    let raw: Option<Retained<AnyObject>> = user_info.objectForKey(key);
+                    raw.and_then(|raw| raw.downcast_ref::<NSNumber>().map(|number| number.as_f64()))
+                };
+                let seconds = number(UIKeyboardAnimationDurationUserInfoKey).unwrap_or(0.0);
+                let curve = number(UIKeyboardAnimationCurveUserInfoKey).unwrap_or(0.0);
+                ((screen_height - end_frame.origin.y).max(0.0) as f32, (seconds, curve as usize))
             };
-            handle_keyboard_height_change(kb_height);
+            handle_keyboard_height_change(kb_height, moves);
         }
 
         #[unsafe(method(contentSizeCategoryDidChange:))]

@@ -947,6 +947,17 @@ pub(crate) fn flush_soon() {
     scion_core::MainThreadWaker::wake(&IosWaker);
 }
 
+/// Flushes after `wait`, for what UIKit is still busy with and does not announce the end of.
+pub(crate) fn flush_later(wait: std::time::Duration) {
+    let when = dispatch2::DispatchTime::try_from(wait).unwrap_or(dispatch2::DispatchTime::NOW);
+    #[cfg(scion_capture)]
+    // Counted from now on: a picture waits for what is still to come.
+    let flush = capture::counted(Box::new(flush_soon));
+    #[cfg(not(scion_capture))]
+    let flush = flush_soon;
+    let _ = dispatch2::DispatchQueue::main().after(when, flush);
+}
+
 /// Low Power Mode, screen or trait change: re-read the display and re-pace.
 pub(crate) fn handle_display_change() {
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -1014,14 +1025,17 @@ fn install_display_link(
     (link, target)
 }
 
-/// Updates live `Viewport.keyboard_height` from `UIKeyboardWillChangeFrameNotification` and flushes.
-pub(crate) fn handle_keyboard_height_change(keyboard_height: f32) {
+/// Updates live `Viewport.keyboard_height` from `UIKeyboardWillChangeFrameNotification` and flushes. The page makes room
+/// in the time and on the curve `moves` that the keyboard takes for its way.
+pub(crate) fn handle_keyboard_height_change(keyboard_height: f32, moves: (f64, usize)) {
     scion_core::crash::guard_mut("handle_keyboard_height_change", || (), || {
         #[cfg(debug_assertions)]
         log_to_ios_console(&format!("[scion] keyboard height {keyboard_height} (busy: {})", APP_STATE.with(HostCell::is_busy)));
         let ran = with_state(|state| {
             state.apply_keyboard_height(keyboard_height);
+            state.mounter.move_with_keyboard(moves);
             state.flush_all(false);
+            state.mounter.move_with_keyboard((0.0, 0));
         });
         if !ran {
             leave("the keyboard height", |ingress| ingress.set_keyboard_height(keyboard_height));
@@ -1187,33 +1201,26 @@ define_class!(
                 None => unsafe { msg_send![super(self), prefersStatusBarHidden] },
             }
         }
+    }
+);
 
-        /// Debug builds take first responder so shake reaches this controller (text fields
-        /// still take it while editing; their motion events bubble up here).
-        #[unsafe(method(canBecomeFirstResponder))]
-        fn can_become_first_responder(&self) -> bool {
-            cfg!(any(debug_assertions, feature = "devtools"))
-        }
+impl ScionRootViewController {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `UIViewController::init` is valid with `()` ivars on the main thread.
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
+    }
+}
 
-        #[unsafe(method(viewDidAppear:))]
-        fn view_did_appear(&self, animated: bool) {
-            // SAFETY: Calling superclass `viewDidAppear:` on the main thread.
-            unsafe {
-                let _: () = msg_send![super(self), viewDidAppear: animated];
-            }
-            #[cfg(any(debug_assertions, feature = "devtools"))]
-            {
-                // An input focused from the build is editing already; taking the responder from it
-                // would dismiss its keyboard (seen on the Simulator). Shake reaches the controller
-                // through the responder chain once the field resigns.
-                let editing = APP_STATE.with(|cell| cell.read(|state| state.runtime.focused_node().is_some())).ok().flatten().unwrap_or(false);
-                if !editing {
-                    // SAFETY: plain UIResponder message on the main thread.
-                    let _: bool = unsafe { msg_send![self, becomeFirstResponder] };
-                }
-            }
-        }
+define_class!(
+    /// The app's window. In a debug build it hears a shake, which UIKit passes to it when nobody else wants it. The
+    /// root controller did that before, as the first responder, and UIKit then brought up a keyboard with every menu
+    /// that a button opened.
+    #[unsafe(super(UIWindow))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionWindow"]
+    struct ScionWindow;
 
+    impl ScionWindow {
         #[unsafe(method(motionEnded:withEvent:))]
         fn motion_ended(&self, motion: isize, event: Option<&AnyObject>) {
             // SAFETY: forwarding to `UIResponder` on the main thread.
@@ -1228,13 +1235,6 @@ define_class!(
         }
     }
 );
-
-impl ScionRootViewController {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        // SAFETY: `UIViewController::init` is valid with `()` ivars on the main thread.
-        unsafe { msg_send![mtm.alloc::<Self>(), init] }
-    }
-}
 
 define_class!(
     /// `UINavigationController` around [`ScionRootViewController`] that leaves the status bar to it.
@@ -1480,7 +1480,9 @@ fn bootstrap_window_for_scene(
 ) -> Retained<UIWindow> {
     #[cfg(scion_mac)]
     crate::mac::size_scene(window_scene);
-    let window = UIWindow::initWithWindowScene(mtm.alloc(), window_scene);
+    // SAFETY: the designated initializer of a window in a scene; the class has no ivars.
+    let window: Retained<ScionWindow> = unsafe { msg_send![mtm.alloc::<ScionWindow>(), initWithWindowScene: window_scene] };
+    let window: Retained<UIWindow> = window.into_super();
     let root_vc = ScionRootViewController::new(mtm);
     let nav_vc = ScionNavigationController::with_root(root_vc.as_ref(), mtm).into_super();
     nav_vc.setNavigationBarHidden(true);

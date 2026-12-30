@@ -287,9 +287,7 @@ fn both_phones_set_and_hear_every_control() {
 fn the_gaps_in_the_rows_are_still_in_the_hosts() {
     let field = WidgetKind::TextInput.component();
     let area = WidgetKind::RichTextInput.component();
-    let textview = "crates/scion-ios/src/mounter/textview.rs";
     for (gap, path, code) in [
-        (!field.takes(Property::PlaceholderColor).has(Hosts::IOS), textview, "A `UITextField` keeps the system color."),
         (!area.takes(Property::ReturnKey).has(Hosts::IOS), IOS, "if let Some(field) = view.downcast_ref::<UITextField>() {\n            let ui_kind"),
         (!area.raises(EventKind::Submit).has(Hosts::IOS), IOS, "Return inserts a line break here, so `Submit` in particular never fires."),
         (!field.takes(Property::Refreshing).has(Hosts::ANDROID), ANDROID, "set_refreshing ignored"),

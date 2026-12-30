@@ -12,7 +12,7 @@ use std::rc::Rc;
 use scion_core::{
     A11yRole, A11yState, Align, BackgroundStyle, Corners, Dimension, EventKind, EventPayload,
     HapticStyle, Insets, Justify, NodeBuilder, PanEvent, PanMotionAxis, PanMotionConfig,
-    ProgressValue, ReturnKeyType, ScrollAxis, Signal, TextContent, UiContext, after_ms,
+    ProgressValue, ReturnKeyType, ScrollAxis, Signal, TextContent, Transform, UiContext, after_ms,
     dismiss_keyboard,
 };
 use scion_layout::TextTraits;
@@ -784,6 +784,18 @@ pub fn tab_dock<'a>(
     is_active: impl Fn(usize) -> bool + Clone + 'static,
     on_select: impl Fn(usize) + Clone + 'static,
 ) -> NodeBuilder<'a> {
+    tab_dock_with(cx, items, theme, None, is_active, on_select)
+}
+
+/// [`tab_dock`] whose tabs ask `badge` what their badges say.
+pub(crate) fn tab_dock_with<'a>(
+    cx: &'a mut UiContext<'_>,
+    items: &[(&str, &str)],
+    theme: Theme,
+    badge: Option<crate::native::TabBadge>,
+    is_active: impl Fn(usize) -> bool + Clone + 'static,
+    on_select: impl Fn(usize) + Clone + 'static,
+) -> NodeBuilder<'a> {
     let items: Vec<(String, String)> = items
         .iter()
         .map(|(i, l)| ((*i).to_string(), (*l).to_string()))
@@ -797,6 +809,7 @@ pub fn tab_dock<'a>(
                 let active_for_row = is_active.clone();
                 let select = on_select.clone();
                 let a11y = label.clone();
+                let (badge, spoken) = (badge.clone(), badge.clone());
                 cx.vstack(move |cx| {
                     // Animated indicator pill: springs its opacity in on the active tab.
                     cx.view(|_| {})
@@ -809,15 +822,21 @@ pub fn tab_dock<'a>(
                         .reactive(move |patch| {
                             patch.set_opacity(if active_for_pill(i) { 1.0 } else { 0.0 });
                         });
-                    Icon::system(symbol, 22.0, theme.ink_secondary)
-                        .mount(cx)
-                        .reactive(move |patch| {
-                            patch.set_text_color(if active_for_icon(i) {
-                                theme.accent
-                            } else {
-                                theme.ink_secondary
+                    let icon = move |cx: &mut UiContext<'_>| {
+                        Icon::system(symbol, 22.0, theme.ink_secondary)
+                            .mount(cx)
+                            .reactive(move |patch| {
+                                patch.set_text_color(if active_for_icon(i) {
+                                    theme.accent
+                                } else {
+                                    theme.ink_secondary
+                                });
                             });
-                        });
+                    };
+                    match badge {
+                        Some(badge) => tab_badge(cx, theme, move || badge(i), icon),
+                        None => icon(cx),
+                    }
                     cx.text(label)
                         // A dock is one row of fixed height at the bottom of every screen, so its
                         // labels follow Dynamic Type only so far: past this they would wrap into
@@ -836,7 +855,10 @@ pub fn tab_dock<'a>(
                 .a11y_role(A11yRole::Tab)
                 // Colour and a pill are what a sighted user sees; without this a screen reader is
                 // read five tabs and told nothing about which one it is on.
-                .reactive(move |patch| patch.set_a11y_state(A11yState::selected(active_for_row(i))))
+                .reactive(move |patch| {
+                    let value = spoken.as_ref().and_then(|badge| badge(i));
+                    patch.set_a11y_state(A11yState { value, ..A11yState::selected(active_for_row(i)) });
+                })
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
                 .gap(2.0)
@@ -865,6 +887,34 @@ pub fn tab_dock<'a>(
     .tag(GLASS_DOCK_TAG)
     .background(theme.surface_elevated)
     .width(Dimension::Percent(100.0))
+}
+
+/// `icon` with what `says` at its upper end: a number, or a dot for an empty text. It takes no room, so a tab
+/// does not move when it comes.
+fn tab_badge(
+    cx: &mut UiContext<'_>,
+    theme: Theme,
+    says: impl Fn() -> Option<String> + Clone + 'static,
+    icon: impl FnOnce(&mut UiContext<'_>),
+) {
+    const SIZE: f32 = 16.0;
+    cx.zstack(move |cx| {
+        icon(cx);
+        let shown = says.clone();
+        cx.reactive_text(move || says().unwrap_or_default())
+            .text_style(TextStyle::caption(theme).weight(700).max_scale(1.0))
+            .text_color(if relative_luminance(theme.danger) > 0.4 { 0x0000_00FF } else { 0xFFFF_FFFF })
+            .max_lines(1)
+            .background(theme.danger)
+            .corner_radius(SIZE / 2.0)
+            .min_width(Dimension::Px(SIZE))
+            .padding(scion_core::Insets { top: 0.0, bottom: 0.0, left: 4.0, right: 4.0 })
+            .align_self(Align::Start)
+            .transform(Transform { translate_x: 14.0, translate_y: -4.0, ..Transform::default() })
+            // The tab says it with its name.
+            .a11y_hidden(true)
+            .reactive(move |patch| patch.set_hidden(shown().is_none()));
+    });
 }
 
 /// A grouped quantity stepper: one outlined pill holding − / value / +, clamped to `min..=max`.

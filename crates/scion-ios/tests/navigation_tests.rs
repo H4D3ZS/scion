@@ -10,6 +10,7 @@ use std::cell::Cell;
 
 use scion_core::native::{self, part};
 use scion_core::{A11yState, EventPayload, NodeId, Runtime, Signal, UiContext, WidgetKind};
+use scion_ios::choices::{Dialog, MenuBy};
 use scion_ios::navigation::{
     Bar, BarContent, BarStep, Detent, Request, Sheet, SheetDesk, SheetStep, bar_height, detent_option, detents,
     on_screen, selected, stops_backdrop_tap, taps, wants_sheet,
@@ -215,6 +216,37 @@ fn a_navigation_bar_has_one_way_back_and_it_is_the_routers() {
     assert_eq!(taps(&model)[2], None, "an action without a handler does nothing");
 }
 
+/// A message that comes in must not make the bar anew: the chosen tab would light up again.
+#[test]
+fn a_badge_is_written_on_the_tabs_there_are() {
+    let mut rt = Runtime::new();
+    let (unread, node) = rt.build(|cx| {
+        let unread = cx.create_signal(0u32);
+        let node = cx
+            .view(|cx| {
+                cx.button("Home").tag(part::ITEM).hidden(true);
+                cx.button("Inbox").tag("scion:part:item:search").hidden(true).reactive(move |patch| {
+                    let value = Some(unread.get()).filter(|n| *n > 0).map(|n| n.to_string());
+                    patch.set_a11y_state(A11yState { value, ..A11yState::selected(true) });
+                });
+            })
+            .tag(native::TAB_BAR)
+            .id();
+        (unread, node)
+    });
+    let content = |rt: &Runtime| BarContent::of(Bar::Tabs, &native::read(rt, node).unwrap(), false);
+    rt.flush_mutations();
+    let before = content(&rt);
+    assert_eq!((before.buttons[1].badge.as_deref(), before.buttons[1].search), (None, true));
+    unread.set(3);
+    rt.flush_mutations();
+    let after = content(&rt);
+    assert_eq!(after.buttons[1].badge.as_deref(), Some("3"));
+    assert!(after.only_badges(&before) && !after.only_badges(&after));
+    let renamed = BarContent { title: Some("x".into()), ..before.clone() };
+    assert!(!renamed.only_badges(&before));
+}
+
 /// Only a navigation bar has somewhere to go back from: anywhere else the item is a button like others.
 #[test]
 fn a_toolbar_keeps_every_item_it_was_given() {
@@ -386,7 +418,10 @@ fn what_ios_does_not_mount_is_refused_and_not_passed_over() {
     let of = |tag| Request::of(tag, WidgetKind::View);
     assert_eq!(of("scion:native:tab-bar"), Some(Ok(Request::Bar(Bar::Tabs))));
     assert_eq!(of("scion:native:sheet:detents=0.5"), Some(Ok(Request::Sheet)));
-    assert!(matches!(of(native::ALERT), Some(Err(_))));
+    assert_eq!(of("scion:native:alert:persistent"), Some(Ok(Request::Dialog(Dialog::Alert))));
+    assert!(matches!(of(native::MENU), Some(Err(_))), "a menu without an anchor has nowhere to open");
+    assert_eq!(of("scion:native:menu:anchor=7"), Some(Ok(Request::Menu(MenuBy::Tap))));
+    assert!(matches!(of(native::SEARCH), Some(Err(_))), "it is a text input");
     assert!(matches!(of("scion:native:made-up:x=1"), Some(Err(_))));
     assert!(matches!(Request::of(native::TOOLBAR, WidgetKind::Text), Some(Err(_))));
     for other in [native::GLASS, part::ITEM, "scion:route:home", "my-tag"] {
@@ -398,7 +433,12 @@ fn what_ios_does_not_mount_is_refused_and_not_passed_over() {
 #[test]
 fn every_component_ios_declares_is_one_it_mounts() {
     for tag in scion_ios::native::DECLARED.into_iter().filter(|tag| tag.starts_with("scion:native:")) {
-        assert!(matches!(Request::of(tag, WidgetKind::View), Some(Ok(_))), "{tag}");
+        let asked = match tag {
+            native::MENU | native::CONTEXT_MENU => Request::of(&format!("{tag}:anchor=1"), WidgetKind::View),
+            native::SEARCH => Request::of(tag, WidgetKind::TextInput),
+            _ => Request::of(tag, WidgetKind::View),
+        };
+        assert!(matches!(asked, Some(Ok(_))), "{tag}");
     }
 }
 
@@ -425,6 +465,23 @@ fn source_no_controller_is_given_a_stack_or_tabs() {
     for call in ["pushViewController", "popViewController", "popToRootViewController", "setViewControllers", "UITabBarController::"] {
         assert!(sources.iter().all(|source| !source.contains(call)), "{call}");
     }
+}
+
+/// The one file that does have controllers has them for their bars. A page with something in it, a second page
+/// or a tab that UIKit goes to by itself would each be a second answer to where the user is.
+#[test]
+fn source_a_controller_that_is_there_for_its_bar_has_empty_pages() {
+    let chrome = include_str!("../src/mounter/chrome.rs");
+    for call in ["pushViewController", "popViewController", "setViewControllers", "presentViewController"] {
+        assert!(!chrome.contains(call), "{call}");
+    }
+    assert_eq!(chrome.matches("UINavigationController::").count(), 1);
+    assert_eq!(chrome.matches("initWithRootViewController(mtm.alloc(), &page)").count(), 1);
+    assert_eq!(chrome.matches("UIViewController::new(").count(), 1, "every page is `empty_page`");
+    let select = include_str!("../src/mounter/native.rs").split_once("fn should_select(").unwrap().1;
+    let select = select.split_once("\n        }\n").unwrap().0;
+    let (asks, answers) = (select.find("self.press(").unwrap(), select.find("self.ivars().wanted.get() == Some(index)").unwrap());
+    assert!(asks < answers, "the router first");
 }
 
 #[test]

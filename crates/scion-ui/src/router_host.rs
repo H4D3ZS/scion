@@ -41,13 +41,13 @@ fn play_motion(node: NodeId, kind: MotionKind) {
     });
 }
 
-use crate::components::tab_dock;
-use crate::native::{NATIVE_TAB_BAR_HEIGHT, native_tab_bar};
+use crate::components::tab_dock_with;
+use crate::native::{NATIVE_TAB_BAR_HEIGHT, NativeTabs, TabBadge};
 use crate::theme::Theme;
 
 /// Duration (ms) an exiting screen stays mounted (as `inert`) while animating off-screen.
 const EXIT_SETTLE_MS: u64 = 340;
-/// Height of a [`tab_dock`] above the bottom inset.
+/// Height of a [`tab_dock`](crate::components::tab_dock) above the bottom inset.
 const DOCK_HEIGHT: f32 = 52.0;
 /// Spring used for native push/pop/modal transitions.
 const TRANSITION_SPRING: Spring = Spring {
@@ -87,13 +87,13 @@ impl TransitionStyle {
 /// The tab bar of [`RouterHost::mount_with_tabs`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TabBarStyle {
-    /// A [`tab_dock`] under the screens.
+    /// A [`tab_dock`](crate::components::tab_dock) under the screens.
     #[default]
     Docked,
     /// The dock over the screens, which show through its glass. [`Self::Docked`] where the host has no
     /// glass, because an opaque bar over content gains nothing.
     Floating,
-    /// The platform's own bar over the screens ([`native_tab_bar`]). [`Self::Docked`] where the host has
+    /// The platform's own bar over the screens ([`NativeTabs`]). [`Self::Docked`] where the host has
     /// none, and with fewer than two tabs or more than five.
     Native,
 }
@@ -208,6 +208,8 @@ pub struct RouterHost<R: Route> {
     style: TransitionStyle,
     connect_deep_links: bool,
     tab_bar: TabBarStyle,
+    badge: Option<TabBadge>,
+    search: Option<usize>,
 }
 
 impl<R: Route> RouterHost<R> {
@@ -220,6 +222,8 @@ impl<R: Route> RouterHost<R> {
             style: TransitionStyle::Auto,
             connect_deep_links: true,
             tab_bar: TabBarStyle::Docked,
+            badge: None,
+            search: None,
         }
     }
 
@@ -254,6 +258,21 @@ impl<R: Route> RouterHost<R> {
         self
     }
 
+    /// Has each tab of [`Self::mount_with_tabs`] ask `badge` what its badge says, by its place. Read a signal
+    /// in it and the badge follows. `None` is no badge, and an empty text is a dot.
+    #[must_use]
+    pub fn tab_badges(mut self, badge: impl Fn(usize) -> Option<String> + 'static) -> Self {
+        self.badge = Some(Rc::new(badge));
+        self
+    }
+
+    /// Makes the tab at `index` the one that searches: from iOS 26 [`TabBarStyle::Native`] sets it apart.
+    #[must_use]
+    pub const fn search_tab(mut self, index: usize) -> Self {
+        self.search = Some(index);
+        self
+    }
+
     /// Mounts the screen stage, invoking `build(cx, route)` lazily for each screen instance.
     pub fn mount<'a>(
         self,
@@ -268,6 +287,7 @@ impl<R: Route> RouterHost<R> {
         }
 
         let vp = cx.viewport();
+        let rtl = vp.direction.is_rtl();
         let stage_size = Rc::new(Cell::new((
             if vp.width > 0.0 { vp.width } else { 390.0 },
             if vp.height > 0.0 { vp.height } else { 844.0 },
@@ -316,7 +336,8 @@ impl<R: Route> RouterHost<R> {
                             &mut hstate,
                             state,
                             style,
-                            w,
+                            // From right to left the next screen comes from the left, as the way back is at the right.
+                            if rtl { -w } else { w },
                             h,
                             tick,
                             Rc::clone(&keys_host),
@@ -462,7 +483,7 @@ impl<R: Route> RouterHost<R> {
         }
     }
 
-    /// Mounts a full tabbed app shell: [`RouterHost`] above a [`tab_dock`] wired to
+    /// Mounts a full tabbed app shell: [`RouterHost`] above a [`tab_dock`](crate::components::tab_dock) wired to
     /// [`Router::switch_tab`]. Tapping the active tab pops it to its root; the tab dock hides
     /// automatically while an auth gate is closed or a modal route is presented.
     pub fn mount_with_tabs<'a>(
@@ -475,6 +496,7 @@ impl<R: Route> RouterHost<R> {
         let router = self.router;
         let style = self.tab_bar;
         let over = style.over(tabs.len());
+        let (badge, search) = (self.badge.take(), self.search);
         self.above_bar = over.is_none();
         let tabs: Vec<(String, String)> = tabs
             .iter()
@@ -503,9 +525,9 @@ impl<R: Route> RouterHost<R> {
                 }
             };
             let bar = if over.is_some() && style == TabBarStyle::Native {
-                native_tab_bar(cx, &tab_refs, theme, is_active, on_select)
+                NativeTabs::new(&tab_refs, theme).with(badge, search).mount(cx, is_active, on_select)
             } else {
-                tab_dock(cx, &tab_refs, theme, is_active, on_select)
+                tab_dock_with(cx, &tab_refs, theme, badge, is_active, on_select)
             };
             let bar = bar.reactive(move |patch| {
                 let hide = hide_dock.get();
@@ -523,7 +545,8 @@ impl<R: Route> RouterHost<R> {
     }
 }
 
-/// Applies transition state updates and queues native start/end motion commands on revision change.
+/// Applies transition state updates and queues native start/end motion commands on revision change. `width` is how
+/// far to the side the next screen waits, and below zero when that is the left.
 fn sync_transition<R: Route>(
     hstate: &mut HostState<R>,
     state: &scion_router::RouterState<R>,
@@ -1346,6 +1369,41 @@ mod tests {
         // Nothing moved, so there is nothing to read again.
         let ops = rt.flush_mutations();
         assert!(announced(&ops).is_empty());
+    }
+
+    /// In Arabic a page is turned the other way. The screen came from the right all the same.
+    #[test]
+    fn from_right_to_left_the_next_screen_comes_from_the_left() {
+        for (direction, side) in [(scion_core::LayoutDirection::Ltr, 390.0), (scion_core::LayoutDirection::Rtl, -390.0)] {
+            let _ = motion::drain();
+            motion::set_played(true);
+            motion::set_reduced_motion(false);
+            let mut rt = Runtime::with_viewport(Viewport { width: 390.0, height: 844.0, direction, ..Viewport::default() });
+            let router = rt.build(|cx| {
+                let router = Router::create(cx, DemoRoute::Home);
+                RouterHost::new(router).transition_style(TransitionStyle::Ios).mount(cx, |cx, route| {
+                    cx.text(route.route_id());
+                });
+                router
+            });
+            rt.flush_mutations();
+            let moves = |rt: &mut Runtime| -> Vec<f32> {
+                let _ = motion::drain();
+                rt.flush_mutations();
+                let to = |kind: MotionKind| match kind {
+                    MotionKind::Animate { to, .. } => Some(to.translate_x),
+                    _ => None,
+                };
+                motion::drain().into_iter().filter_map(|command| to(command.kind)).filter(|x| *x != 0.0).collect()
+            };
+            rt.enter(|| router.push(DemoRoute::Detail(1)));
+            // The one that goes follows the one that comes, a third as far.
+            assert_eq!(moves(&mut rt), [-side * STACK_PARALLAX, side], "{direction:?}");
+            rt.enter(|| router.pop());
+            let back = moves(&mut rt);
+            assert!(back.contains(&side), "{direction:?}: it leaves to where it came from: {back:?}");
+        }
+        motion::set_played(false);
     }
 
     #[test]

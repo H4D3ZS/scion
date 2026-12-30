@@ -88,7 +88,7 @@ fn native_views_take_the_appearance_of_the_app() {
     assert!(body(mounter, "create_view").contains("view.setOverrideUserInterfaceStyle(user_interface_style(runtime.viewport().dark_mode))"));
     assert!(body(native, "settle_native").contains("self.settle_appearance(runtime)"));
     let settle = body(native, "settle_appearance");
-    assert!(settle.contains("WidgetKind::Screen") && settle.contains("hosted.controller.setOverrideUserInterfaceStyle(style)"));
+    assert!(settle.contains("WidgetKind::Screen") && settle.contains("set_appearance(&hosted.controller, style)"));
     for source in [mounter, native] {
         assert!(!source.contains("root_container.setOverrideUserInterfaceStyle"));
     }

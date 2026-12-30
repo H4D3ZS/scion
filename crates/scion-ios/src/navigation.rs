@@ -3,11 +3,16 @@
 //!
 //! **Nothing here remembers where the user is.** The router (or the app's signal) does. UIKit draws
 //! what the arena says now, reports what the user did through the handler of one of the request's
-//! parts, and is put back when the app did not agree. That is why there is no `UITabBarController`
-//! and nothing is pushed on a `UINavigationController`: either would keep a second answer.
+//! parts, and is put back when the app did not agree. That is why no route is
+//! pushed on a `UINavigationController` and none is the page of a `UITabBarController`: either would keep a
+//! second answer. Where only a controller has a bar we want, it is there for the bar, with empty pages
+//! (`mounter/chrome.rs`).
 
 use scion_core::native::{self, NativeItem, NativeModel};
 use scion_core::{HandlerId, NodeId, Runtime, WidgetKind};
+
+use crate::choices::{Control, Dialog, MenuBy};
+use crate::edges::{contrast, is_dark};
 
 /// A bar the system draws, on its own: no controller stands behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +32,14 @@ pub enum Request {
     Bar(Bar),
     /// A sheet over it.
     Sheet,
+    /// A control in the page.
+    Control(Control),
+    /// A question over the page.
+    Dialog(Dialog),
+    /// A menu at another node.
+    Menu(MenuBy),
+    /// Another class for a text field, picked when it is made. There is nothing to keep in line after that.
+    Search,
 }
 
 impl Request {
@@ -42,9 +55,26 @@ impl Request {
             native::NAV_BAR => Self::Bar(Bar::Navigation),
             native::TOOLBAR => Self::Bar(Bar::Toolbar),
             native::SHEET => Self::Sheet,
-            _ => return Some(Err("iOS does not mount it yet")),
+            native::SELECT => Self::Control(Control::Select),
+            native::DATE => Self::Control(Control::Date),
+            native::TIME => Self::Control(Control::Time),
+            native::CALENDAR => Self::Control(Control::Calendar),
+            native::SEGMENTED => Self::Control(Control::Segmented),
+            native::STEPPER => Self::Control(Control::Stepper),
+            native::ALERT => Self::Dialog(Dialog::Alert),
+            native::ACTION_SHEET => Self::Dialog(Dialog::ActionSheet),
+            native::MENU => Self::Menu(MenuBy::Tap),
+            native::CONTEXT_MENU => Self::Menu(MenuBy::Press),
+            native::SEARCH => Self::Search,
+            _ => return Some(Err("iOS has no such component")),
         };
-        Some(if kind == WidgetKind::View { Ok(request) } else { Err("a native request is a plain container") })
+        Some(match (request, kind) {
+            (Self::Search, WidgetKind::TextInput) => Ok(request),
+            (Self::Search, _) => Err("a search field is asked for on a text input"),
+            (Self::Menu(_), WidgetKind::View) if !name.contains(":anchor=") => Err("a menu needs an anchor=<node> option"),
+            (_, WidgetKind::View) => Ok(request),
+            _ => Err("a native request is a plain container"),
+        })
     }
 }
 
@@ -63,6 +93,12 @@ pub struct BarButton {
     pub destructive: bool,
     /// Whether it can be pressed.
     pub enabled: bool,
+    /// Whether a group begins with it.
+    pub separated: bool,
+    /// The tab that searches.
+    pub search: bool,
+    /// What its badge says; empty for a dot.
+    pub badge: Option<String>,
 }
 
 /// What a bar draws. The handlers are not in it: they change with every rebuild and are looked up when
@@ -71,13 +107,16 @@ pub struct BarButton {
 pub struct BarContent {
     /// The title of a navigation bar.
     pub title: Option<String>,
+    /// The line under it, from iOS 26.
+    pub subtitle: Option<String>,
     /// Its button at the start.
     pub back: Option<BarButton>,
     /// The tabs or actions, in order.
     pub buttons: Vec<BarButton>,
     /// The accent (`0xRRGGBBAA`), when the theme has one.
     pub tint: Option<u32>,
-    /// Whether the app is dark, whatever the system is.
+    /// Whether its text is light: the app is dark, whatever the system is, or what the bar lies over is
+    /// ([`Self::over`]).
     pub dark: bool,
 }
 
@@ -95,17 +134,50 @@ impl BarContent {
             symbol: item.symbol.clone().or_else(|| item.back.then(|| BACK_SYMBOL.to_owned())),
             destructive: item.destructive,
             enabled: item.enabled,
+            separated: item.separated,
+            search: item.search,
+            badge: item.badge.clone(),
         };
         // Only a navigation bar has a place to go back from.
         let goes_back = |item: &NativeItem| bar == Bar::Navigation && item.back;
         let items = || model.items.iter().enumerate();
         Self {
             title: model.title.clone().filter(|_| bar == Bar::Navigation),
+            subtitle: model.message.clone().filter(|_| bar == Bar::Navigation),
             back: items().find(|(_, item)| goes_back(item)).map(button),
             buttons: items().filter(|(_, item)| !goes_back(item)).map(button).collect(),
             tint: model.tint,
             dark,
         }
+    }
+
+    /// The same bar over a plain colour of the app's. A bar of Liquid Glass has no colour of its own to
+    /// read on: its title is on what is behind it, and so is the accent of the chosen tab, near enough. An
+    /// accent that cannot be told from there gives way to white or black.
+    #[must_use]
+    pub fn over(mut self, behind: Option<u32>) -> Self {
+        /// What WCAG asks of large text and of the parts of a control.
+        const LEGIBLE: f32 = 3.0;
+        if let Some(behind) = behind {
+            self.dark = is_dark(behind);
+            let label = if self.dark { 0xFFFF_FFFF } else { 0x0000_00FF };
+            self.tint = self.tint.map(|tint| if contrast(tint, behind) < LEGIBLE { label } else { tint });
+        }
+        self
+    }
+}
+
+impl BarContent {
+    /// Whether `shown` differs in its badges alone. Those are written on the items there are: new items would have
+    /// the chosen tab light up again each time a message comes.
+    #[must_use]
+    pub fn only_badges(&self, shown: &Self) -> bool {
+        let bare = |content: &Self| {
+            let mut content = content.clone();
+            content.buttons.iter_mut().for_each(|button| button.badge = None);
+            content
+        };
+        self != shown && bare(self) == bare(shown)
     }
 }
 

@@ -895,3 +895,115 @@ fn a_routers_sheet_that_is_swiped_away_is_closed_in_the_router_each_time() {
         assert_eq!(closed.get_untracked(), times);
     }
 }
+
+// ---- What else a bar may have ----
+
+/// A badge follows its signal in the platform's bar and in the drawn one, and is read out in both.
+#[test]
+fn a_badge_follows_its_signal_whoever_draws_the_bar() {
+    let bar = |cx: &mut UiContext<'_>| {
+        let unread = cx.create_signal(0u32);
+        NativeTabs::new(&TABS, theme())
+            .badges(move |i| (i == 2 && unread.get() > 0).then(|| unread.get().to_string()))
+            .search(1)
+            .mount(cx, |i| i == 0, |_| {});
+        unread
+    };
+    let (mut rt, _, unread) = on_host(&[native::TAB_BAR], bar);
+    assert_nothing_drawn(&rt);
+    let badges = |rt: &Runtime| request(rt).1.items.iter().map(|item| item.badge.clone()).collect::<Vec<_>>();
+    assert_eq!(badges(&rt), [None, None, None]);
+    unread.set(3);
+    rt.flush_mutations();
+    assert_eq!(badges(&rt), [None, None, Some("3".to_string())]);
+    let model = request(&rt).1;
+    assert_eq!(model.items.iter().map(|item| item.search).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!(model.items[1].symbol.as_deref(), Some("magnifyingglass"), "one option does not hide the other");
+
+    let (mut rt, _, unread) = on_host(&[], bar);
+    assert!(requests(&rt).is_empty());
+    let shown = |rt: &Runtime| {
+        let text = |n: &UiNode| n.kind == WidgetKind::Text && !n.visibility.hidden && n.text.as_deref() == Some("3");
+        let spoken = |n: &UiNode| n.a11y_label.as_deref() == Some("You") && n.a11y_state.value.as_deref() == Some("3");
+        (rt.nodes().any(|(_, n)| text(n)), rt.nodes().any(|(_, n)| spoken(n)))
+    };
+    assert_eq!(shown(&rt), (false, false));
+    unread.set(3);
+    rt.flush_mutations();
+    assert_eq!(shown(&rt), (true, true));
+}
+
+/// The bar lies over the start of the page, so the content begins below it, and scrolls under it to the top
+/// edge of the window.
+#[test]
+fn a_page_under_a_large_title_begins_below_it() {
+    let page = |cx: &mut UiContext<'_>| {
+        NativeAppBar::new("Trips", theme())
+            .subtitle("4 planned")
+            .back("Home", || {})
+            .actions(vec![MenuItem::new("Add").icon("plus")], |_| {})
+            .page(cx, |cx| {
+                cx.text("Kyoto");
+            });
+    };
+    let (rt, engine, ()) = on_host(&[native::NAV_BAR], page);
+    let (id, model) = request(&rt);
+    assert!(model.flag("large"));
+    assert_eq!((model.title.as_deref(), model.message.as_deref()), (Some("Trips"), Some("4 planned")));
+    assert_eq!(model.items.iter().map(|item| item.back).collect::<Vec<_>>(), [true, false]);
+    let bar = engine.frame(id).unwrap();
+    assert_eq!((bar.x, bar.y, bar.width), (0.0, 0.0, 390.0), "it has the status bar in it");
+    let scroller = rt.nodes().find(|(_, n)| n.kind == WidgetKind::ScrollView).map(|(id, _)| id).unwrap();
+    assert_eq!(engine.frame(scroller).unwrap().y, 0.0);
+    let kyoto = rt.nodes().find(|(_, n)| n.text.as_deref() == Some("Kyoto")).map(|(id, _)| id).unwrap();
+    let first = engine.frame(kyoto).unwrap().y;
+    assert!(first >= bar.height && first < bar.height + 24.0, "{first} under a bar of {}", bar.height);
+
+    // Drawn, everything is there too.
+    let (mut rt, ..) = on_host(&[], page);
+    assert!(requests(&rt).is_empty());
+    for text in ["Trips", "4 planned", "Kyoto"] {
+        assert!(rt.nodes().any(|(_, n)| n.text.as_deref() == Some(text)), "{text}");
+    }
+    tap_named(&mut rt, "Home");
+    tap_named(&mut rt, "Add");
+}
+
+/// The page ends in its scroll view, although the bar is its last child: the last row can be scrolled clear of
+/// a tab bar over it.
+#[test]
+fn a_page_under_a_large_title_leaves_room_for_the_tab_bar() {
+    let height = |bar: bool| {
+        let (rt, ..) = on_host(&[native::NAV_BAR, native::TAB_BAR], |cx| {
+            cx.zstack(|cx| {
+                cx.vstack(|cx| {
+                    NativeAppBar::new("Trips", theme()).page(cx, |cx| {
+                        cx.view(|_| {}).height(900.0);
+                    });
+                })
+                .tag("scion:under-bar=49")
+                .width(Dimension::Percent(100.0))
+                .height(Dimension::Percent(100.0));
+                native_tab_bar(cx, &TABS, theme(), |i| i == 0, |_| {}).hidden(!bar);
+            })
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0));
+        });
+        let scroller = rt.nodes().find(|(_, n)| n.kind == WidgetKind::ScrollView).unwrap().1;
+        scroller.content_size.unwrap().height
+    };
+    assert_eq!(height(true) - height(false), 49.0, "the inset is there either way");
+}
+
+#[test]
+fn an_action_sheet_names_what_it_was_opened_from() {
+    let (rt, _, anchor) = on_host(&[native::ACTION_SHEET], |cx| {
+        let open = cx.create_signal(true);
+        let anchor = cx.view(|_| {}).height(44.0).id();
+        native_action_sheet_from(cx, open, anchor, "Share", vec![SheetAction::new("Link", || {})], "Cancel", theme());
+        anchor
+    });
+    let model = request(&rt).1;
+    assert_eq!(model.option("anchor"), Some(scion_core::node_id_to_u64(anchor).to_string().as_str()));
+    assert_eq!(model.items.iter().map(|item| item.cancel).collect::<Vec<_>>(), [false, true]);
+}

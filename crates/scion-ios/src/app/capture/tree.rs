@@ -205,6 +205,13 @@ impl Walk<'_> {
         }
     }
 
+    /// How large `view` is on the screen for each point it has. UIKit draws a sheet at a part of its height a little
+    /// smaller than it is: what is in it is neither cut nor too small for a finger because of that.
+    fn shrunk(view: &UIView) -> f64 {
+        let (own, shown) = (view.bounds().size.width, view.convertRect_toView(view.bounds(), None).size.width);
+        if own > 0.0 && shown > 0.0 { shown / own } else { 1.0 }
+    }
+
     /// The text of a view that UIKit draws, and how much room UIKit wants for it.
     fn own_text(&mut self, view: &UIView, node: Option<NodeId>) {
         if let Some(label) = view.downcast_ref::<UILabel>() {
@@ -326,7 +333,8 @@ impl Walk<'_> {
         self.pair("apple", apple);
         self.pair("mock", mock);
         if let Some(fit) = self.state.mounter.text_fit(id, self.mtm) {
-            self.pair("needs", fit.needs);
+            let shrunk = Self::shrunk(view) as f32;
+            self.pair("needs", (fit.needs.0 * shrunk, fit.needs.1 * shrunk));
             let _ = write!(self.out, ",\"lines\":{}", fit.lines);
             if fit.cut {
                 self.out.push_str(",\"cut\":true");
@@ -403,7 +411,8 @@ impl Walk<'_> {
             far
         };
         let (across, down) = (far(-1.0, 0.0) + far(1.0, 0.0), far(0.0, -1.0) + far(0.0, 1.0));
-        self.pair("touch", (across as f32, down as f32));
+        let shrunk = Self::shrunk(view);
+        self.pair("touch", ((across / shrunk) as f32, (down / shrunk) as f32));
     }
 }
 

@@ -144,7 +144,7 @@ pub mod prelude {
         parse_markdown,
     };
     pub use crate::native::{
-        NATIVE_TAB_BAR_HEIGHT, NativeAppBar, native_action_sheet, native_calendar_picker, native_context_menu, native_date_picker,
+        NATIVE_TAB_BAR_HEIGHT, NativeAppBar, NativeTabs, native_action_sheet, native_action_sheet_from, native_calendar_picker, native_context_menu, native_date_picker,
         native_dropdown_menu, native_select_picker, native_stepper, native_tab_bar, native_time_picker,
         native_toolbar,
     };

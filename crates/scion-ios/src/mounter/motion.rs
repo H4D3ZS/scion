@@ -394,7 +394,7 @@ impl IosMounter {
         }
         let view = self.views.get(&id)?;
         let handler = self.swipe_handlers.get(&id).copied();
-        let controller = super::feedback::ScionPredictiveBackController::attach(view, handler, self.mtm);
+        let controller = super::feedback::ScionPredictiveBackController::attach(view, handler, self.mtm, self.rtl);
         self.back_controllers.insert(id, controller.clone());
         Some(controller)
     }

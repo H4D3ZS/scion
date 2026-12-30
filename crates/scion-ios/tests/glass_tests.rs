@@ -18,7 +18,7 @@ fn ios_declares_every_tag_its_mounter_acts_on() {
     for material in ["scion:glass:clear", "scion:glass:thin", "scion:glass:thick"] {
         assert!(native::supports(material), "{material}");
     }
-    assert!(!native::supports(native::ALERT), "nothing mounts it yet");
+    assert!(!native::supports("scion:native:popover"), "nothing mounts it");
     native::declare(&[]);
 }
 

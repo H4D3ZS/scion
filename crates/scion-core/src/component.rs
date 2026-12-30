@@ -459,8 +459,7 @@ const _: () = {
 const TEXT_FIELD: &[(Property, Hosts)] = &[
     (Property::Text, Hosts::ALL),
     (Property::Placeholder, Hosts::ALL),
-    // A `UITextField` keeps the system's color.
-    (Property::PlaceholderColor, Hosts::ANDROID.and(Hosts::WEB)),
+    (Property::PlaceholderColor, Hosts::ALL),
     (Property::ReturnKey, Hosts::ALL),
     (Property::Entry, Hosts::IOS.and(Hosts::WEB)),
 ];
@@ -640,7 +639,7 @@ components! {
     ProgressBar {
         calls: &["progress_bar(ProgressValue)"],
         works_on: Hosts::ALL,
-        ios: view("UIProgressView"),
+        ios: own("ScionProgressView", "UIProgressView"),
         android: own("Bar", "ProgressBar"),
         web: view("progress"),
         extent: Extent::Unsized,
@@ -650,7 +649,7 @@ components! {
         takes: &[(Property::Progress, Hosts::ALL)],
         raises: &[],
         asks: &[],
-        note: "one of unknown length is a still, half full bar on iOS",
+        note: "",
     }
     Shimmer {
         calls: &["shimmer()"],

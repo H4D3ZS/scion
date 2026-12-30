@@ -413,6 +413,8 @@ pub(super) struct BackIvars {
     beneath: RefCell<Option<Retained<UIView>>>,
     /// How fast the finger that let the screen go was moving, until an animation takes it over.
     release: Cell<Option<CGFloat>>,
+    /// Which way a screen leaves: 1 to the right, and -1 to the left where one reads from right to left.
+    side: CGFloat,
 }
 
 define_class!(
@@ -448,7 +450,8 @@ define_class!(
                 return;
             }
             let width = view.bounds().size.width.max(1.0);
-            let tx = pan.translationInView(view.superview().as_deref()).x.max(0.0);
+            let side = self.ivars().side;
+            let tx = (side * pan.translationInView(view.superview().as_deref()).x).max(0.0);
             // Full progress at 45% of the width, as on Android.
             let progress = (tx / (width * 0.45)).min(1.0) as f32;
             let ivars = self.ivars();
@@ -461,7 +464,7 @@ define_class!(
                     ivars.resting.set(Some(rest));
                     let (scale, radius) = predictive_back(progress);
                     let mut tf = affine(rest.scaled(f64::from(scale)).matrix);
-                    tf.tx += CGFloat::from(progress) * 16.0;
+                    tf.tx += side * CGFloat::from(progress) * 16.0;
                     view.setTransform(tf);
                     view.layer().setCornerRadius(CGFloat::from(radius));
                     // SAFETY: immutable QuartzCore constant.
@@ -470,7 +473,7 @@ define_class!(
                 UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled => {
                     let vx = super::velocity::release_velocity(&view)
                         .map_or_else(|| pan.velocityInView(view.superview().as_deref()).x, |v| v.x);
-                    let flung = vx > 700.0;
+                    let flung = side * vx > 700.0;
                     let commit = pan.state() == UIGestureRecognizerState::Ended
                         && (progress >= PREDICTIVE_BACK_COMMIT || flung);
                     let rest = affine(ivars.resting.take().unwrap_or_else(|| pose(&view)).matrix);
@@ -496,8 +499,10 @@ impl ScionPredictiveBackController {
         view: &UIView,
         handler: Option<HandlerId>,
         mtm: MainThreadMarker,
+        rtl: bool,
     ) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(BackIvars {
+            side: if rtl { -1.0 } else { 1.0 },
             handler: Cell::new(handler),
             resting: Cell::new(None),
             edge: RefCell::new(None),
@@ -515,7 +520,7 @@ impl ScionPredictiveBackController {
                 Some(sel!(handleEdge:)),
             )
         };
-        edge.setEdges(UIRectEdge::Left);
+        edge.setEdges(if rtl { UIRectEdge::Right } else { UIRectEdge::Left });
         edge.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
         view.setUserInteractionEnabled(true);
         view.addGestureRecognizer(&edge);
@@ -571,9 +576,10 @@ impl ScionPredictiveBackController {
     fn slide(&self, pan: &UIScreenEdgePanGestureRecognizer, view: &UIView) {
         let ivars = self.ivars();
         let width = view.bounds().size.width.max(1.0) as f32;
-        let dx = pan.translationInView(view.superview().as_deref()).x as f32;
+        let side = ivars.side;
+        let dx = (side * pan.translationInView(view.superview().as_deref()).x) as f32;
         let (top, under) = stack_back(dx, width);
-        let at = |x: f32| CGAffineTransform { tx: CGFloat::from(x), ..IDENTITY };
+        let at = move |x: f32| CGAffineTransform { tx: side * CGFloat::from(x), ..IDENTITY };
         match pan.state() {
             UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
                 if ivars.resting.get().is_none() {
@@ -590,7 +596,7 @@ impl ScionPredictiveBackController {
                 let velocity = super::velocity::release_velocity(view)
                     .map_or_else(|| pan.velocityInView(view.superview().as_deref()).x, |v| v.x);
                 let back = pan.state() == UIGestureRecognizerState::Ended
-                    && stack_back_commits(top, velocity as f32, width);
+                    && stack_back_commits(top, (side * velocity) as f32, width);
                 ivars.release.set(back.then_some(velocity));
                 self.tell(if back {
                     EventPayload::Swipe(SwipeDirection::Right)
@@ -598,7 +604,7 @@ impl ScionPredictiveBackController {
                     EventPayload::Pan(PanEvent::Ended { vx: 0.0, vy: 0.0 })
                 });
                 ivars.release.set(None);
-                if pose(view).matrix == [1.0, 0.0, 0.0, 1.0, f64::from(top), 0.0] {
+                if pose(view).matrix == [1.0, 0.0, 0.0, 1.0, side * f64::from(top), 0.0] {
                     let (view, beneath) = (view.retain(), ivars.beneath.borrow().clone());
                     let (_, covered) = stack_back(0.0, width);
                     spring_with_velocity(Spring::effects(), 0.0, MainThreadMarker::from(self), move || {
