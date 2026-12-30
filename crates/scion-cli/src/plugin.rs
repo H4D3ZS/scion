@@ -32,6 +32,9 @@ pub struct IosPluginConfig {
     /// System frameworks its adapter is linked with.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub frameworks: Vec<String>,
+    /// Swift packages its adapter uses, each as `<https url> <exact version> <product>[,<product>]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub swift_packages: Vec<String>,
     /// Optional download URL for a prebuilt versioned `.xcframework` archive.
     pub xcframework_url: Option<String>,
     /// Required lowercase hex SHA-256 digest pinning the `.xcframework` archive.
@@ -347,6 +350,7 @@ fn assign_array(manifest: &mut PluginManifest, section: &str, key: &str, items: 
         ("android", "queries") => manifest.android.queries.extend(items),
         ("android", "maven") => manifest.android.maven.extend(items),
         ("ios", "frameworks") => manifest.ios.frameworks.extend(items),
+        ("ios", "swift_packages") => manifest.ios.swift_packages.extend(items),
         ("ios", "privacy_api_types") => manifest.ios.privacy_api_types.extend(items),
         ("ios.info_plist", _) => {
             manifest.ios.info_plist.insert(key.to_string(), encode_list(&items));
@@ -1004,6 +1008,8 @@ const USAGE: &str = "usage: scion plugin <command>
     add <slug>... [--dir <app>] [--force] [--kotlin]
     new <name> [--dir <app>] [--methods a,b] [--streams c] [--category <cat>] [--ios-frameworks X,Y] [--kotlin]
         Scaffold a native plugin (Rust API, a Swift adapter and a Java one, with one table of methods)
+    lock [--dir <app>] [--package <name>]
+        Resolve the Swift packages of the app's plugins with Xcode, and keep the versions in the app
     --kotlin writes the Android adapter in Kotlin. `scion dev` and `scion ship` compile Java and no Kotlin.";
 
 /// Entry point for `scion plugin`.
@@ -1014,6 +1020,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "info" => info_command(rest),
         "add" => add_command(rest),
         "new" => new_command(rest),
+        "lock" => lock_command(rest),
         other => Err(format!("unknown plugin command '{other}'\n{USAGE}")),
     };
     print!("{}", output.map_err(|e| format!("error: {e}"))?);
@@ -1395,6 +1402,27 @@ fn new_command(args: &[String]) -> Result<String, String> {
         path = added,
         ty = pascal_case(&entry.slug),
     ))
+}
+
+/// `scion plugin lock`: has the platform's own tool resolve what the plugins of an app declare, and keeps its lock
+/// file in the app. A build takes what is in there, or does not begin.
+fn lock_command(args: &[String]) -> Result<String, String> {
+    let (names, flags) = parse_args(args, &["--dir", "--package"], &[])?;
+    if !names.is_empty() {
+        return Err(format!("`scion plugin lock` takes no plugin: it locks those of the app\n{USAGE}"));
+    }
+    let root = PathBuf::from(flags.get("--dir").copied().unwrap_or("."));
+    let package = crate::ship::resolve_package(&root, flags.get("--package").map(ToString::to_string));
+    let mut opts = crate::ship::ShipOptions::for_app(crate::ship::ShipPlatform::Ios, &package, root.clone())?;
+    let settings = crate::release::ReleaseSettings::resolve(&mut opts)?;
+    let mut out = String::new();
+    if let Some(lock) = crate::xcode::lock_packages(&opts, &settings)? {
+        let _ = writeln!(out, "+ {} pins the Swift packages and what they pull in. Commit it.", lock.display());
+    }
+    if out.is_empty() {
+        out.push_str("Nothing to lock: no plugin of this app declares a Swift package.\n");
+    }
+    Ok(out)
 }
 
 /// Writes the plugin crate for `entry` under `plugins/` and registers it in the app. Returns the

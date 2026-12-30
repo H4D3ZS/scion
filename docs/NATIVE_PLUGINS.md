@@ -111,6 +111,10 @@ project in this. A plugin whose sources did not change is not compiled again.
   `#import "<Name>Adapter-Swift.h"`.
 - `[ios] frameworks` of `scion-plugin.toml` are linked weakly, so one may be newer than iOS 15. Say `if #available`
   before you use it. What Swift imports is linked by itself.
+- **A Swift package** is declared with one exact version, `swift_packages = ["https://github.com/stripe/stripe-ios
+  24.1.2 StripePaymentSheet"]`, and Xcode resolves it. `scion plugin lock` has it do so and keeps `Package.resolved`
+  in the app: commit it. A build takes what that file pins or does not begin. Such an app is built with Xcode, by
+  `scion open ios` or `scion ship --stage` with `[ios] team_id`; a direct build refuses it by name.
 - `[ios.info_plist]` and `[ios.entitlements]` go into the app's property list and signature.
 
 ## Build it, on Android
@@ -184,8 +188,6 @@ build shrinks Java code. A host app of yours that does must keep `dev.scion.plug
 
 - **One adapter in this repository has a body:** `device-power`. `secure-storage` needs none, because both hosts bring
   it. Every other native plugin is *blocked* until you write its adapter.
-- `scion ship --stage` and `scion open ios`, which build with Xcode, refuse an app whose iOS adapter is there as
-  source.
 - An Android adapter that needs a library, or that is in Kotlin, has to be built outside Scion.
 - Widgets and Live Activities need a widget extension, which no Scion build makes. The one kind of app extension there
   is, is a notification service: `scion open ios --new-extension notify` writes it, and it is built with Xcode only

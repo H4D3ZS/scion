@@ -447,6 +447,7 @@ pub fn manifests_for(
                 privacy_api_types,
                 // Cargo links those of a module.
                 frameworks: Vec::new(),
+                swift_packages: Vec::new(),
                 xcframework_url: None,
                 xcframework_sha256: None,
             },

@@ -396,16 +396,7 @@ impl Extension {
                 list(&phases)
             ),
         );
-        let proxy = objects.add(
-            &own("proxy"),
-            "PBXContainerItemProxy",
-            &format!(
-                "containerPortal = {}; proxyType = 1; remoteGlobalIDString = {target}; remoteInfo = {quoted};",
-                super::object_id("project")
-            ),
-        );
-        let dependency =
-            objects.add(&own("dependency"), "PBXTargetDependency", &format!("target = {target}; targetProxy = {proxy};"));
+        let dependency = objects.depend(&own(""), &target, &quoted);
         let embed = objects.build("extensions", &product, "settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); };");
         let group = objects.group(&format!("Extension {name}"), &files);
         Rendered { target, dependency, embed, group, product }

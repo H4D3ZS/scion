@@ -710,7 +710,8 @@ impl Job<'_> {
             // pass the token on to it.
             ShipStep::XcodeArchive => run_logged(
                 Command::new("xcodebuild")
-                    .args(archive_args(&self.build_dir(), self.opts.allow_provisioning_updates)),
+                    .args(archive_args(&self.build_dir(), self.opts.allow_provisioning_updates))
+                    .args(xcode::packages::only_locked(&self.opts.project_root)),
                 "xcodebuild archive",
             ),
             ShipStep::XcodeExportArchive => {

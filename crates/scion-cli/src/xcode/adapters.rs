@@ -1,6 +1,6 @@
 //! The iOS halves of an app's plugins: the Swift and Objective-C in `native/ios/` of a plugin crate. A direct
 //! build compiles each into a static archive with the selected Xcode ([`Adapters::compile`]), and Cargo links
-//! it into the app's executable. The generated Xcode project compiles the same files.
+//! it into the app's executable. The generated Xcode project compiles the same files (`adapter_target`).
 //!
 //! A plugin is a Swift module of its own, so two of them may name their files and their private types alike.
 //! What a build cannot have is refused by name: an adapter that was left out would only show on a phone, as a
@@ -13,6 +13,7 @@ use std::process::Command;
 use crate::android_adapters::{Archives, BUILT_IN};
 use crate::plugin::{app_plugin_crates, has_native_half, pascal_case, sha256_hex};
 use crate::release::run_logged;
+use crate::xcode::packages::SwiftPackage;
 
 /// Changes when the way an adapter is compiled does, so that no archive of the old way is used.
 const RECIPE: &str = "1";
@@ -38,6 +39,8 @@ pub(crate) struct Half {
     pub files: Sources,
     /// `[ios] frameworks` of its manifest.
     pub frameworks: Vec<String>,
+    /// `[ios] swift_packages` of its manifest. Only Xcode resolves them.
+    pub packages: Vec<SwiftPackage>,
 }
 
 /// Finds the iOS adapters of `package`, or says which of them this build cannot have. It runs no tool.
@@ -59,11 +62,13 @@ pub(crate) fn find(project_root: &Path, package: &str, archives: Archives) -> Re
                 ));
             }
         } else if files.is_adapter() {
-            if archives == Archives::Linked {
+            let packages: Vec<SwiftPackage> = plugin.ios.swift_packages.iter().map(|line| SwiftPackage::parse(line)).collect::<Result<_, _>>()
+                .map_err(|e| format!("{}: {e}", plugin.name))?;
+            if let Some(package) = packages.first().filter(|_| archives == Archives::LeftOut) {
                 return Err(format!(
-                    "unsupported: the generated Xcode project does not compile the iOS adapter of {} yet. `scion ship` \
-                     without --stage does",
-                    plugin.name
+                    "unsupported: the iOS adapter of {} uses the Swift package {}, which only Xcode resolves. Build the app \
+                     with `scion open ios`, or with `scion ship --stage` and [ios] team_id",
+                    plugin.name, package.url
                 ));
             }
             for framework in &plugin.ios.frameworks {
@@ -76,6 +81,7 @@ pub(crate) fn find(project_root: &Path, package: &str, archives: Archives) -> Re
                 dir: std::path::absolute(&half).map_err(|e| e.to_string())?,
                 files,
                 frameworks: plugin.ios.frameworks,
+                packages,
             });
         // An app that has extensions there is no plugin without an adapter.
         } else if !files.has_extensions {
@@ -491,6 +497,18 @@ impl Adapters {
         }
         Ok(Linked { args, minimum: target.minimum.to_string() })
     }
+}
+
+/// What the app's target of an Xcode project links beside the libraries of `halves`.
+pub(super) fn xcode_link_flags(halves: &[Half]) -> String {
+    let mut flags = String::new();
+    for framework in halves.iter().flat_map(|half| &half.frameworks) {
+        flags += &format!(" -weak_framework {framework}");
+    }
+    if halves.iter().any(|half| half.files.has_cpp()) {
+        flags += " -lc++";
+    }
+    flags
 }
 
 /// Finds and compiles the iOS adapters of `package` for a direct build, and prints what `command` leaves out.

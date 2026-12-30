@@ -1304,12 +1304,10 @@ mod cli {
         for args in [
             &["ship", "--platform", "ios", "--ad-hoc", "--static-only"][..],
             &["ship", "--platform", "ios", "--ad-hoc", "--static-only", "--stage", "post-dev"],
-            &["ship", "--platform", "ios", "--static-only", "--stage", "production", "--team-id", "TEAM123456"],
             &["dev", "--once", "--platform", "ios", "--package", "demo"],
             &["deploy", "--ios", "--package", "demo", "--sign-only", "--p12", "a.p12", "--profile", "a.mobileprovision"],
             &["build", "--release", "--platform", "ios"],
             &["build", "--ios", "--package", "demo", "--p12", "a.p12", "--profile", "a.mobileprovision"],
-            &["open", "ios", "--no-open"],
         ] {
             let out = sandbox.scion(args);
             let said = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -1553,10 +1551,8 @@ mod cli {
             "isa = PBXShellScriptBuildPhase",
             "build-native.sh",
             "build/libscion_app.a",
-            "System/Library/Frameworks/UIKit.framework",
-            "System/Library/Frameworks/CoreText.framework",
-            "System/Library/Frameworks/Security.framework",
-            "System/Library/Frameworks/AuthenticationServices.framework",
+            // What the app's crates link, rustc says in this file. The framework here is the app's own wish.
+            "OTHER_LDFLAGS = \"$(inherited) -ObjC @$(SRCROOT)/build/native-libs.resp\"",
             "System/Library/Frameworks/StoreKit.framework",
             "Scan.xcframework",
             "Old.xcframework",
@@ -1568,6 +1564,7 @@ mod cli {
         ] {
             assert!(project.contains(expected), "{expected} not in {project}");
         }
+        assert_eq!(project.matches("System/Library/Frameworks/").count(), 1, "a list that somebody has to keep: {project}");
         for resource in ["app.wasm", "patch-manifest.json", "PrivacyInfo.xcprivacy", "Assets.xcassets", "assets"] {
             let id = project
                 .lines()
@@ -1592,6 +1589,7 @@ mod cli {
             "target=aarch64-apple-ios ",
             "cargo rustc --target \"$target\" --release",
             "--crate-type staticlib",
+            "--print native-static-libs",
             ".scion/cache/target/",
             "libscion_app.a",
             "native_fingerprint unchanged",
@@ -1604,6 +1602,9 @@ mod cli {
         for expected in ["NSCameraUsageDescription", "CFBundleURLSchemes", "com.example.demo"] {
             assert!(info.contains(expected), "{expected} not in {info}");
         }
+        // Xcode writes it from TARGETED_DEVICE_FAMILY, and warns about another.
+        assert!(!info.contains("UIDeviceFamily") && project.contains("TARGETED_DEVICE_FAMILY = \"1,2\""));
+        plist::Value::from_file(ios.join("Info.plist")).unwrap();
         assert!(read("Entitlements.plist").contains("aps-environment"));
         assert!(read("main.c").contains("scion_app_main"));
 
@@ -1695,6 +1696,149 @@ mod cli {
             assert_eq!(groups.as_array().unwrap()[0].as_string(), Some("group.com.example.demo"), "{signed}");
         }
         assert_eq!(plist("Extensions/notify/PrivacyInfo.xcprivacy")["NSPrivacyTracking"].as_boolean(), Some(false));
+    }
+
+    const PAY_SWIFT: &str = "import UIKit\n\n@objc(ScionPluginPay)\npublic final class ScionPluginPay: NSObject {\n    \
+                             @objc public static func total() -> Int { PayMath.twice(21) }\n}\n";
+
+    /// Adds the plugin `pay` to the app of `sandbox`, in Swift and Objective-C, with `ios` in its manifest.
+    fn add_pay(sandbox: &Sandbox, ios: &str) {
+        let pay = "app/plugins/pay";
+        sandbox.write(&format!("{pay}/Cargo.toml"), "[package]\nname = \"scion-plugin-pay\"\nversion = \"0.1.0\"\n");
+        sandbox.write(&format!("{pay}/scion-plugin.toml"), format!("[plugin]\nname = \"scion-plugin-pay\"\nnative = [\"ios\"]\n[ios]\n{ios}\n"));
+        sandbox.write(&format!("{pay}/native/ios/PayPlugin.swift"), PAY_SWIFT);
+        sandbox.write(&format!("{pay}/native/ios/Pay-Bridging-Header.h"), "#import \"math/PayMath.h\"\n");
+        sandbox.write(
+            &format!("{pay}/native/ios/math/PayMath.h"),
+            "#import <Foundation/Foundation.h>\n@interface PayMath : NSObject\n+ (NSInteger)twice:(NSInteger)n;\n@end\n",
+        );
+        sandbox.write(
+            &format!("{pay}/native/ios/math/PayMath.m"),
+            "#import \"math/PayMath.h\"\n#import \"PayAdapter-Swift.h\"\n@implementation PayMath\n\
+             + (NSInteger)twice:(NSInteger)n { return ScionPluginPay.class ? 2 * n : 0; }\n@end\n",
+        );
+    }
+
+    #[test]
+    fn an_adapter_is_a_library_of_its_own_in_the_project() {
+        let sandbox = Sandbox::new();
+        add_pay(&sandbox, "frameworks = [\"StoreKit\"]\nswift_packages = [\"https://github.com/pay/pay-ios 24.1.2 PaySheet\"]");
+        let said = sandbox.failure(&["open", "ios", "--no-open"]);
+        assert!(said.contains("no Package.resolved") && said.contains("scion plugin lock"), "{said}");
+        let lock = format!(
+            "{{\"pins\":[{{\"identity\":\"pay-ios\",\"location\":\"https://github.com/pay/pay-ios\",\"state\":{{\"revision\":\"{}\",\"version\":\"24.1.2\"}}}}],\"version\":3}}",
+            "a".repeat(40)
+        );
+        sandbox.write("app/Package.resolved", &lock);
+        let out = sandbox.scion(&["open", "ios", "--no-open"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let xcodeproj = sandbox.app().join(".scion/ios/App.xcodeproj");
+        let project = fs::read_to_string(xcodeproj.join("project.pbxproj")).unwrap();
+        for expected in [
+            "com.apple.product-type.library.static",
+            "lastKnownFileType = \"sourcecode.swift\"; name = \"PayPlugin.swift\"",
+            "lastKnownFileType = \"sourcecode.c.objc\"; name = \"PayMath.m\"",
+            "PRODUCT_MODULE_NAME = \"PayAdapter\"",
+            "math/PayMath.h",
+            "Pay-Bridging-Header.h",
+            "$(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
+            "native-libs.resp -weak_framework StoreKit",
+            "repositoryURL = \"https://github.com/pay/pay-ios\"; requirement = { kind = exactVersion; version = \"24.1.2\"; };",
+            "productName = \"PaySheet\"",
+        ] {
+            assert!(project.contains(expected), "{expected} not in {project}");
+        }
+        // The library and the app both use the package, and the project names it.
+        assert_eq!(project.matches("packageProductDependencies = (").count(), 2);
+        assert_eq!(project.matches("packageReferences = (").count(), 1);
+        let kept = xcodeproj.join("project.xcworkspace/xcshareddata/swiftpm/Package.resolved");
+        assert_eq!(fs::read_to_string(&kept).unwrap(), lock);
+        if cfg!(target_os = "macos") {
+            let lint = Command::new("/usr/bin/plutil").arg("-lint").arg(xcodeproj.join("project.pbxproj")).output().unwrap();
+            assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stdout));
+        }
+
+        // Without Xcode there is nobody to resolve it, and the pin of a package that is gone goes too.
+        let said = sandbox.failure(&["ship", "--platform", "ios", "--ad-hoc", "--static-only"]);
+        assert!(said.contains("unsupported: the iOS adapter of scion-plugin-pay uses the Swift package https://github.com/pay/pay-ios"), "{said}");
+        add_pay(&sandbox, "");
+        assert!(sandbox.scion(&["open", "ios", "--no-open"]).status.success());
+        assert!(!kept.exists());
+        let project = fs::read_to_string(xcodeproj.join("project.pbxproj")).unwrap();
+        assert!(!project.contains("package") && project.contains("PayAdapter"));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn xcodebuild(project: &Path, made: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("xcodebuild")
+            .arg("-project")
+            .arg(project)
+            .args(["-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-derivedDataPath"])
+            .arg(made.join("derived"))
+            .args(["CODE_SIGNING_ALLOWED=NO", "CODE_SIGN_IDENTITY="])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Xcode links what the app's crates name, though nobody listed it, and the adapter of a plugin.
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "needs Xcode with the iOS platform"]
+    fn xcode_links_what_a_crate_needs_and_an_adapter() {
+        let sandbox = Sandbox::new();
+        add_pay(&sandbox, "");
+        sandbox.write(
+            "app/src/lib.rs",
+            "//! Demo.\n#[link(name = \"GameKit\", kind = \"framework\")]\nunsafe extern \"C\" {\n    static GKErrorDomain: *const u8;\n}\n\
+             /// The app.\n#[unsafe(no_mangle)]\npub extern \"C\" fn scion_app_main() {\n    assert!(!unsafe { GKErrorDomain }.is_null());\n}\n",
+        );
+        sandbox.write("app/Cargo.toml", fs::read_to_string(sandbox.app().join("Cargo.toml")).unwrap().replacen("version", "edition = \"2024\"\nversion", 1) + "\n[workspace]\n");
+        assert!(sandbox.scion(&["open", "ios", "--no-open"]).status.success());
+        let made = sandbox.0.join("made");
+        let project = sandbox.app().join(".scion/ios/App.xcodeproj");
+        let out = xcodebuild(&project, &made, &["build"]);
+        let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{said}");
+        assert!(!said.contains("UIDeviceFamily"), "{said}");
+        let app = made.join("derived/Build/Products/Release-iphoneos/demo.app/demo");
+        let linked = Command::new("otool").arg("-L").arg(&app).output().unwrap();
+        assert!(String::from_utf8_lossy(&linked.stdout).contains("GameKit.framework"), "{said}");
+        let classes = Command::new("otool").arg("-ov").arg(&app).output().unwrap();
+        let classes = String::from_utf8_lossy(&classes.stdout);
+        for class in ["ScionPluginPay", "PayMath"] {
+            assert!(classes.contains(class), "{class} is not in the app");
+        }
+
+        // A mistake in the adapter stops this build too.
+        sandbox.write("app/plugins/pay/native/ios/PayPlugin.swift", PAY_SWIFT.replace("PayMath.twice(21)", "\"no number\""));
+        let out = xcodebuild(&project, &made, &["build"]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success() && said.contains("PayPlugin.swift:5:"), "{said}");
+    }
+
+    /// The archive that a store upload begins with, of an app that draws with Metal. It takes neither an account nor
+    /// a simulator, and it is not signed.
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "archives the gallery with Xcode, about a minute"]
+    fn xcode_archives_the_gallery() {
+        let sandbox = Sandbox::new();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let mut opts = ShipOptions::new(ShipPlatform::Ios, "scion-gallery", root);
+        let settings = ReleaseSettings::resolve(&mut opts).unwrap();
+        let project = scion_cli::xcode::write_project(&sandbox.0.join("host"), &opts, &settings).unwrap();
+        let archive = sandbox.0.join("Gallery.xcarchive");
+        let out = xcodebuild(&project, &sandbox.0.join("made"), &["archive", "-archivePath", archive.to_str().unwrap()]);
+        let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{said}");
+        let app = archive.join("Products/Applications/scion-gallery.app");
+        for file in ["scion-gallery", "PrivacyInfo.xcprivacy", "Assets.car"] {
+            assert!(app.join(file).is_file(), "{file} is not in the archive: {said}");
+        }
+        assert!(archive.join("dSYMs/scion-gallery.app.dSYM").is_dir(), "{said}");
+        let linked = Command::new("otool").arg("-L").arg(app.join("scion-gallery")).output().unwrap();
+        assert!(String::from_utf8_lossy(&linked.stdout).contains("Metal.framework"));
     }
 
     /// The one thing here that Xcode itself has to say: that it reads the project, and makes the extension
@@ -1839,7 +1983,8 @@ mod cli {
             "cargo",
             &format!(
                 "if [ \"$1\" = metadata ]; then echo \"{metadata}\"; exit; fi\n[ \"$1\" = rustc ] || exit 1\nscion build-lock status --json > '{}'\n\
-                 mkdir -p \"$CARGO_TARGET_DIR/$3/release\"\necho lib > \"$CARGO_TARGET_DIR/$3/release/libdemo.a\"",
+                 mkdir -p \"$CARGO_TARGET_DIR/$3/release\"\necho lib > \"$CARGO_TARGET_DIR/$3/release/libdemo.a\"\n\
+                 echo 'note: native-static-libs: -framework \"Metal\"' >&2",
                 held.display()
             ),
         );

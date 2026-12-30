@@ -2,8 +2,9 @@
 //! `scion ship --stage`, in the native shell cache. Never in the app's tracked files.
 //!
 //! The project holds no app code. A build phase has Cargo compile the app into `libscion_app.a`,
-//! and `main.c` calls the `scion_app_main` that `scion_ui::android_entry!` exports from it. App
-//! extensions are targets of their own ([`extension`]).
+//! and `main.c` calls the `scion_app_main` that `scion_ui::android_entry!` exports from it. What that
+//! library links, rustc says itself, so no list of frameworks is kept here. App extensions and the iOS
+//! adapters of plugins are targets of their own ([`extension`], `adapters`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -28,25 +29,10 @@ use crate::ship::{
 };
 use crate::supply_chain::{safe_extract_path, verify_artifact};
 
+mod adapter_target;
 pub(crate) mod adapters;
 pub mod extension;
-
-/// Frameworks every app links: those the Scion runtime and `scion-platform` call into.
-const SYSTEM_FRAMEWORKS: [&str; 13] = [
-    "AVFoundation",
-    "AuthenticationServices",
-    "CoreFoundation",
-    "CoreGraphics",
-    "CoreLocation",
-    "CoreText",
-    "Foundation",
-    "LocalAuthentication",
-    "QuartzCore",
-    "Security",
-    "UIKit",
-    "UserNotifications",
-    "WebKit",
-];
+pub(crate) mod packages;
 
 /// Name of the generated target and scheme.
 pub const SCHEME: &str = "App";
@@ -71,6 +57,32 @@ pub fn write_project(
     opts: &ShipOptions,
     settings: &ReleaseSettings,
 ) -> Result<PathBuf, String> {
+    write_project_with(dir, opts, settings, true)
+}
+
+/// Resolves the Swift packages that the plugins of the app declare, and keeps Xcode's lock file in the app.
+/// Returns where it is, or `None` for an app that has no such package.
+pub(crate) fn lock_packages(opts: &ShipOptions, settings: &ReleaseSettings) -> Result<Option<PathBuf>, String> {
+    let adapters = adapters::find(&opts.project_root, &opts.package, Archives::Linked)?;
+    if adapters.halves.iter().all(|half| half.packages.is_empty()) {
+        return Ok(None);
+    }
+    if !xcodebuild_available() {
+        return Err("blocked: Xcode resolves Swift packages, and there is none here".to_string());
+    }
+    let work = TempDirGuard::new("swift_packages")?;
+    let project = write_project_with(&work.path().join("project"), opts, settings, false)?;
+    let lock = opts.project_root.join(packages::LOCK);
+    write_file(&lock, &packages::resolve(&project, work.path())?)?;
+    Ok(Some(lock))
+}
+
+fn write_project_with(
+    dir: &Path,
+    opts: &ShipOptions,
+    settings: &ReleaseSettings,
+    locked: bool,
+) -> Result<PathBuf, String> {
     let extensions = extension::load(&opts.project_root, &opts.package)?;
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     let plugins = extension::with_app_groups(plugins, &extensions);
@@ -78,9 +90,12 @@ pub fn write_project(
     for extension in &extensions {
         extension.write(dir, opts)?;
     }
+    let halves = adapters::find(&opts.project_root, &opts.package, Archives::Linked)?.halves;
+    let packages = packages::merged(halves.iter().flat_map(|half| &half.packages))?;
+    let lock = if packages.is_empty() || !locked { None } else { Some(packages::locked(&opts.project_root, &packages)?) };
 
     write_file(&dir.join("main.c"), MAIN_C.as_bytes())?;
-    write_file(&dir.join("Info.plist"), ios_plist(opts, &plugins).as_bytes())?;
+    write_file(&dir.join("Info.plist"), xcode_plist(&ios_plist(opts, &plugins)).as_bytes())?;
     write_file(&dir.join("Entitlements.plist"), entitlements_plist(&plugins).as_bytes())?;
     write_file(
         &dir.join("PrivacyInfo.xcprivacy"),
@@ -105,8 +120,7 @@ pub fn write_project(
 
     let mut xcframeworks = settings.xcframeworks.clone();
     xcframeworks.extend(plugin_xcframeworks(&plugins, &dir.join("Frameworks"))?);
-    let mut frameworks: Vec<String> = SYSTEM_FRAMEWORKS.map(str::to_string).to_vec();
-    frameworks.extend(settings.frameworks.iter().cloned());
+    let mut frameworks = settings.frameworks.clone();
     frameworks.sort();
     frameworks.dedup();
 
@@ -118,8 +132,11 @@ pub fn write_project(
         frameworks,
         xcframeworks,
         extensions,
+        halves,
+        packages,
     });
     write_file(&project.join("project.pbxproj"), pbxproj.as_bytes())?;
+    packages::write_lock(&project, lock.as_deref())?;
     write_file(
         &project.join(format!("xcshareddata/xcschemes/{SCHEME}.xcscheme")),
         render_scheme(&opts.package).as_bytes(),
@@ -139,10 +156,23 @@ pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     fs::write(path, contents).map_err(fail)
 }
 
+/// `plist` without the device families, which Xcode writes from `TARGETED_DEVICE_FAMILY` and warns about.
+fn xcode_plist(plist: &str) -> String {
+    let families = plist.find("    <key>UIDeviceFamily</key>");
+    let end = families.and_then(|start| plist[start..].find("</array>\n").map(|at| start + at + "</array>\n".len()));
+    match families.zip(end) {
+        Some((start, end)) => format!("{}{}", &plist[..start], &plist[end..]),
+        None => plist.to_string(),
+    }
+}
+
 /// Quotes `text` as one word of a POSIX shell command.
 pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
+
+/// What the app's library has to be linked with, as rustc says it: arguments for the linker, in a response file.
+const NATIVE_LIBS: &str = "build/native-libs.resp";
 
 /// The Run Script phase: compiles the app into `build/libscion_app.a`.
 ///
@@ -177,14 +207,24 @@ out="$SRCROOT/build"
 mkdir -p "$out"
 
 fingerprint="$(scion open ios --fingerprint --dir {root} --package {package} 2>/dev/null || true)"
-if [ -n "$fingerprint" ] && [ -f "$out/libscion_app.a" ] \
+if [ -n "$fingerprint" ] && [ -f "$out/libscion_app.a" ] && [ -f "$SRCROOT/{NATIVE_LIBS}" ] \
     && [ "$(cat "$out/native_fingerprint" 2>/dev/null)" = "$target $fingerprint" ]; then
     echo "native_fingerprint unchanged; keeping libscion_app.a"
     exit 0
 fi
 rm -f "$out/native_fingerprint"
 cd {root}
-cargo rustc --target "$target" --release -p {package} --lib --crate-type staticlib
+# A static library carries no word of what it needs, and rustc has one: every framework that a crate names.
+status=0
+cargo rustc --target "$target" --release -p {package} --lib --crate-type staticlib \
+    -- --print native-static-libs 2> "$out/cargo.log" || status=$?
+cat "$out/cargo.log" >&2
+[ "$status" = 0 ] || exit "$status"
+sed -n 's/^note: native-static-libs: //p' "$out/cargo.log" | tail -n 1 > "$SRCROOT/{NATIVE_LIBS}"
+if [ ! -s "$SRCROOT/{NATIVE_LIBS}" ]; then
+    echo "error: rustc did not say what libscion_app.a has to be linked with" >&2
+    exit 1
+fi
 # Ask cargo where it built: some cargos ignore CARGO_TARGET_DIR.
 built="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 cp "${{built:-$CARGO_TARGET_DIR}}/$target/release/{lib}" "$out/libscion_app.a"
@@ -292,6 +332,8 @@ struct Project<'a> {
     frameworks: Vec<String>,
     xcframeworks: Vec<PathBuf>,
     extensions: Vec<extension::Extension>,
+    halves: Vec<adapters::Half>,
+    packages: Vec<packages::SwiftPackage>,
 }
 
 /// The identifier of the object called `name`, the same in every project.
@@ -345,6 +387,19 @@ impl Objects {
             "PBXBuildFile",
             &format!("fileRef = {id}; {attributes}"),
         )
+    }
+
+    /// Makes the app depend on `target`, called `quoted`. `prefix` begins the names of the two objects it takes.
+    fn depend(&mut self, prefix: &str, target: &str, quoted: &str) -> String {
+        let proxy = self.add(
+            &format!("{prefix}proxy"),
+            "PBXContainerItemProxy",
+            &format!(
+                "containerPortal = {}; proxyType = 1; remoteGlobalIDString = {target}; remoteInfo = {quoted};",
+                object_id("project")
+            ),
+        );
+        self.add(&format!("{prefix}dependency"), "PBXTargetDependency", &format!("target = {target}; targetProxy = {proxy};"))
     }
 
     fn group(&mut self, name: &str, children: &[String]) -> String {
@@ -421,6 +476,9 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         }
         libraries.push(id);
     }
+    let packages = packages::render(&mut objects, &project.packages);
+    let halves: Vec<adapter_target::Rendered> =
+        project.halves.iter().map(|half| adapter_target::render(&mut objects, half, &packages.products)).collect();
     let resources: Vec<String> = project.resources.iter().map(|r| objects.file(r)).collect();
 
     let product = objects.add(
@@ -444,7 +502,9 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         ),
     );
     let main = objects.build("sources", &main, "");
-    let links: Vec<String> = libraries.iter().map(|id| objects.build("link", id, "")).collect();
+    let compiled = halves.iter().map(|half| &half.product);
+    let mut links: Vec<String> = libraries.iter().chain(compiled).map(|id| objects.build("link", id, "")).collect();
+    links.extend(packages.links);
     let copies: Vec<String> = resources.iter().map(|id| objects.build("copy", id, "")).collect();
     let mut phases = vec![
         script,
@@ -465,16 +525,19 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         let extra = "dstPath = \"\"; dstSubfolderSpec = 13; name = \"Embed Foundation Extensions\";";
         phases.push(objects.phase("extensions", "PBXCopyFilesBuildPhase", &embeds, extra));
     }
-    let dependencies: Vec<String> = extensions.iter().map(|it| it.dependency.clone()).collect();
+    let dependencies: Vec<String> =
+        halves.iter().map(|it| it.dependency.clone()).chain(extensions.iter().map(|it| it.dependency.clone())).collect();
 
-    let made: Vec<String> =
-        std::iter::once(product.clone()).chain(extensions.iter().map(|it| it.product.clone())).collect();
+    let mut made = vec![product.clone()];
+    made.extend(halves.iter().map(|it| it.product.clone()));
+    made.extend(extensions.iter().map(|it| it.product.clone()));
     let products = objects.group("Products", &made);
     let mut groups = vec![
         objects.group("Host", &sources),
         objects.group("Frameworks", &libraries),
         objects.group("Resources", &resources),
     ];
+    groups.extend(halves.iter().map(|it| it.group.clone()));
     groups.extend(extensions.iter().map(|it| it.group.clone()));
     groups.push(products.clone());
     let root_group = objects.group("App", &groups);
@@ -486,8 +549,9 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         ("GENERATE_INFOPLIST_FILE", "NO".to_string()),
         ("INFOPLIST_FILE", "Info.plist".to_string()),
         ("LD_RUNPATH_SEARCH_PATHS", "$(inherited) @executable_path/Frameworks".to_string()),
-        ("LIBRARY_SEARCH_PATHS", "$(inherited) $(SRCROOT)/build".to_string()),
-        ("OTHER_LDFLAGS", "$(inherited) -ObjC".to_string()),
+        ("LIBRARY_SEARCH_PATHS", search_paths(&project.halves)),
+        // `-ObjC` keeps the classes of adapters, which nothing names.
+        ("OTHER_LDFLAGS", format!("$(inherited) -ObjC @$(SRCROOT)/{NATIVE_LIBS}{}", adapters::xcode_link_flags(&project.halves))),
         ("PRODUCT_BUNDLE_IDENTIFIER", project.opts.resolved_bundle_id()),
         ("PRODUCT_NAME", project.opts.package.clone()),
         ("TARGETED_DEVICE_FAMILY", "1,2".to_string()),
@@ -496,11 +560,14 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         build.insert("DEVELOPMENT_TEAM", team.clone());
     }
     let target_configs = objects.configurations("target", &build);
+    // An app without a package has the project it always had.
+    let some = |key: &str, ids: &[String]| if ids.is_empty() { String::new() } else { format!(" {key} = {};", list(ids)) };
+    let uses = some("packageProductDependencies", &packages.products);
     let target = objects.add(
         "target",
         "PBXNativeTarget",
         &format!(
-            "buildConfigurationList = {target_configs}; buildPhases = {}; buildRules = (); dependencies = {}; name = {SCHEME}; productName = {SCHEME}; productReference = {product}; productType = \"com.apple.product-type.application\";",
+            "buildConfigurationList = {target_configs}; buildPhases = {}; buildRules = (); dependencies = {}; name = {SCHEME};{uses} productName = {SCHEME}; productReference = {product}; productType = \"com.apple.product-type.application\";",
             list(&phases),
             list(&dependencies)
         ),
@@ -519,12 +586,15 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         ("SUPPORTED_PLATFORMS", "iphoneos iphonesimulator".to_string()),
     ]);
     let project_configs = objects.configurations("project", &shared);
-    let targets: Vec<String> = std::iter::once(target).chain(extensions.into_iter().map(|it| it.target)).collect();
+    let mut targets = vec![target];
+    targets.extend(halves.into_iter().map(|it| it.target));
+    targets.extend(extensions.into_iter().map(|it| it.target));
+    let references = some("packageReferences", &packages.references);
     let root = objects.add(
         "project",
         "PBXProject",
         &format!(
-            "attributes = {{ BuildIndependentTargetsInParallel = 1; }}; buildConfigurationList = {project_configs}; compatibilityVersion = \"Xcode 15.0\"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = {root_group}; productRefGroup = {products}; projectDirPath = \"\"; projectRoot = \"\"; targets = {};",
+            "attributes = {{ BuildIndependentTargetsInParallel = 1; }}; buildConfigurationList = {project_configs}; compatibilityVersion = \"Xcode 15.0\"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = {root_group};{references} productRefGroup = {products}; projectDirPath = \"\"; projectRoot = \"\"; targets = {};",
             list(&targets)
         ),
     );
@@ -537,6 +607,16 @@ fn render_pbxproj(project: &Project<'_>) -> String {
     }
     let _ = write!(out, "\t}};\n\trootObject = {root};\n}}\n");
     out
+}
+
+/// Where the linker of the app looks for libraries. Its own target has no Swift, so Xcode does not add those of
+/// Swift by itself when an adapter has some.
+fn search_paths(halves: &[adapters::Half]) -> String {
+    let mut paths = "$(inherited) $(SRCROOT)/build".to_string();
+    if halves.iter().any(|half| !half.files.swift.is_empty()) {
+        paths += " $(SDKROOT)/usr/lib/swift $(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)";
+    }
+    paths
 }
 
 /// Whether an `.xcframework` holds frameworks, which apps embed, rather than static libraries.
@@ -633,7 +713,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    // The project holds no adapter, and Xcode would build the app without one and say nothing.
     for note in adapters::find(&opts.project_root, &opts.package, Archives::Linked)?.notes {
         eprintln!("[scion open ios] {note}");
     }
@@ -696,7 +775,8 @@ mod tests {
                 "#!/bin/sh\nif [ \"$1\" = metadata ]; then\n  \
                  echo '{{\"packages\":[],\"target_directory\":\"{built}\",\"version\":1}}'\nelse\n  \
                  mkdir -p '{built}/aarch64-apple-ios/release'\n  \
-                 echo lib > '{built}/aarch64-apple-ios/release/libmy_app.a'\nfi\n"
+                 echo lib > '{built}/aarch64-apple-ios/release/libmy_app.a'\n  \
+                 echo 'note: native-static-libs: -framework \"Metal\" -lobjc' >&2\nfi\n"
             );
             // No `scion` fingerprint: the script then always builds.
             for (tool, text) in [("cargo", cargo.as_str()), ("scion", "#!/bin/sh\nexit 1\n")] {
@@ -715,6 +795,8 @@ mod tests {
                 .expect("sh");
             assert!(out.status.success(), "{case}: {}", String::from_utf8_lossy(&out.stderr));
             assert!(dir.join("xcode/build/libscion_app.a").is_file(), "{case}");
+            let libs = fs::read_to_string(dir.join("xcode").join(NATIVE_LIBS)).expect("native libs");
+            assert_eq!(libs, "-framework \"Metal\" -lobjc\n", "{case}");
         }
         fs::remove_dir_all(&root).ok();
     }
