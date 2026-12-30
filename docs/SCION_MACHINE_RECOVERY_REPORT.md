@@ -6,9 +6,9 @@ after opening the encrypted backup from a place that is not this Mac.**
 
 | Question | Answer |
 |---|---|
-| Is every finished change on GitHub? | **Yes.** The branch holds candidate C4 and every document after it (§1) |
+| Is every finished change on GitHub? | **Yes.** The branch holds candidate C4 and everything finished after it (§1) |
 | Did the candidate pass its gates? | **Yes, all of its own:** the whole gate, both reference apps, the emulator, and three independent rounds, one of them from nothing (§2). Production readiness stays NO-GO |
-| Is there an encrypted backup that restores? | **It restores. It is not encrypted yet:** that needs a passphrase, which only the owner can choose (§3) |
+| Is there an encrypted backup that restores? | **It restores, and sealing it was rehearsed at full size. The real image is not made yet:** that needs a passphrase, which only the owner can choose (§3) |
 | Is there a copy of it outside this Mac? | **Not known here.** Only the owner can make and confirm it |
 | Can a new Mac be set up from the repository? | **Yes, as far as a used Mac can show it:** a clone in an empty home folder did all of a developer's work, 27 of 27 checks that ran. The downloads of a really fresh Mac are *not executed* (§4) |
 
@@ -17,7 +17,7 @@ after opening the encrypted backup from a place that is not this Mac.**
 | | |
 |---|---|
 | Repository and branch | `github.com/H4D3ZS/scion`, `feat/scion-stability-04` |
-| Latest verified remote commit | `cb055238dcf97613de24b23a2e1eee4f9528df9d0c709313994d5c8c1813914e`, read back with `git ls-remote` on 30 December 2026, 13:22 (UTC+8). The commit with this report follows it and changes documents alone |
+| Latest verified remote commit | `bbe9ad8d28d6cbd07aa26b6993218dfcaf3e0f5ca527568fd918d1646e57da5d`, read back with `git ls-remote` on 30 December 2026, 13:53 (UTC+8). The commit with this report follows it |
 | Candidate C4 | `2cdbf8fc74b1f5da49048d54f2dd9ad5ad9b4d45d260913eec0515f4f8db8511`, an ancestor of it |
 | Base of the published line | `75a7f0b`, the head of `feat/scion-motion-responsive` |
 
@@ -32,7 +32,8 @@ repository, with the commands and the checks. Nothing of it is uploaded until th
 
 ## 2. Candidate C4
 
-**`2cdbf8f`.** Later commits change documents alone, and what is said here is about this one.
+**`2cdbf8f`.** What is said here is about this commit and no later one. Up to `bbe9ad8` the later ones change documents, the backup
+script and the script that runs a round of the gate, each with its own tests, and nothing of the product.
 
 | Gate | Result |
 |---|---|
@@ -47,18 +48,19 @@ repository, with the commands and the checks. Nothing of it is uploaded until th
 
 ## 3. The backup
 
-Made on 30 December 2026 at 13:01 (05:01 UTC) with [`scripts/recovery/backup.py`](../scripts/recovery/backup.py), at commit `cb05523`.
+Made on 30 December 2026 at 13:49 (05:49:18 UTC) with [`scripts/recovery/backup.py`](../scripts/recovery/backup.py), at commit `bbe9ad8`.
 
 | | |
 |---|---|
-| Folder | `scion-backup-2026-12-30T0501Z`, 30 files and a manifest, 3.06 GiB |
-| SHA-256 of `MANIFEST.json`, which names the SHA-256 of every other file | `02244fdeff1e4043bda7355678391ed9b51369bdef841b427884ce49bd3c0819` |
-| Encrypted image and its SHA-256 | ***not executed***: made by the command below, which writes `scion-backup-2026-12-30T0501Z.dmg` and a `.sha256` file beside it |
+| Folder | `scion-backup-2026-12-30T0549Z`, 61 files and a manifest, 3.22 GiB (3,457,157,626 bytes) |
+| SHA-256 of `MANIFEST.json`, which names the SHA-256 of every other file | `04769e698dde4145cb71cd1ccfef9cbefc6601b5e084e20a5f08c4e78afd7c14` |
+| Encrypted image and its SHA-256 | ***not executed***: made by the command below, which writes `scion-backup-2026-12-30T0549Z.dmg` and a `.sha256` file beside it. Its SHA-256 differs with every sealing, so it stands in that file and not here |
+| The same sealing, rehearsed on a copy with a passphrase that was thrown away | *passed*: 1.12 GiB in 70 seconds, a wrong passphrase refused, everything restored from the inside |
 
-**What a restoration from the folder alone brought back,** into an empty repository: 588 of 588 refs at the recorded commit, among them
-20 of 20 branches, 3 of 3 tags and 35 of 35 worktree heads; a complete object graph with 1,481 commits; the uncommitted work of 3 of 3
-worktrees, byte for byte; 30 of 30 files with the recorded SHA-256. *Passed*, no fault. What is not in it, it says: two ignored build
-folders and one ignored lockfile.
+**What a restoration from the folder alone brought back,** into an empty repository: 594 of 594 refs at the recorded commit, among them
+20 of 20 branches, 3 of 3 tags and 35 of 35 worktree heads; a complete object graph with 1,492 commits; the uncommitted work of 3 of 3
+worktrees, file by file; 61 of 61 files with the recorded SHA-256. *Passed*, no fault. What is not in it, it says: one ignored build
+folder, and of the gate's state a credential and what is made again.
 
 **To seal it,** on the Mac that has it: this takes the newest backup there is. It asks for a passphrase twice, encrypts with
 AES-256, tries a wrong passphrase, and restores from the sealed image once more:
@@ -73,7 +75,9 @@ commit, the uncommitted work was identical file by file, and the archived files 
 around it, in the guide and in what the script says about damage. The second found none that touches this repository, and broke the
 script on purpose with small ones: a repository nested in another was dropped without a word, an edit made while the backup ran
 could be missed, and some settings made a good backup look bad. All of this is repaired, and each has a test (21 in all).
-*Not executed:* opening an encrypted image, and all of it on another machine.
+The backup named above was made after both tests, with the repaired script. It has every ref the second verifier had, and the saved
+changes of the two old worktrees are the same bytes. *Not executed:* an independent test of this very folder, and all of it on another
+machine.
 
 [`RESTORE.md`](RESTORE.md) is the way back. A copy of this report inside a backup was written before that backup was made, and describes
 the one before it: what you hold stands in its own `MANIFEST.json`. The image needs nothing but macOS and its passphrase, which nobody but the
