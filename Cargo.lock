@@ -3153,6 +3153,8 @@ dependencies = [
 name = "scion-plugin-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "ring",
  "scion-core",
  "scion-framework",
  "scion-layout",
@@ -3162,6 +3164,7 @@ dependencies = [
  "scion-plugin-play-billing",
  "scion-plugin-storekit2",
  "scion-store-contract",
+ "scion-store-server",
  "serde",
  "serde_json",
  "sha2",

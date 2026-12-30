@@ -8,7 +8,8 @@
 //! acknowledged in time.
 //!
 //! What passes here says something about the app and nothing about StoreKit or Play. Its purchases carry
-//! [`Environment::Fake`] and no signature, so a server refuses them, and `scion check` refuses an app that ships it.
+//! [`Environment::Fake`] and no signature, so a server refuses them, and `scion check` refuses an app that ships it. A
+//! test that joins an app and its real server signs them itself: [`FakeStore::signed_by`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -59,8 +60,13 @@ struct Plan {
     renews: bool,
 }
 
+type Sign = Rc<dyn Fn(&Purchase) -> Proof>;
+
 #[derive(Default)]
 struct World {
+    /// The world its purchases say they are from, if not the fake one.
+    environment: Option<Environment>,
+    sign: Option<Sign>,
     lines: Vec<Line>,
     products: Vec<Product>,
     missing: BTreeSet<ProductId>,
@@ -153,6 +159,36 @@ impl FakeStore {
     pub fn without(self, id: &str) -> Self {
         self.world.borrow_mut().missing.insert(id.into());
         self
+    }
+
+    /// Says that its purchases are from `environment`, and has `sign` make the proof for each one that leaves it. For a test
+    /// in which the app's real server checks them, against a certificate of the test's own.
+    #[must_use]
+    pub fn signed_by(self, environment: Environment, sign: impl Fn(&Purchase) -> Proof + 'static) -> Self {
+        let mut world = self.world.borrow_mut();
+        world.environment = Some(environment);
+        world.sign = Some(Rc::new(sign));
+        drop(world);
+        self
+    }
+
+    /// Every purchase as the store has it now, for the part of the store that a server asks. The end of a subscription is in
+    /// it at Play too, which tells it to a server and not to a phone.
+    #[must_use]
+    pub fn purchases(&self) -> Vec<Purchase> {
+        self.catch_up();
+        let world = self.world.borrow();
+        let ends = |purchase: &Purchase| world.plans.iter().find(|plan| plan.line == purchase.line).map(|plan| plan.until);
+        world.purchases.iter().map(|purchase| Purchase { until: purchase.until.or_else(|| ends(purchase)), ..purchase.clone() }).collect()
+    }
+
+    /// `purchase` as it leaves the store.
+    fn sealed(&self, purchase: Purchase) -> Purchase {
+        let sign = self.world.borrow().sign.clone();
+        match sign {
+            Some(sign) => Purchase { proof: sign(&purchase), ..purchase },
+            None => purchase,
+        }
     }
 
     /// Checks against this book that a purchase is written down before it is finished.
@@ -414,6 +450,10 @@ impl FakeStore {
     }
 
     fn tell(&self, event: Event) {
+        let event = match event {
+            Event::Purchase(purchase) => Event::Purchase(self.sealed(purchase)),
+            event => event,
+        };
         let readers = {
             let mut world = self.world.borrow_mut();
             if world.is_repeating {
@@ -594,7 +634,7 @@ impl World {
         let product = if shop == Which::Play { &line.play } else { &line.apple };
         let purchase = Purchase {
             shop,
-            environment: Environment::Fake,
+            environment: self.environment.unwrap_or(Environment::Fake),
             line: of.unwrap_or_else(|| id.clone()),
             id,
             items: vec![Item { product: product.as_str().into(), quantity }],
@@ -693,11 +733,11 @@ impl Shop for FakeStore {
                     if is_repeating {
                         self.tell(Event::Purchase(purchase.clone()));
                     }
-                    now(Ok(purchase))
+                    now(Ok(self.sealed(purchase)))
                 }
                 None => nothing(),
             },
-            Some(Answer::SignsBadly) => self.charge(order, Checked::Refused("invalid signature".to_owned())).map_or_else(nothing, |p| now(Ok(p))),
+            Some(Answer::SignsBadly) => self.charge(order, Checked::Refused("invalid signature".to_owned())).map_or_else(nothing, |p| now(Ok(self.sealed(p)))),
             Some(Answer::SaysNothing { bought }) => {
                 if bought {
                     let _ = self.charge(order, Checked::Verified);
@@ -715,7 +755,8 @@ impl Shop for FakeStore {
                 for known in world.purchases.iter_mut().filter(|known| known.id == purchase.id) {
                     known.stage = Stage::Pending;
                 }
-                now(Ok(Purchase { stage: Stage::Pending, ..purchase }))
+                drop(world);
+                now(Ok(self.sealed(Purchase { stage: Stage::Pending, ..purchase })))
             }
         }
     }
@@ -725,10 +766,11 @@ impl Shop for FakeStore {
             // Play has no such list. What it owes is in the other one, not acknowledged.
             return now(Ok(Vec::new()));
         }
-        now(Ok(self.asked(|world| {
+        let unfinished = self.asked(|world| {
             let is_here = |purchase: &&Purchase| world.offline_since.is_none_or(|since| purchase.bought_at <= since);
             world.purchases.iter().filter(is_here).filter(|purchase| !world.settled.contains(&purchase.id)).cloned().collect()
-        })))
+        });
+        now(Ok(unfinished.into_iter().map(|purchase| self.sealed(purchase)).collect()))
     }
 
     fn owned(&self) -> Later<Vec<Purchase>> {
@@ -736,7 +778,7 @@ impl Shop for FakeStore {
         if is_offline && self.shop == Which::Play {
             return Self::no_connection();
         }
-        now(Ok(self.asked(|world| {
+        let owned = self.asked(|world| {
             if is_offline {
                 return Vec::new();
             }
@@ -757,7 +799,8 @@ impl Shop for FakeStore {
             // Apple's list does not say whether somebody finished it. The adapter reads all of it as finished.
             let is_settled = |purchase: &Purchase| self.shop == Which::AppStore || world.settled.contains(&purchase.id);
             owned.map(|purchase| Purchase { is_settled: is_settled(&purchase), ..purchase }).collect()
-        })))
+        });
+        now(Ok(owned.into_iter().map(|purchase| self.sealed(purchase)).collect()))
     }
 
     fn statuses(&self, _: &[String]) -> Later<Vec<Fact>> {

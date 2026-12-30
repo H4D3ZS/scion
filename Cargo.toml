@@ -91,6 +91,7 @@ scion-plugin-play-billing = { path = "plugins/play-billing", version = "0.1.0" }
 scion-plugin-store = { path = "plugins/store", version = "0.1.0" }
 scion-plugin-storekit2 = { path = "plugins/storekit2", version = "0.1.0" }
 scion-store-contract = { path = "plugins/store-contract", version = "0.1.0" }
+scion-store-server = { path = "plugins/store-server", version = "0.1.0" }
 
 [profile.dev]
 opt-level = 0

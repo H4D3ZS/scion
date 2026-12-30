@@ -26,3 +26,9 @@ scion-store-contract.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+# The app's half and the server's half in one test, with purchases that the test signs.
+base64 = "0.22"
+ring = "0.17"
+scion-store-server.workspace = true
