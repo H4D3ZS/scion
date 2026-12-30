@@ -403,6 +403,29 @@ enforces the width rule (SCION022) and the orientation rule (SCION023).
   `.layout_transition(SpringConfig::snappy())`, with a `.tag(..)` of its own on each list
   item. All of it collapses automatically under OS Reduce Motion. See "Motion" above.
 
+### Words stay whole at every type size (rules)
+
+`scion verify` fails on an amount without its end (`value_cut`) and on a word broken inside (`word_broken`). A small phone at
+the usual size and a large one at 1.5x are the same problem, so decide by what fits and never by a type size.
+
+- **Let the row wrap.** `.flex_wrap(true)` on the row, `.flex_grow(1.0)` on the text. The layout measures the words with the
+  platform's text engine; nothing is pressed narrower than its longest word, and what does not fit goes to the next line.
+  With `.flex_grow(1.0)` alone the text asks for its whole line first: right for a label beside a value. Add
+  `.min_width(Dimension::Px(0.0))` and it asks for its longest word only, and equal children stay equal: right for a name with
+  `.max_lines(1)`, and for tiles.
+- **`Fit` answers it while you build**, for two forms that are not the same nodes:
+  `Fit::of(cx.viewport()).in_card(theme).beside(gap, &[a, b])`, with `fit.line(text, style)` and `fit.word(text, style)` for
+  the widths. `row_or_column(cx, beside, gap, |cx| ..)` puts two `button(..)`s beside or below each other.
+- **The components do it already**: `segmented_control` becomes a group in several lines, `swipe_action_row` keeps the symbols
+  and drops the words, `key_value_row`, `select_picker`, `date_picker_row` and `ListRow` put the value below the label,
+  `alert_dialog` puts its buttons below each other. Names, roles, state and order stay the same.
+- **`link_button(cx, "See all", theme)`** is the action beside a heading. A text with `.min_height(theme.min_hit)` stands at
+  the top of its 44 points, beside nothing.
+- **Type stops growing only where the place cannot grow**: a day in the seven columns of a month, a figure in a ring, a label
+  under its bar. `fixed_place(style, widest, width)` lets it grow until it fills the place. Not for a label, a body text or a
+  button.
+- Write a figure of two parts with a space that does not break (`"1h\u{a0}30m"`).
+
 ### 6. Bottom tabs
 
 ```rust
@@ -1215,8 +1238,8 @@ Deploy to physical iOS hardware and macOS Simulators from a Mac, without Xcode's
   `interactive_overlap`, `missing_a11y_label`, `low_contrast`, `release_links_interpreter`,
   `route_not_shown`, `blank_screen`, `deep_link_misroutes`, `deep_link_passes_gate`),
   **reflex** blocks unless the node carries a `.tag("justify:<reason>")`
-  (`touch_target_too_small`, `placeholder_copy`, `duplicated_boilerplate`), **finish** never
-  blocks (`redundant_a11y_hint`, `word_broken`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
+  (`touch_target_too_small`, `word_broken`, `placeholder_copy`, `duplicated_boilerplate`), **finish** never
+  blocks (`redundant_a11y_hint`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
 - From an agent, the same gates are MCP tools: `scion mcp --root <project>` exposes
   `scion_check`, `scion_verify`, `scion_imports`, a read-only `search` and an atomic
   `patch_apply` (unified diff) confined to the project root. The live-runtime tools
@@ -1267,7 +1290,7 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | verify `horizontal_overflow` | Drop fixed widths; use `.width(Dimension::Percent(100.0))`, `.flex_grow(1.0)` with `.min_width(Dimension::Px(0.0))`, or `.wrap()` on rows. `button(..)` is 100% wide: in a row, give it `.width(Dimension::Auto)`. |
 | verify `touch_target_too_small` | `.min_height(theme.min_hit)` (and `.min_width` for icon buttons). A `switch` takes touches around it, inside its container only: give the row 44pt and centre it. |
 | verify `text_truncation` | Never fix a text node's height; let it measure (Dynamic Type is audited up to 3.1x). |
-| verify `value_cut` / `word_broken` | An amount without its end is another amount. Give it, or the word, a line of its own at large type: `.flex_wrap(true)` on the row, and `.width(..)` with `.flex_grow(1.0)` on the text, computed from `cx.viewport().font_scale` (the tree is built again when that changes). A figure in a chart stops growing with `.max_scale(..)`. |
+| verify `value_cut` / `word_broken` | An amount without its end is another amount, and a word in two pieces is hard to read. In a row, `.flex_wrap(true)` on the row and `.flex_grow(1.0)` on the text is enough: nothing in a row that wraps is pressed narrower than its longest word, and what does not fit goes to the next line. Buttons: `row_or_column` with `Fit`. See "Words stay whole" in `responsive.md`. |
 | verify `sibling_overlap` / `interactive_overlap` | Remove fixed sizes or negative margins in `Row`/`Column`; overlap only inside `Stack` (ZStack). |
 | verify `zero_area` | Look for a 100% wide sibling, such as `button(..)`, and give it `.width(Dimension::Auto)`. Give empty decorative views a size or remove them. A text that is empty on purpose needs `.a11y_hidden(true)`. |
 | verify `missing_a11y_label` | `.a11y_label("Close")` on icon-only controls. |

@@ -12,8 +12,8 @@
   `interactive_overlap`, `missing_a11y_label`, `low_contrast`, `release_links_interpreter`,
   `route_not_shown`, `blank_screen`, `deep_link_misroutes`, `deep_link_passes_gate`),
   **reflex** blocks unless the node carries a `.tag("justify:<reason>")`
-  (`touch_target_too_small`, `placeholder_copy`, `duplicated_boilerplate`), **finish** never
-  blocks (`redundant_a11y_hint`, `word_broken`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
+  (`touch_target_too_small`, `word_broken`, `placeholder_copy`, `duplicated_boilerplate`), **finish** never
+  blocks (`redundant_a11y_hint`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
 - From an agent, the same gates are MCP tools: `scion mcp --root <project>` exposes
   `scion_check`, `scion_verify`, `scion_imports`, a read-only `search` and an atomic
   `patch_apply` (unified diff) confined to the project root. The live-runtime tools

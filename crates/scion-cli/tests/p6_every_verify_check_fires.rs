@@ -283,6 +283,19 @@ fn a_word_is_broken_where_the_screen_had_room_for_it() {
         });
     };
     assert_eq!(flagged("word_broken", scene), ["a narrow column"]);
+
+    let passes = |tag: &'static str| {
+        run_verify_with_builder("p6", move |rt: &mut Runtime| {
+            rt.build(|cx| {
+                cx.screen(|cx| {
+                    cx.text("Entertainment").font_size(14.0).width(60.0).tag(tag);
+                });
+            });
+        })
+        .passed
+    };
+    assert!(!passes("a narrow column"), "it blocks");
+    assert!(passes("justify:a column of a printed form"), "unless the text says why it may");
 }
 
 #[test]

@@ -53,3 +53,26 @@ enforces the width rule (SCION022) and the orientation rule (SCION023).
   `.exiting(scion::motion::Preset::FadeOutDown(24.0))`,
   `.layout_transition(SpringConfig::snappy())`, with a `.tag(..)` of its own on each list
   item. All of it collapses automatically under OS Reduce Motion. See "Motion" above.
+
+### Words stay whole at every type size (rules)
+
+`scion verify` fails on an amount without its end (`value_cut`) and on a word broken inside (`word_broken`). A small phone at
+the usual size and a large one at 1.5x are the same problem, so decide by what fits and never by a type size.
+
+- **Let the row wrap.** `.flex_wrap(true)` on the row, `.flex_grow(1.0)` on the text. The layout measures the words with the
+  platform's text engine; nothing is pressed narrower than its longest word, and what does not fit goes to the next line.
+  With `.flex_grow(1.0)` alone the text asks for its whole line first: right for a label beside a value. Add
+  `.min_width(Dimension::Px(0.0))` and it asks for its longest word only, and equal children stay equal: right for a name with
+  `.max_lines(1)`, and for tiles.
+- **`Fit` answers it while you build**, for two forms that are not the same nodes:
+  `Fit::of(cx.viewport()).in_card(theme).beside(gap, &[a, b])`, with `fit.line(text, style)` and `fit.word(text, style)` for
+  the widths. `row_or_column(cx, beside, gap, |cx| ..)` puts two `button(..)`s beside or below each other.
+- **The components do it already**: `segmented_control` becomes a group in several lines, `swipe_action_row` keeps the symbols
+  and drops the words, `key_value_row`, `select_picker`, `date_picker_row` and `ListRow` put the value below the label,
+  `alert_dialog` puts its buttons below each other. Names, roles, state and order stay the same.
+- **`link_button(cx, "See all", theme)`** is the action beside a heading. A text with `.min_height(theme.min_hit)` stands at
+  the top of its 44 points, beside nothing.
+- **Type stops growing only where the place cannot grow**: a day in the seven columns of a month, a figure in a ring, a label
+  under its bar. `fixed_place(style, widest, width)` lets it grow until it fills the place. Not for a label, a body text or a
+  button.
+- Write a figure of two parts with a space that does not break (`"1h\u{a0}30m"`).

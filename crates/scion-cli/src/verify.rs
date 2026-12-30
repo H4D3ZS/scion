@@ -31,7 +31,7 @@ pub enum Tier {
     /// Hard ship blockers: contrast, VoiceOver / TalkBack labels, truncation, overflow and
     /// overlap, a release binary that links an interpreter. Never justifiable.
     Floor,
-    /// AI-slop tells: cramped tap targets, generic placeholder copy, duplicated boilerplate.
+    /// AI-slop tells: cramped tap targets, broken words, generic placeholder copy, duplicated boilerplate.
     /// Blocks unless the node carries a `justify:<reason>` tag.
     Reflex,
     /// Craft polish (a hint that repeats its label). Reported, never blocks.
@@ -89,9 +89,8 @@ violation_kinds! {
     TextTruncation = "text_truncation", Floor;
     /// An amount cut to fewer lines than it needs. A name with an ellipsis is still that name; "$2.…" is no amount.
     ValueCut = "value_cut", Floor;
-    /// A word broken inside, on a screen that is wide enough for it. Reported and not blocking yet: when it was added, on
-    /// 30 December 2026, both reference apps had hundreds, most of them at twice the usual type size.
-    WordBroken = "word_broken", Finish;
+    /// A word broken inside, on a screen that is wide enough for it.
+    WordBroken = "word_broken", Reflex;
     /// A text too close to the colour behind it.
     LowContrast = "low_contrast", Floor;
     /// Copy nobody wrote for this screen.
@@ -1661,7 +1660,7 @@ fn audit_runtime_tree(
                 }
             } else if !traits.rich && traits.max_lines != 1 {
                 let screen = vp.usable_width() - SCREEN_MARGINS;
-                let broken = text.split_whitespace().filter(|word| breaks_nowhere(word)).find_map(|word| {
+                let broken = text.split(scion_layout::ends_a_line).filter(|word| breaks_nowhere(word)).find_map(|word| {
                     let wide = measure(word, whole, None).0;
                     (wide > room && wide <= screen).then_some((word, wide))
                 });

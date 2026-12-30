@@ -2248,7 +2248,7 @@ fn verify_fix(kind: ViolationKind) -> &'static str {
         }
         ViolationKind::TextTruncation => "Never fix a text node's height; let it measure.",
         ViolationKind::ValueCut | ViolationKind::WordBroken => {
-            "Give the text a line of its own where the type is large: `.flex_wrap(true)` on the row, and a `.width(..)` with `.flex_grow(1.0)` on the text, computed from `cx.viewport().font_scale`. The tree is built again when that changes. A figure in a chart can stop growing with `.max_scale(..)`."
+            "Let the row wrap: `.flex_wrap(true)` on it and `.flex_grow(1.0)` on the text. Nothing in a row that wraps is pressed narrower than its longest word; what does not fit goes to the next line. Buttons: `row_or_column` with `Fit`. A text whose place is fixed by what it belongs to, such as a figure in a ring: `fixed_place(style, widest, width)`."
         }
         ViolationKind::SiblingOverlap | ViolationKind::InteractiveOverlap => {
             "Remove fixed sizes and negative margins; overlap only inside `Stack`."
