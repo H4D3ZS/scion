@@ -1,5 +1,8 @@
 # Selling: purchases, subscriptions and what they open
 
+> **Not ready to sell, 30 December 2026.** An independent reading found six faults that can cost money or give access away, all of them where the phone and the server meet: with a server, coins that were spent come back; a server that was
+> restored or does not know a product can let a paid purchase be finished with nothing given; a status can open what was refused. They are being corrected. Use it with the fake store until this note is gone.
+
 One Rust API over StoreKit 2 and Google Play Billing 9, a paywall in every state, and a fake store for tests.
 
 ## In an app
