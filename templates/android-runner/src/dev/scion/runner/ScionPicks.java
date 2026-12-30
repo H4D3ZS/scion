@@ -4,6 +4,11 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 /**
  * What the system's document or photo picker came to, as {@code picks.rs} reads it: a line for each thing
@@ -39,6 +44,34 @@ final class ScionPicks {
             lost(records, "the picker answered and named nothing");
         }
         return records.toString();
+    }
+
+    /**
+     * Copies what was chosen to {@code dest} and returns its length. If it cannot be read or kept to its end,
+     * that is thrown, and nothing stays behind.
+     */
+    static long copy(InputStream from, File dest) throws IOException {
+        if (from == null) {
+            throw new IOException("the app that has it gave no file");
+        }
+        long copied = 0;
+        boolean whole = false;
+        try {
+            try (InputStream in = from; OutputStream out = new FileOutputStream(dest)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    copied += n;
+                }
+            }
+            whole = true;
+        } finally {
+            if (!whole) {
+                dest.delete();
+            }
+        }
+        return copied;
     }
 
     private static void append(StringBuilder records, Uri uri, Reader reader) {

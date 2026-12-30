@@ -561,7 +561,46 @@ public final class Harness {
         if (!got.equals(want)) throw new AssertionError(what + ": wanted <" + want + ">, got <" + got + ">");
     }
     private static Intent one(String uri) { return new Intent(new Uri(uri), null); }
-    public static void main(String[] args) {
+    /** What a copy came to, and whether a file is there after it. */
+    private static String copied(java.io.InputStream from, java.io.File dest) {
+        String came;
+        try {
+            came = ScionPicks.copy(from, dest) + " bytes";
+        } catch (java.io.IOException e) {
+            came = e.getMessage();
+        }
+        return came + ", " + (dest.exists() ? dest.length() : "nothing") + " there";
+    }
+    private static void expect(String want, String got) {
+        if (!got.equals(want)) throw new AssertionError("wanted <" + want + ">, got <" + got + ">");
+    }
+    private static void copies() throws java.io.IOException {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("scion-picks").toFile();
+        java.io.File dest = new java.io.File(dir, "a");
+        expect("9000 bytes, 9000 there", copied(new java.io.ByteArrayInputStream(new byte[9000]), dest));
+        dest.delete();
+        // The other app stops halfway.
+        java.io.InputStream halfway = new java.io.InputStream() {
+            private int left = 9000;
+            @Override public int read() throws java.io.IOException {
+                if (left-- == 0) throw new java.io.IOException("gone");
+                return 1;
+            }
+            @Override public int read(byte[] b, int off, int len) throws java.io.IOException {
+                if (left <= 0) throw new java.io.IOException("gone");
+                int n = Math.min(len, left);
+                left -= n;
+                return n;
+            }
+        };
+        expect("gone, nothing there", copied(halfway, dest));
+        expect("the app that has it gave no file, nothing there", copied(null, dest));
+        String full = copied(new java.io.ByteArrayInputStream(new byte[1]), new java.io.File(dir, "no/such/dir"));
+        if (!full.endsWith(", nothing there") || full.contains("bytes")) throw new AssertionError(full);
+        dir.delete();
+    }
+    public static void main(String[] args) throws Exception {
+        copies();
         Uri a = new Uri("a"), b = new Uri("b"), gone = new Uri("gone!");
         expect("a cancel", Activity.RESULT_CANCELED, null, "");
         expect("a cancel with data", Activity.RESULT_CANCELED, one("a"), "");

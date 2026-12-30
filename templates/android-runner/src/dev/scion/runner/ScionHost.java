@@ -1689,7 +1689,7 @@ public final class ScionHost extends ContextWrapper {
         return base.isEmpty() || base.equals(".") || base.equals("..") ? "document" : base;
     }
 
-    private void appendDocument(StringBuilder records, Uri uri) {
+    private void appendDocument(StringBuilder records, Uri uri) throws IOException {
         String name = "document";
         long size = 0;
         ContentResolver resolver = getContentResolver();
@@ -1711,18 +1711,9 @@ public final class ScionHost extends ContextWrapper {
             File dir = new File(getCacheDir(), "scion-documents/" + UUID.randomUUID());
             dir.mkdirs();
             File dest = new File(dir, safeFileName(name));
-            try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(dest)) {
-                if (in != null) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    long copied = 0;
-                    while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); copied += n; }
-                    if (size == 0) { size = copied; }
-                    localPath = dest.getAbsolutePath();
-                }
-            } catch (Exception ignored) {
-                localPath = "";
-            }
+            long copied = ScionPicks.copy(resolver.openInputStream(uri), dest);
+            if (size == 0) { size = copied; }
+            localPath = dest.getAbsolutePath();
         }
         // Tabs and newlines separate the fields and the records.
         name = name.replaceAll("[\\t\\r\\n]", " ");
@@ -1876,12 +1867,7 @@ public final class ScionHost extends ContextWrapper {
         boolean isVideo = mime.startsWith("video");
         String ext = isVideo ? ".mp4" : ".jpg";
         File dest = new File(getCacheDir(), "scion-media-" + System.nanoTime() + ext);
-        try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(dest)) {
-            if (in == null) { throw new IOException("the app that has it gave no file"); }
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); }
-        }
+        ScionPicks.copy(resolver.openInputStream(uri), dest);
         records.append(dest.getAbsolutePath()).append('\t').append(mime).append('\t')
                 .append(isVideo ? '1' : '0').append('\n');
     }
