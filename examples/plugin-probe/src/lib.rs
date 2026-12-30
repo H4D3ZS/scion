@@ -30,7 +30,7 @@ pub struct ProbeHandles {
 }
 
 /// Has the plugin's two tables compared when the app starts.
-fn on_launch() {
+pub fn on_launch() {
     DevicePowerPlugin::declare();
 }
 

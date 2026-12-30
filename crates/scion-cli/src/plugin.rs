@@ -29,6 +29,9 @@ pub struct IosPluginConfig {
     /// Required-reason APIs the plugin uses, as `NSPrivacyAccessedAPICategory...=REASON`, declared
     /// in the app's `PrivacyInfo.xcprivacy`.
     pub privacy_api_types: Vec<String>,
+    /// System frameworks its adapter is linked with.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub frameworks: Vec<String>,
     /// Optional download URL for a prebuilt versioned `.xcframework` archive.
     pub xcframework_url: Option<String>,
     /// Required lowercase hex SHA-256 digest pinning the `.xcframework` archive.
@@ -343,6 +346,7 @@ fn assign_array(manifest: &mut PluginManifest, section: &str, key: &str, items: 
         ("android", "activities") => manifest.android.activities.extend(items),
         ("android", "queries") => manifest.android.queries.extend(items),
         ("android", "maven") => manifest.android.maven.extend(items),
+        ("ios", "frameworks") => manifest.ios.frameworks.extend(items),
         ("ios", "privacy_api_types") => manifest.ios.privacy_api_types.extend(items),
         ("ios.info_plist", _) => {
             manifest.ios.info_plist.insert(key.to_string(), encode_list(&items));
@@ -1323,10 +1327,11 @@ fn plugin_readme(entry: &PluginEntry, language: AndroidLanguage) -> String {
         AndroidLanguage::Kotlin => ("kt", "method(\"..\") { call -> .. }"),
     };
     let build = match language {
-        AndroidLanguage::Java => "`scion dev` and `scion ship` compile the Android adapter into the app.",
+        AndroidLanguage::Java => "Every Scion build compiles both adapters into the app: the Swift with Xcode, the Java with a JDK.",
         AndroidLanguage::Kotlin => {
-            "No Scion build has a Kotlin compiler, and one that finds the Kotlin file refuses the app. Build it into an\n\
-             `.aar`, and pin that in `scion-plugin.toml` with its https URL and SHA-256."
+            "Every iOS build compiles the Swift into the app, with Xcode. No Scion build has a Kotlin compiler, and one\n\
+             that finds the Kotlin file refuses the app: build it into an `.aar`, and pin that in `scion-plugin.toml` with\n\
+             its https URL and SHA-256."
         }
     };
     let ty = pascal_case(&entry.slug);
@@ -1344,7 +1349,7 @@ A native plugin for Scion, scaffolded by `scion plugin new {slug}`. Methods: {me
 | Layer | File | You write |
 | --- | --- | --- |
 | Rust API the app calls | `src/lib.rs` | nothing: `{ty}Plugin::linked()?.{first}(&json!({{..}}))` is generated, with `MockPlugin` for tests |
-| iOS adapter | `adapters/ios/{ty}Adapter.swift.tmpl` | a template of the methods: replace `.missing(..)` with `.does {{ call in .. }}` in the table |
+| iOS adapter | `native/ios/{ty}Plugin.swift` | the methods: replace `.missing(..)` with `.does {{ call in .. }}` in the table |
 | Android adapter | `native/android/{ty}Plugin.{extension}` | the methods: replace `missing("..", ..)` with `{method}` |
 
 Both adapters and the Rust API carry the same table of methods. When the app starts Scion compares them, and
@@ -1356,10 +1361,7 @@ Every call ends once, as passed, failed, unsupported, not executed, blocked or i
 The host finds the adapter by its name: the class `ScionPlugin{ty}` on iOS and
 `dev.scion.plugin.{ident}.{ty}Plugin` on Android. Nothing has to be registered.
 
-{build} No Scion build compiles the iOS one. Copy the template into a
-framework project of your own, build that into an `.xcframework`, and pin it in `scion-plugin.toml` with its https
-URL and SHA-256. Until then the app builds for iOS and every method is *blocked* there. An iOS build refuses an app
-that has the Swift as a source in `native/ios/` and no pinned archive, because it would leave it out.
+{build}
 
 See `docs/NATIVE_PLUGINS.md` in the Scion checkout.
 "#,
@@ -1388,7 +1390,7 @@ fn new_command(args: &[String]) -> Result<String, String> {
         AndroidLanguage::Kotlin => ("kt", "no Scion build compiles Kotlin, and an Android build refuses the app until it is a pinned .aar"),
     };
     Ok(format!(
-        "+ {slug}: scaffolded {path}\n    - Rust API: {path}/src/lib.rs ({ty}::linked())\n    - iOS adapter: {path}/adapters/ios/{ty}Adapter.swift.tmpl (a template: no Scion build compiles it, and every method is blocked on iOS until an .xcframework of it is pinned)\n    - Android adapter: {path}/native/android/{ty}Plugin.{extension} ({compiled})\n    - Guide: {path}/README.md\nUpdated Cargo.toml and scion.toml.\n",
+        "+ {slug}: scaffolded {path}\n    - Rust API: {path}/src/lib.rs ({ty}::linked())\n    - iOS adapter: {path}/native/ios/{ty}Plugin.swift (every iOS build compiles it)\n    - Android adapter: {path}/native/android/{ty}Plugin.{extension} ({compiled})\n    - Guide: {path}/README.md\nUpdated Cargo.toml and scion.toml.\n",
         slug = entry.slug,
         path = added,
         ty = pascal_case(&entry.slug),
@@ -1415,22 +1417,18 @@ pub fn new_plugin(project_root: &Path, entry: &PluginEntry, language: AndroidLan
     }
     let source = scion_source(&root, &cargo, &dir)?;
     let mut files = generator::generate_in(entry, &source, language);
-    let ty = pascal_case(&entry.slug);
-    // A plugin of the app's own has its Android adapter as a source in `native/`, the one place `scion check`
-    // allows it. The iOS one stays a template: no Scion build compiles it, and one that finds the source without
-    // the archive built from it refuses the app (`xcode::adapters`), so a new plugin would stop every iOS build.
-    files.retain(|path, _| !path.starts_with("adapters/android/"));
-    let (template, extension) = match language {
-        AndroidLanguage::Java => ("Plugin.java.tmpl", "java"),
-        AndroidLanguage::Kotlin => ("Adapter.kt.tmpl", "kt"),
-    };
-    files.insert(format!("native/android/{ty}Plugin.{extension}"), generator::android_adapter(entry, language));
+    // A plugin of the app's own has its adapters as sources in `native/`, the one place `scion check` allows them,
+    // and every build compiles them there.
+    let own = |text: &str| text.replace("adapters/", "native/").replace(".tmpl", "");
+    files = files
+        .into_iter()
+        .map(|(path, text)| match path.as_str() {
+            "src/lib.rs" => (path, own(&text)),
+            _ if path.starts_with("adapters/") => (own(&path), text),
+            _ => (path, text),
+        })
+        .collect();
     files.insert("README.md".to_string(), plugin_readme(entry, language));
-    if let Some(lib) = files.get_mut("src/lib.rs") {
-        *lib = lib
-            .replace("include_str!(\"../adapters/android/", "include_str!(\"../native/android/")
-            .replace(&format!("{template}\")"), &format!("Plugin.{extension}\")"));
-    }
     generator::write_files(&dir, &files).map_err(|e| format!("failed to write {}: {e}", dir.display()))?;
 
     let path = relative_path(&root, &dir);
@@ -1920,11 +1918,15 @@ fn adapter_notes(entry: &PluginEntry, language: AndroidLanguage) -> Vec<String> 
         });
     }
     if entry.platforms.ios {
-        notes.push(
-            "iOS: write the adapter (start from adapters/ios/) and build it into an .xcframework that scion-plugin.toml \
-             pins: no Scion build compiles it. Until it is in the app every method is blocked on iOS"
-                .to_string(),
-        );
+        let vendor = if entry.tier == PluginTier::TierC { ", which needs the vendor's SDK" } else { "" };
+        notes.push(if generator::written_ios(entry).is_some() {
+            format!("iOS: the adapter is written (native/ios/{name}Plugin.swift), and every iOS build compiles it into the app")
+        } else {
+            format!(
+                "iOS: write the adapter{vendor}: start from adapters/ios/ and save both files without `.tmpl` in native/ios/, \
+                 where every iOS build compiles them. Until it is in the app every method is blocked on iOS"
+            )
+        });
     }
     notes
 }

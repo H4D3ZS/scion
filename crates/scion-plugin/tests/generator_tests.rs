@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use scion_plugin::generator::{
-    AndroidLanguage, GeneratedFiles, ScionSource, generate, generate_in, type_name, write_files, written_android,
+    AndroidLanguage, GeneratedFiles, ScionSource, generate, generate_in, type_name, write_files, written_android, written_ios,
 };
 use scion_plugin::{PluginCatalog, PluginEntry, PluginTier};
 
@@ -72,13 +72,15 @@ fn output_is_deterministic_safe_and_complete() {
             assert!(!contents.contains("{{"), "{}: placeholder in {path}", entry.slug);
             // `scion check` lets native sources of a plugin into its `native/` only.
             for banned in [".swift", ".kt", ".gradle", ".java"] {
-                assert!(!path.ends_with(banned) || path.starts_with("native/android/"), "{path}");
+                assert!(!path.ends_with(banned) || path.starts_with("native/"), "{path}");
             }
         }
 
         let adapter = |extension: &str| files.keys().any(|path| path.ends_with(extension));
         let native = entry.tier != PluginTier::TierA;
-        assert_eq!(adapter(".swift.tmpl"), native && entry.platforms.ios);
+        let in_swift = written_ios(entry).is_some();
+        assert_eq!(adapter(".swift.tmpl"), native && entry.platforms.ios && !in_swift);
+        assert_eq!(adapter(".swift"), in_swift);
         // Java, unless somebody asks for the other: it is what an Android build of Scion can compile.
         let written = written_android(entry).is_some();
         assert_eq!(adapter(".java.tmpl"), native && entry.platforms.android && !written);
@@ -90,7 +92,7 @@ fn output_is_deterministic_safe_and_complete() {
     }
 }
 
-/// The only adapter with a body is the one that has run (`verified_on` in the catalogue).
+/// An adapter with a body has run (`verified_on` in the catalogue).
 #[test]
 fn a_written_adapter_comes_as_a_source_and_only_with_its_own_table() {
     let written: Vec<&str> = entries().iter().filter(|entry| written_android(entry).is_some()).map(|entry| entry.slug.as_str()).collect();
@@ -101,12 +103,16 @@ fn a_written_adapter_comes_as_a_source_and_only_with_its_own_table() {
         let java = &files["native/android/DevicePowerPlugin.java"];
         assert!(!java.contains("missing(") && java.contains("getCurrentThermalStatus"));
         assert!(files["src/lib.rs"].contains("include_str!(\"../native/android/DevicePowerPlugin.java\")"));
+        let swift = &files["native/ios/DevicePowerPlugin.swift"];
+        assert!(!swift.contains("missing(") && swift.contains("thermalStateDidChangeNotification"));
+        assert!(files["native/ios/ScionBridge.swift"].contains("extension ScionPluginDevicePower {"));
+        assert!(files["src/lib.rs"].contains("include_str!(\"../native/ios/DevicePowerPlugin.swift\")"));
     }
     // `scion plugin new device-power --methods pay` is another plugin.
     let mut other = power.clone();
     other.operations.retain(|op| op.name == "keep_awake");
     other.operations[0].name = "pay".into();
-    assert_eq!(written_android(&other), None);
+    assert_eq!((written_ios(&other), written_android(&other)), (None, None));
 }
 
 /// `examples/plugin-probe` ran on a device with the crate that `scion plugin add device-power` writes. If the
@@ -143,7 +149,7 @@ fn the_three_generated_tables_are_the_same() {
         let operations = entry.operations.iter().filter(|op| op.signature().is_some()).count();
         assert_eq!(rust.len(), operations + usize::from(!entry.env_secrets.is_empty()), "{}", entry.slug);
         let in_kotlin = generate_in(entry, &source(), AndroidLanguage::Kotlin);
-        let is_adapter = |path: &str| path.starts_with("adapters/") || path.starts_with("native/");
+        let is_adapter = |path: &str| (path.starts_with("adapters/") || path.starts_with("native/")) && !path.contains("ScionBridge");
         let adapters: Vec<_> = files.iter().chain(&in_kotlin).filter(|(path, _)| is_adapter(path)).collect();
         assert_eq!(adapters.len(), 2 * (usize::from(entry.platforms.ios) + usize::from(entry.platforms.android)), "{}", entry.slug);
         for (path, contents) in adapters {
@@ -153,7 +159,7 @@ fn the_three_generated_tables_are_the_same() {
         // The names the hosts look for (`ScionPlugins.className`, `scion_ios::embed::plugins`).
         let name = scion_platform::plugin_bridge::native_name(&entry.slug);
         if entry.platforms.ios {
-            let swift = &files[&format!("adapters/ios/{name}Adapter.swift.tmpl")];
+            let swift = files.iter().find(|(path, _)| path.contains(&format!("ios/{name}Plugin.swift"))).unwrap().1;
             assert!(swift.contains(&format!("@objc(ScionPlugin{name})")), "{}", entry.slug);
         }
         if entry.platforms.android {
@@ -162,7 +168,7 @@ fn the_three_generated_tables_are_the_same() {
             assert!(java.contains(&format!("{package};\n")), "{}", entry.slug);
             assert!(java.contains(&format!("public final class {name}Plugin extends ScionPlugin {{")), "{}", entry.slug);
             assert!(java.contains(&format!("public {name}Plugin() {{\n        super(\"{}\");", entry.slug)), "{}", entry.slug);
-            if let Some(kotlin) = in_kotlin.get(&format!("adapters/android/{name}Adapter.kt.tmpl")) {
+            if let Some(kotlin) = in_kotlin.get(&format!("adapters/android/{name}Plugin.kt.tmpl")) {
                 assert!(kotlin.contains(&format!("{package}\n")));
                 assert!(kotlin.contains(&format!("class {name}Plugin : ScionPlugin(\"{}\")", entry.slug)));
             }

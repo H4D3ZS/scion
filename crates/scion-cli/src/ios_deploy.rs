@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::app_icon;
 use crate::app_identity::AppIdentity;
-use crate::plugin::discover_app_plugins;
+use crate::plugin::{discover_app_plugins, merge_ios_plist};
 use crate::ship::{IosSigningConfig, ShipOptions, ShipPlatform, brand_ios_template, ios_plist, raise_minimum_os};
 use crate::signing::SigningState;
 use crate::store_audit::{MIN_IOS_VERSION, parse_version};
@@ -1146,12 +1146,15 @@ pub fn build_ios_app_bundle(
     if let Some(note) = crate::xcode::extension::left_out(&root, package.unwrap_or_default())? {
         eprintln!("[scion deploy] {note}");
     }
-    crate::dev::note_ios_adapters("scion deploy", &root, package.unwrap_or_default())?;
     let build_env = prepare_phonycode_env(use_phonycode, min_ios)?;
+    let app = crate::ship::resolve_package(&root, package.map(str::to_string));
+    let minimum = build_env.iter().find(|(name, _)| name == DEPLOYMENT_TARGET_ENV).map_or(MIN_IOS_VERSION, |(_, it)| it);
+    let target = crate::xcode::adapters::Target { triple: "aarch64-apple-ios", optimized: true, minimum };
+    let adapters = crate::xcode::adapters::prepare("scion deploy", &root, &app, target)?;
 
     let mut cmd = Command::new("cargo");
     cmd.args([
-        "build",
+        adapters.verb(),
         "--target",
         "aarch64-apple-ios",
         "--message-format=json",
@@ -1178,6 +1181,7 @@ pub fn build_ios_app_bundle(
     for (key, val) in &build_env {
         cmd.env(key, val);
     }
+    adapters.finish(&mut cmd, &app);
 
     let lock = crate::build_lock::hold(Path::new("."), None, "scion deploy --ios")?;
     let output = crate::build_lock::output(&mut cmd)
@@ -1245,7 +1249,7 @@ pub fn build_ios_app_bundle(
             let id = format!("<string>{}</string>", app.resolved_bundle_id());
             raw = raw.replace("<string>com.scion.app</string>", &id);
         }
-        brand_ios_template(&raw, &app)?
+        merge_ios_plist(&brand_ios_template(&raw, &app)?, &discover_app_plugins(&root, exe_name)?)
     } else {
         ios_plist(&app, &discover_app_plugins(&root, exe_name)?)
     };

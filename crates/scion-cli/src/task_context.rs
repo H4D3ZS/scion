@@ -1272,7 +1272,11 @@ fn missing_text(missing: &Missing) -> String {
                 );
             }
             if entry.platforms.ios {
-                out.push_str(" No Scion build compiles an adapter for iOS.");
+                out.push_str(if scion_plugin::generator::written_ios(entry).is_some() {
+                    " Its iOS half is written, and every iOS build compiles it into the app."
+                } else {
+                    " For iOS write it in Swift in `native/ios/`, where every iOS build compiles it with Xcode."
+                });
             }
             out.push_str(" Where there is no adapter in the app every call ends as blocked (`PluginError::NotLinked`).");
         }

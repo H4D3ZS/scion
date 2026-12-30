@@ -21,9 +21,9 @@ scion plugin add device-power                                  # from the catalo
 scion plugin new payments --methods pay,refund --streams status  # your own
 ```
 
-A catalog plugin comes with adapter templates in `adapters/`, in which every method is still missing. A plugin
-of your own has its Android adapter as a source in `native/android/`, and its iOS one as a template too. `device-power` is the one catalog plugin
-whose Android adapter is written: it comes as `native/android/DevicePowerPlugin.java`.
+A plugin of your own has its adapters as sources in `native/ios/` and `native/android/`, ready to be filled in. A
+catalog plugin whose adapters nobody has written has them as templates in `adapters/`: save them without `.tmpl` in
+`native/` when you write them. `device-power` comes with both written.
 
 The Android adapter is Java, because that is what a Scion build compiles. `--kotlin`, on both commands, writes it
 in Kotlin; building that is then up to you.
@@ -61,7 +61,7 @@ writes into an app. A `Package.swift`, a Gradle file or an Xcode project stays r
 Find the line in the table and give it work.
 
 ```swift
-private static let methods: [String: Work<ScionCall>] = [
+static let methods: [String: Work<ScionCall>] = [
     "keep_awake call on:bool -> nothing": .does { call in
         UIApplication.shared.isIdleTimerDisabled = call.args["on"] as? Bool ?? false
         call.pass()
@@ -96,6 +96,22 @@ The whole of it is in `crates/scion-plugin/src/adapters/DevicePowerPlugin.java.t
 - `onStop` runs when the app no longer waits. Stop the work there. On Android it runs at once if the app went
   before you set it.
 - A method that needs a newer system: `.missing("needs iOS 17")`, decided when the table is built.
+
+## Build it, on iOS
+
+Every build compiles the Swift, Objective-C and C under `native/ios/` of the app's plugins with the selected Xcode,
+for the target it builds (a phone, the Simulator or Mac Catalyst), and Cargo links it into the app. There is no Xcode
+project in this. A plugin whose sources did not change is not compiled again.
+
+- **A mistake stops the build**, with the file and the line. So does a Mac without Xcode: there is no build that
+  leaves an adapter out and calls itself a success.
+- Each plugin is a Swift module of its own (`DevicePowerAdapter`), so two plugins may name their files alike.
+- `ScionBridge.swift` beside the adapter is Scion's half of it, and there is nothing to change in it.
+- Objective-C is seen by Swift through `<anything>-Bridging-Header.h`, and sees Swift through
+  `#import "<Name>Adapter-Swift.h"`.
+- `[ios] frameworks` of `scion-plugin.toml` are linked weakly, so one may be newer than iOS 15. Say `if #available`
+  before you use it. What Swift imports is linked by itself.
+- `[ios.info_plist]` and `[ios.entitlements]` go into the app's property list and signature.
 
 ## Build it, on Android
 
@@ -162,20 +178,14 @@ client's.
 
 The adapter is found by its name, so nothing is registered: `ScionPluginDevicePower` for the Objective-C
 runtime, and `dev.scion.plugin.device_power.DevicePowerPlugin` on Android. No Scion
-build shrinks Java code. A host app of yours that does must keep `dev.scion.plugin.**`. An iOS adapter in a static library needs the linker flag `-ObjC`.
+build shrinks Java code. A host app of yours that does must keep `dev.scion.plugin.**`. A host app of yours that links an iOS adapter as a static library needs the linker flag `-ObjC`.
 
 ## What does not work yet
 
-- **No build of Scion compiles an iOS adapter.** Build it into an `.xcframework` and pin that in
-  `scion-plugin.toml` with its https URL and SHA-256. `scion ship --stage` links it; `scion dev` does not. Without
-  that every native plugin is *blocked* on iOS.
-- **An iOS build refuses the app while an adapter lies as source in `native/ios/` and no `.xcframework` of it is
-  pinned,** and names the adapter (since 2026-12-30; before, the adapter was left out without a word). `scion plugin new`
-  and `scion plugin add` both write the Swift as a template in `adapters/ios/`, which gets a note instead: the app builds,
-  and every method of the plugin is *blocked* on iOS.
-- **One adapter in this repository has a body:** `device-power`, for Android. It ran on an emulator, and on no
-  phone. `secure-storage` needs none, because both hosts bring it. Every other native plugin is *blocked* until you
-  write its adapter.
+- **One adapter in this repository has a body:** `device-power`. `secure-storage` needs none, because both hosts bring
+  it. Every other native plugin is *blocked* until you write its adapter.
+- `scion ship --stage` and `scion open ios`, which build with Xcode, refuse an app whose iOS adapter is there as
+  source.
 - An Android adapter that needs a library, or that is in Kotlin, has to be built outside Scion.
 - Widgets and Live Activities need a widget extension, which no Scion build makes. The one kind of app extension there
   is, is a notification service: `scion open ios --new-extension notify` writes it, and it is built with Xcode only

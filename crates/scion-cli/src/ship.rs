@@ -2159,7 +2159,12 @@ pub fn run_ship(opts: &ShipOptions) -> Result<ShipReport, String> {
     if opts.platform == ShipPlatform::Ios {
         // Before the preflight, which compiles. `ship_ios` asks again for a staged build that comes to it.
         crate::xcode::extension::refuse_without_xcode(opts)?;
-        adapter_notes = crate::xcode::adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
+        let adapters = crate::xcode::adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
+        if !opts.dry_run && !opts.cloud {
+            // Whether they can be compiled here. The build does it, after minutes of checks.
+            adapters.linked(crate::xcode::adapters::Target::new("aarch64-apple-ios", true))?;
+        }
+        adapter_notes = adapters.notes;
     }
     let preflight = run_preflight(opts)?;
     let mut report = match opts.platform {
@@ -2293,7 +2298,12 @@ pub(crate) fn ship_ios(opts: &ShipOptions, mut preflight: PreflightReport) -> Re
         });
     }
 
-    // 1. Cross-compile release binary for `aarch64-apple-ios`.
+    // 1. Cross-compile release binary for `aarch64-apple-ios`, the adapters of its plugins before it.
+    let mut native = crate::xcode::adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
+    let known = native.notes.len();
+    let native_link = native.compile(crate::xcode::adapters::Target::new("aarch64-apple-ios", true))?;
+    // `run_ship` has the others.
+    notes.extend(native.notes.drain(known..));
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
     let target_dir = runner.target_dir();
     let _ = fs::create_dir_all(target_dir);
@@ -2301,7 +2311,7 @@ pub(crate) fn ship_ios(opts: &ShipOptions, mut preflight: PreflightReport) -> Re
     let mut build = runner.command();
     build
         .args([
-            "build",
+            native_link.verb(),
             "--release",
             "--target",
             "aarch64-apple-ios",
@@ -2313,6 +2323,7 @@ pub(crate) fn ship_ios(opts: &ShipOptions, mut preflight: PreflightReport) -> Re
         .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
         // The dSYM for crash symbolication comes from this very link (dsymutil runs before strip).
         .envs(crate::symbols::ios_symbol_env());
+    native_link.finish(&mut build, &opts.package);
     let failed = "iOS release build (`aarch64-apple-ios`) failed";
     let bin_path = cargo_artifact(&mut build, &opts.package, None, failed)?;
     let ios_binary = shipped("ios_binary", &bin_path)?;
@@ -2542,10 +2553,9 @@ pub(crate) fn cargo_artifact(
     let messages = dir.path().join("messages.json");
     let file = fs::File::create(&messages)
         .map_err(|e| format!("failed to create {}: {e}", messages.display()))?;
-    build
-        .arg("--message-format=json-render-diagnostics")
-        .stdout(file);
-    let status = build_lock::status(build).map_err(|e| format!("{failed}: {e}"))?;
+    let mut build = crate::xcode::adapters::before_compiler_args(build, "--message-format=json-render-diagnostics");
+    build.stdout(file);
+    let status = build_lock::status(&mut build).map_err(|e| format!("{failed}: {e}"))?;
     if !status.success() {
         return Err(failed.to_string());
     }
@@ -3248,19 +3258,21 @@ pub fn build_release_with_symbols(opts: &ShipOptions) -> Result<BuildReport, Str
     let mut symbols = crate::symbols::manifest(&opts.project_root, &opts.package);
     let artifacts = match opts.platform {
         ShipPlatform::Ios => {
-            crate::dev::note_ios_adapters("scion build", &opts.project_root, &opts.package)?;
+            let target = crate::xcode::adapters::Target::new("aarch64-apple-ios", true);
+            let native = crate::xcode::adapters::prepare("scion build", &opts.project_root, &opts.package, target)?;
             let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
             let target_dir = runner.target_dir();
             let _ = fs::create_dir_all(target_dir);
             let _lock = build_lock::hold(&opts.project_root, Some(target_dir), "scion build --release")?;
             let phonycode_env = crate::ios_deploy::prepare_phonycode_env(false, Some(MIN_IOS_VERSION))?;
             let mut cmd = runner.command();
-            cmd.args(["build", "--release", "--target", "aarch64-apple-ios", "-p", &opts.package])
+            cmd.args([native.verb(), "--release", "--target", "aarch64-apple-ios", "-p", &opts.package])
                 .current_dir(&opts.project_root)
                 .envs(crate::symbols::ios_symbol_env());
             for (k, v) in &phonycode_env {
                 cmd.env(k, v);
             }
+            native.finish(&mut cmd, &opts.package);
             let failed = "iOS release build (`aarch64-apple-ios`) failed";
             let bin = cargo_artifact(&mut cmd, &opts.package, None, failed)?;
             crate::release_audit::require_ahead_of_time(&bin)?;

@@ -323,13 +323,16 @@ fn run_ios(opts: &BenchOptions, scenario: Scenario) -> Result<Vec<FrameSample>, 
 }
 
 fn build_ios(opts: &BenchOptions) -> Result<(), String> {
-    crate::dev::note_ios_adapters("scion bench", &opts.project_root, &opts.package)?;
+    let triple = "aarch64-apple-ios-sim";
+    let target = crate::xcode::adapters::Target::new(triple, !opts.debug);
+    let adapters = crate::xcode::adapters::prepare("scion bench", &opts.project_root, &opts.package, target)?;
     let runner = crate::build_cache::ScionCargoRunner::detect(crate::build_cache::BuildKind::Cross, &opts.project_root);
     let mut cmd = runner.command();
-    cmd.args(["build", "--target", "aarch64-apple-ios-sim", "-p", &opts.package]).current_dir(&opts.project_root);
+    cmd.args([adapters.verb(), "--target", triple, "-p", &opts.package]).current_dir(&opts.project_root);
     if !opts.debug {
         cmd.args(["--release", "--features", &devtools_feature(&opts.project_root, &opts.package)]);
     }
+    adapters.finish(&mut cmd, &opts.package);
     let _lock = crate::build_lock::hold(&opts.project_root, Some(runner.target_dir()), "scion bench")?;
     if !crate::build_lock::status(&mut cmd).map_err(|e| format!("cargo: {e}"))?.success() {
         return Err("iOS Simulator build failed".to_string());

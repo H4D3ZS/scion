@@ -21,7 +21,7 @@ pub use serde_json::{Value, json};
 pub const SLUG: &str = "device-power";
 
 /// Swift source template for the native adapter.
-pub const IOS_ADAPTER_TEMPLATE: &str = include_str!("../adapters/ios/DevicePowerAdapter.swift.tmpl");
+pub const IOS_ADAPTER_TEMPLATE: &str = include_str!("../native/ios/DevicePowerPlugin.swift");
 
 /// Java source template for the native adapter.
 pub const ANDROID_ADAPTER_TEMPLATE: &str = include_str!("../native/android/DevicePowerPlugin.java");

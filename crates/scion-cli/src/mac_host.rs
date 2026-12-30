@@ -15,6 +15,7 @@ use crate::build_lock;
 use crate::device::{DeviceInfo, list_ios_simulators};
 use crate::plugin::discover_app_plugins;
 use crate::ship::{ShipPlatform, cargo_artifact, ios_plist};
+use crate::xcode::adapters::{self, Target};
 
 /// The name of this Mac for `--device`, and its id in `scion device list`.
 pub const DEVICE: &str = "mac";
@@ -331,14 +332,15 @@ pub(crate) fn dev_once(
     environment: &[(&str, String)],
 ) -> Result<(), String> {
     check_target()?;
-    crate::dev::note_ios_adapters("scion dev", project_root, package)?;
+    let adapters = adapters::prepare("scion dev", project_root, package, Target::new(TARGET, false))?;
     let runner = ScionCargoRunner::detect(BuildKind::Cross, project_root);
     let target_dir = runner.target_dir();
     let _ = fs::create_dir_all(target_dir);
     let bundle = {
         let _lock = build_lock::hold(project_root, Some(target_dir), "scion dev")?;
         let mut cmd = runner.command();
-        cmd.args(["build", "--target", TARGET, "-p", package]).current_dir(project_root);
+        cmd.args([adapters.verb(), "--target", TARGET, "-p", package]).current_dir(project_root);
+        adapters.finish(&mut cmd, package);
         let bin = cargo_artifact(&mut cmd, package, None, "the iOS build for this Mac failed")?;
         stage(project_root, package, &bin)?
     };

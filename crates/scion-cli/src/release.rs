@@ -480,7 +480,7 @@ pub fn run_release_in(opts: &ShipOptions, scion_home: &Path) -> Result<ReleaseRe
     if opts.platform == ShipPlatform::Ios {
         // For a cached shell too: it was built without the adapter. A build without Xcode refuses a pinned
         // archive below.
-        report.notes.extend(xcode::adapters::find(&opts.project_root, &opts.package, Archives::Linked)?);
+        report.notes.extend(xcode::adapters::find(&opts.project_root, &opts.package, Archives::Linked)?.notes);
     }
 
     let (fingerprint, dir, shell) = find_shell(&opts, &settings, stage, scion_home)?;

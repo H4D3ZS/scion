@@ -143,7 +143,7 @@ fn add_wires_three_tiers_into_an_app_that_compiles() {
     // HTTP one does not. A Scion build compiles Java for Android, with no library of a vendor, and nothing for iOS.
     for (said, times) in [
         ("Until it is in the app every method is blocked on Android", 2),
-        ("no Scion build compiles it. Until it is in the app every method is blocked on iOS", 2),
+        ("where every iOS build compiles them. Until it is in the app every method is blocked on iOS", 2),
         ("save it as native/android/ContactsPlugin.java, where `scion dev` and `scion ship` compile it", 1),
         ("build it with com.mapbox.maps:android:11.8.0 into an .aar", 1),
     ] {
@@ -549,9 +549,9 @@ fn plugin_new_scaffolds_a_swift_and_a_java_adapter() {
         assert!(lib.contains(api), "lib.rs misses `{api}`:\n{lib}");
     }
     // One table in three places, or the host would call every method unsupported.
-    let swift = app.read("plugins/scion-plugin-payments/adapters/ios/PaymentsAdapter.swift.tmpl");
-    // As a source it would stop every iOS build of the app: none compiles it, and none leaves it out in silence.
-    assert!(!app.0.join("plugins/scion-plugin-payments/native/ios").exists());
+    let swift = app.read("plugins/scion-plugin-payments/native/ios/PaymentsPlugin.swift");
+    assert!(app.read("plugins/scion-plugin-payments/native/ios/ScionBridge.swift").contains("extension ScionPluginPayments {"));
+    assert!(!app.0.join("plugins/scion-plugin-payments/adapters").exists());
     let java = app.read("plugins/scion-plugin-payments/native/android/PaymentsPlugin.java");
     for line in ["\"pay call\"", "\"refund call\"", "\"status stream\""] {
         assert!(lib.contains(line) && swift.contains(line) && java.contains(line), "{line}");
@@ -563,9 +563,9 @@ fn plugin_new_scaffolds_a_swift_and_a_java_adapter() {
         assert!(java.contains(expected), "Java adapter misses `{expected}`:\n{java}");
     }
     assert!(lib.contains("include_str!(\"../native/android/PaymentsPlugin.java\")"), "{lib}");
-    assert!(lib.contains("include_str!(\"../adapters/ios/PaymentsAdapter.swift.tmpl\")"), "{lib}");
+    assert!(lib.contains("include_str!(\"../native/ios/PaymentsPlugin.swift\")"), "{lib}");
     let readme = app.read("plugins/scion-plugin-payments/README.md");
-    for expected in ["docs/NATIVE_PLUGINS.md", "`native/android/PaymentsPlugin.java`", "`scion dev` and `scion ship` compile the Android adapter"] {
+    for expected in ["docs/NATIVE_PLUGINS.md", "`native/android/PaymentsPlugin.java`", "`native/ios/PaymentsPlugin.swift`", "Every Scion build compiles both adapters"] {
         assert!(readme.contains(expected), "{expected}:\n{readme}");
     }
     assert!(app.read("Cargo.toml").contains("scion-plugin-payments = { path = \"plugins/scion-plugin-payments\" }"));
@@ -599,19 +599,20 @@ fn kotlin_is_written_only_when_asked_for() {
 
     let added = stdout(&["plugin", "add", "contacts", "device-power", "--dir", dir, "--kotlin"]);
     assert!(added.contains("no Scion build compiles Kotlin. Until it is in the app every method is blocked on Android"), "{added}");
-    assert!(app.0.join(".scion/plugins/scion-plugin-contacts/adapters/android/ContactsAdapter.kt.tmpl").is_file());
+    assert!(app.0.join(".scion/plugins/scion-plugin-contacts/adapters/android/ContactsPlugin.kt.tmpl").is_file());
     // The one that is written is in Java, and saying Kotlin does not lose it.
     assert!(added.contains("the adapter is written, in Java whatever `--kotlin` says"), "{added}");
     assert!(app.0.join(".scion/plugins/scion-plugin-device-power/native/android/DevicePowerPlugin.java").is_file());
 }
 
-/// `device-power` comes with its Android half, and says that the other phone has none.
+/// `device-power` comes with both halves.
 #[test]
 fn an_adapter_that_is_written_comes_with_the_plugin() {
     let app = App::local("written");
     let added = stdout(&["plugin", "add", "device-power", "--dir", app.0.to_str().unwrap()]);
     assert!(added.contains("Android: the adapter is written (native/android/DevicePowerPlugin.java)"), "{added}");
-    assert!(added.contains("blocked on iOS") && !added.contains("blocked on Android"), "{added}");
+    assert!(added.contains("iOS: the adapter is written (native/ios/DevicePowerPlugin.swift)"), "{added}");
+    assert!(!added.contains("blocked on"), "{added}");
     let java = app.read(".scion/plugins/scion-plugin-device-power/native/android/DevicePowerPlugin.java");
     assert!(java.contains("package dev.scion.plugin.device_power;") && !java.contains("missing("));
     let report = run_check(&app.0, false);

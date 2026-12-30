@@ -634,7 +634,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     // The project holds no adapter, and Xcode would build the app without one and say nothing.
-    for note in adapters::find(&opts.project_root, &opts.package, Archives::Linked)? {
+    for note in adapters::find(&opts.project_root, &opts.package, Archives::Linked)?.notes {
         eprintln!("[scion open ios] {note}");
     }
     let staging = TempDirGuard::new("open_ios")?;

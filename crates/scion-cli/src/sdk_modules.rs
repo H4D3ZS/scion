@@ -445,6 +445,8 @@ pub fn manifests_for(
                 info_plist,
                 entitlements,
                 privacy_api_types,
+                // Cargo links those of a module.
+                frameworks: Vec::new(),
                 xcframework_url: None,
                 xcframework_sha256: None,
             },

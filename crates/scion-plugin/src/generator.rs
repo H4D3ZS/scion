@@ -18,15 +18,19 @@ const TIER_A: &str = include_str!("templates/tier_a.rs.tmpl");
 const TIER_BC: &str = include_str!("templates/tier_bc.rs.tmpl");
 const BRIDGE: &str = include_str!("templates/bridge.rs.tmpl");
 const IOS_ADAPTER: &str = include_str!("templates/ios_adapter.swift.tmpl");
+const IOS_BRIDGE: &str = include_str!("templates/ios_bridge.swift.tmpl");
 const ANDROID_ADAPTER: &str = include_str!("templates/android_adapter.java.tmpl");
 const ANDROID_ADAPTER_KOTLIN: &str = include_str!("templates/android_adapter.kt.tmpl");
 
-/// The Android halves that are written, by slug. The generated crate has them as sources in
-/// `native/android/`, so an app that adds the plugin has a plugin that works on Android.
+/// The halves that are written: slug, Swift, Java. The generated crate has them as sources in `native/`, so an
+/// app that adds the plugin has a plugin that works.
 ///
-/// The `.tmpl` extension keeps them clear of `scion check`'s ban on Java, which this crate is not exempt from.
-const WRITTEN_ANDROID: [(&str, &str); 1] =
-    [("device-power", include_str!("adapters/DevicePowerPlugin.java.tmpl"))];
+/// The `.tmpl` extension keeps them clear of `scion check`'s ban on native code, which this crate is not exempt from.
+const WRITTEN: [(&str, Option<&str>, Option<&str>); 1] = [(
+    "device-power",
+    Some(include_str!("adapters/DevicePowerPlugin.swift.tmpl")),
+    Some(include_str!("adapters/DevicePowerPlugin.java.tmpl")),
+)];
 
 /// Secret value held by a generated Tier A `MockPlugin`.
 const MOCK_SECRET: &str = "mock";
@@ -90,7 +94,9 @@ pub fn generate_in(entry: &PluginEntry, source: &ScionSource, language: AndroidL
     // A vendor's SDK knows nothing of Scion, so Tier C needs an adapter as much as Tier B does.
     if entry.tier != PluginTier::TierA {
         if entry.platforms.ios {
-            files.insert(ios_adapter_path(entry), ios_adapter(entry));
+            let adapter = written_ios(entry).map_or_else(|| ios_adapter(entry), str::to_string);
+            files.insert(ios_adapter_path(entry), adapter);
+            files.insert(ios_bridge_path(entry), ios_bridge(entry));
         }
         if entry.platforms.android {
             let written = written_android(entry).map(str::to_string);
@@ -855,7 +861,16 @@ fn credentials(entry: &PluginEntry) -> String {
 
 // The `.tmpl` extension keeps these clear of `scion check`'s ban on native sources.
 fn ios_adapter_path(entry: &PluginEntry) -> String {
-    format!("adapters/ios/{}Adapter.swift.tmpl", native_name(&entry.slug))
+    let name = native_name(&entry.slug);
+    match written_ios(entry) {
+        Some(_) => format!("native/ios/{name}Plugin.swift"),
+        None => format!("adapters/ios/{name}Plugin.swift.tmpl"),
+    }
+}
+
+fn ios_bridge_path(entry: &PluginEntry) -> String {
+    let dir = if written_ios(entry).is_some() { "native/ios/ScionBridge.swift" } else { "adapters/ios/ScionBridge.swift.tmpl" };
+    dir.to_string()
 }
 
 /// The file is called what Java wants a file with that class to be called.
@@ -864,15 +879,30 @@ fn android_adapter_path(entry: &PluginEntry, language: AndroidLanguage) -> Strin
     match language {
         _ if written_android(entry).is_some() => format!("native/android/{name}Plugin.java"),
         AndroidLanguage::Java => format!("adapters/android/{name}Plugin.java.tmpl"),
-        AndroidLanguage::Kotlin => format!("adapters/android/{name}Adapter.kt.tmpl"),
+        AndroidLanguage::Kotlin => format!("adapters/android/{name}Plugin.kt.tmpl"),
     }
 }
 
-/// The Android half of `entry`, if it is written. One that lacks a line of the entry's table is another
+/// The half of `entry` that `pick` takes, if it is written. One that lacks a line of the entry's table is another
 /// plugin's of the same name, such as one that `scion plugin new` makes.
-pub fn written_android(entry: &PluginEntry) -> Option<&'static str> {
-    let (_, source) = WRITTEN_ANDROID.iter().find(|(slug, _)| *slug == entry.slug)?;
+fn written(entry: &PluginEntry, pick: impl Fn(&(&str, Option<&'static str>, Option<&'static str>)) -> Option<&'static str>) -> Option<&'static str> {
+    let source = pick(WRITTEN.iter().find(|(slug, ..)| *slug == entry.slug)?)?;
     native_methods(entry).iter().all(|(line, _)| source.contains(&quote(line))).then_some(source)
+}
+
+/// The iOS half of `entry` in Swift, if it is written. [`ios_bridge`] belongs beside it.
+pub fn written_ios(entry: &PluginEntry) -> Option<&'static str> {
+    written(entry, |(_, swift, _)| *swift)
+}
+
+/// The Android half of `entry` in Java, if it is written.
+pub fn written_android(entry: &PluginEntry) -> Option<&'static str> {
+    written(entry, |(.., java)| *java)
+}
+
+/// The Swift between Scion and the iOS half of `entry`: its calls, and the class methods the host looks for.
+pub fn ios_bridge(entry: &PluginEntry) -> String {
+    render(IOS_BRIDGE, &[("SLUG", &entry.slug), ("PASCAL", &native_name(&entry.slug))])
 }
 
 /// The reason an adapter gives for a method nobody has written.

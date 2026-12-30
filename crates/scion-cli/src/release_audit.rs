@@ -370,7 +370,18 @@ fn prove(project_root: &Path, layout: &CargoLayout, binary: &BuiltBinary) -> Res
     // <target directory>/<triple>/release/<file>
     let above = |levels: usize| binary.path.ancestors().nth(levels).unwrap_or(Path::new(""));
     let triple = above(2).file_name().unwrap_or_default().to_string_lossy();
-    let build = format!("cargo build --release --target {triple} -p {} {}", artifact.package, artifact.selector.join(" "));
+    // An iOS app with native plugins was linked with their adapters, and Cargo has to hear of them again.
+    let linked = if triple == "aarch64-apple-ios" && artifact.selector.iter().any(|it| it == "--bin") {
+        let adapters = crate::xcode::adapters::find(project_root, &artifact.package, crate::android_adapters::Archives::LeftOut)?;
+        adapters.linked(crate::xcode::adapters::Target::new(&triple, true))?
+    } else {
+        crate::xcode::adapters::Linked::default()
+    };
+    let build = if linked == crate::xcode::adapters::Linked::default() {
+        format!("cargo build --release --target {triple} -p {} {}", artifact.package, artifact.selector.join(" "))
+    } else {
+        format!("scion build --release --platform ios --package {}", artifact.package)
+    };
     let rebuild = |why: String| format!("{why}. Build it with `{build}`");
     let units = [&layout.build_dir, &layout.target_dir, above(3)].map(|dir| dir.join(&*triple).join("release"));
 
@@ -380,7 +391,7 @@ fn prove(project_root: &Path, layout: &CargoLayout, binary: &BuiltBinary) -> Res
     // The question must not change what is asked about: Cargo puts its own file in place of any other.
     let aside = above(2).join(format!(".scion-audited-{}-{file}", std::process::id()));
     let kept = fs::hard_link(&binary.path, &aside).is_ok();
-    let answer = up_to_date(project_root, layout, artifact, &unit, above(3), &triple);
+    let answer = up_to_date(project_root, layout, artifact, &unit, above(3), &triple, &linked);
     let unchanged = read(&binary.path).is_ok_and(|bytes| sha256_hex(&bytes) == binary.record.sha256);
     let current = answer.and_then(|current| {
         let sha256 = sha256_hex(&read(&current)?);
@@ -504,6 +515,7 @@ fn up_to_date(
     unit: &Unit,
     target_dir: &Path,
     triple: &str,
+    linked: &crate::xcode::adapters::Linked,
 ) -> Result<PathBuf, String> {
     let temp = crate::ship::TempDirGuard::new("no_compiler")?;
     let compiler = temp.path().join("rustc");
@@ -518,7 +530,7 @@ fn up_to_date(
     }
     let mut cargo = runner.command();
     cargo
-        .args(["build", "-v", "--release", "--locked", "--offline", "--message-format=json", "--target", triple])
+        .args([linked.verb(), "-v", "--release", "--locked", "--offline", "--message-format=json", "--target", triple])
         .args(["-p", &artifact.package_id])
         .args(&artifact.selector)
         .args(&unit.features)
@@ -527,6 +539,7 @@ fn up_to_date(
     if unit.symbols {
         cargo.envs(crate::symbols::ios_symbol_env()).env("IPHONEOS_DEPLOYMENT_TARGET", crate::store_audit::MIN_IOS_VERSION);
     }
+    linked.finish(&mut cargo, &artifact.file);
     let out = build_lock::hold(project_root, Some(&layout.target_dir), "scion check")
         .map_err(|e| e.to_string())
         .and_then(|_lock| build_lock::output(&mut cargo).map_err(|e| format!("cannot run Cargo: {e}")))?;

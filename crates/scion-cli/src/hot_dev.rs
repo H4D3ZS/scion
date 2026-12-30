@@ -839,13 +839,14 @@ fn connect(opts: &HotDevOptions, app: Option<&mac_host::Running>) -> Result<Clie
 /// Builds the native app with hot reload for `target`, which `place` names; returns its program.
 fn build_ios(project: &Project, opts: &HotDevOptions, target: &str, place: &str) -> Result<PathBuf, String> {
     let feature = project.hot_feature().ok_or("the app depends on neither `scion` nor `scion-ui`; pass --no-install and build it with hot-reload yourself")?;
-    crate::dev::note_ios_adapters("scion dev", &project.root, &opts.package)?;
+    let adapters = crate::xcode::adapters::prepare("scion dev", &project.root, &opts.package, crate::xcode::adapters::Target::new(target, false))?;
     say(&format!("Building {} for {place} ({feature}) ...", opts.package));
     let _lock = build_lock::hold(&project.root, None, "scion dev")?;
     let mut cargo = Command::new("cargo");
     cargo
-        .args(["build", "--target", target, "-p", &opts.package, "--bin", &opts.package, "--features", &feature, "--message-format=json-diagnostic-rendered-ansi"])
+        .args([adapters.verb(), "--target", target, "-p", &opts.package, "--bin", &opts.package, "--features", &feature, "--message-format=json-diagnostic-rendered-ansi"])
         .current_dir(&project.root);
+    adapters.finish(&mut cargo, &opts.package);
     let out = run_cargo(&mut cargo, build_lock::output).map_err(|e| format!("cargo: {e}"))?;
     let parsed = parse_cargo_messages(&String::from_utf8_lossy(&out.stdout), &opts.package, None);
     match (out.status.success(), parsed.artifact) {

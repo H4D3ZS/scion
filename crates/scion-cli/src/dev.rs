@@ -7,7 +7,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
-use crate::android_adapters::Archives;
 use crate::android_package;
 use crate::app_icon;
 use crate::build_cache::{BuildKind, ScionCargoRunner};
@@ -18,6 +17,7 @@ use crate::paths::cached_ios_shell_app;
 use crate::plugin::{discover_app_plugins, merge_ios_plist};
 use crate::scion_toml::ScionToml;
 use crate::ship::{ShipOptions, ShipPlatform, brand_ios_template, cargo_artifact, ios_plist};
+use crate::xcode::adapters::{self, Target};
 
 /// Summary returned by [`run_gc`].
 #[derive(Clone, Debug, Serialize)]
@@ -162,7 +162,8 @@ fn dev_ios(opts: &DevOptions, use_cranelift: bool) -> Result<(), String> {
         }
         return crate::mac_host::dev_once(&opts.project_root, &opts.package, window, &environment);
     }
-    note_ios_adapters("scion dev", &opts.project_root, &opts.package)?;
+    let triple = "aarch64-apple-ios-sim";
+    let adapters = adapters::prepare("scion dev", &opts.project_root, &opts.package, Target::new(triple, false))?;
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
     let target_dir = runner.target_dir();
     let _ = fs::create_dir_all(target_dir);
@@ -172,8 +173,8 @@ fn dev_ios(opts: &DevOptions, use_cranelift: bool) -> Result<(), String> {
     if use_cranelift {
         cmd.arg("+nightly").env("RUSTFLAGS", "-Zcodegen-backend=cranelift");
     }
-    cmd.args(["build", "--target", "aarch64-apple-ios-sim", "-p", &opts.package])
-        .current_dir(&opts.project_root);
+    cmd.args([adapters.verb(), "--target", triple, "-p", &opts.package]).current_dir(&opts.project_root);
+    adapters.finish(&mut cmd, &opts.package);
     let bin = cargo_artifact(&mut cmd, &opts.package, None, "iOS simulator build failed")?;
     let app_bundle = stage_ios_app(&opts.project_root, &opts.package, &bin)?;
     println!("[scion dev] app: {}", app_bundle.display());
@@ -262,21 +263,12 @@ fn visit_rs_mtimes(dir: &Path, newest: &mut SystemTime) {
         }
         if path.is_dir() {
             visit_rs_mtimes(&path, newest);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "swift" | "m" | "mm" | "h" | "java" | "kt"))
             && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
                 && modified > *newest {
                     *newest = modified;
                 }
     }
-}
-
-/// Refuses an app with an iOS adapter that no build compiles, before anything is built, and prints what
-/// `command` leaves out.
-pub(crate) fn note_ios_adapters(command: &str, project_root: &Path, package: &str) -> Result<(), String> {
-    for note in crate::xcode::adapters::find(project_root, package, Archives::LeftOut)? {
-        eprintln!("[{command}] {note}");
-    }
-    Ok(())
 }
 
 /// Puts the simulator binary `bin` of `package` in the cached iOS shell bundle, with an `Info.plist`
