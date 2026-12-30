@@ -1,11 +1,13 @@
 //! Every order in which a queue of changes can meet a lost network, an answer that never comes, a killed process,
 //! another writer and an old refresh. `sync_tests.rs` tells the single stories; this one leaves none out up to a
-//! length, and asks the same four things after each:
+//! length, and asks the same five things:
 //!
 //! 1. The server made no change twice, and none that nobody made.
 //! 2. No change is gone without a word: it is on the server, or it was held or dropped and the app was told.
 //! 3. What the screen shows is what the server has, once everything is through.
 //! 4. The user's changes to one record reach the server in the order they were made.
+//! 5. At no moment does the app go back to an older version of a record than it knew. The end would not show it: the
+//!    next refresh repairs it, after the user has seen their change vanish.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,6 +145,13 @@ impl World {
         self.disk = serde_json::to_vec(&self.app).unwrap();
     }
 
+    /// The version the app has of each record, as it would save them.
+    fn versions(&self) -> BTreeMap<String, u32> {
+        let saved = serde_json::to_value(&self.app).unwrap();
+        let versions = saved["versions"].as_object().expect("the replica saves its versions");
+        versions.iter().map(|(record, version)| (record.clone(), version.as_str().unwrap().parse().unwrap())).collect()
+    }
+
     fn kill(&mut self) {
         self.app = serde_json::from_slice(&self.disk).unwrap();
         self.run = None;
@@ -207,7 +216,12 @@ impl World {
             }
             Event::Refreshed => {
                 let Some((ticket, marks, versions)) = self.refresh.take() else { return false };
+                let known = self.versions();
                 if self.app.refresh(ticket, marks, versions) {
+                    let now = self.versions();
+                    for (record, version) in known {
+                        assert!(now.get(&record) >= Some(&version), "record {record} went back from version {version}");
+                    }
                     self.save();
                 }
             }
