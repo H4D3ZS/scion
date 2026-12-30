@@ -83,11 +83,12 @@ pub fn build_app(rt: &mut Runtime) {
 }
 ```
 
-Frameworks, permissions and a snippet per module: `website/.../guides/sdk-reference.mdx`. The 21 modules: `permissions`, `push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`, `background_tasks`.
+Frameworks, permissions and a snippet per module: `website/.../guides/sdk-reference.mdx`. The 24 modules: `permissions`, `push`, `background_push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`, `background_tasks`, `transfers`, `app_group`.
 
 Platform gaps:
-- Android returns an error: `camera::start_recording`, `share::share_file`, `push::register` without a transport.
-- Does nothing: Android `push::set_badge`, `push::on_*` callbacks and `video::set_muted`; iOS `set_brightness(None)`; Android `browser::dismiss`.
-- Android `browser::open` opens the default browser, passcode fallback needs API 30, and a delayed local notification is lost if the process ends.
-- `background_tasks`: name the function that registers handlers in `android_entry!(build_app, launch = on_launch)`, and list the identifiers for iOS under `[sdk.usage]` as `BGTaskSchedulerPermittedIdentifiers = ["..."]`. A handler has storage and the network, no signals and no other `sdk::*` call. Android forgets requests when the phone restarts. The iOS Simulator runs no tasks.
-- iOS remote push needs a signed `.mobileprovision` with `aps-environment`, never the Simulator.
+- Android returns an error: `camera::start_recording`, `share::share_file`, `transfers::start`, and `push::device_token` without the `fcm` plugin.
+- Does nothing: Android `push::set_badge` and `video::set_muted`; iOS `set_brightness(None)`; Android `browser::dismiss`.
+- Android `browser::open` opens the default browser, and passcode fallback needs API 30.
+- `background_tasks`: name the function that registers handlers in `android_entry!(build_app, launch = on_launch)`, and list the identifiers for iOS under `[sdk.usage]` as `BGTaskSchedulerPermittedIdentifiers = ["..."]`. A handler has storage and the network, `push`, `app_group` and `filesystem`, and no signals. The iOS Simulator runs no tasks.
+- Notifications, widgets, Live Activities, the share sheet and Siri: `docs/NOTIFICATIONS.md`. Register categories, channels and `push::on_response` in `on_launch`; await `push::authorize`, `push::schedule` and `push::device_token` in `cx.spawn`; a tap opens the `link` in the router by itself, so never navigate in `on_tap`.
+- iOS gives a token only to a build signed with a profile that has Push Notifications. Nobody writes `aps-environment` down: it comes from that profile.

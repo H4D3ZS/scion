@@ -115,6 +115,7 @@ stops it with file and line, and so does a missing tool, by name.
 - An iOS adapter that uses a Swift package or a pinned `.xcframework` is not in a direct build, and one with a pinned
   `.xcframework` has to be compiled into it: the source beside it is taken for the archive's own.
 - A plugin on Android does not get the answer of another activity, such as a picker, from the runner.
-- Widgets and Live Activities need a widget extension, which no Scion build makes. A notification service extension is
-  written with `scion open ios --new-extension notify` and built with Xcode; it holds no plugin's adapter.
+- An app extension (a widget, a Live Activity, the share sheet, a notification service) is written with `scion open ios
+  --new-extension <name> --kind <kind>` and built with Xcode ([NOTIFICATIONS.md](NOTIFICATIONS.md)). It holds no plugin's
+  adapter.
 - `scripts/package-android-apk.sh`, for the framework's own acceptance apps, compiles no adapter and says so.

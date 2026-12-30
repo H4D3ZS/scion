@@ -4,6 +4,21 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ## [Unreleased]
 
+### Notifications, background work, extensions (`scion-platform`, `scion-ios`, `scion-android`, `scion-cli`)
+- `push::authorize`, `settings`, `schedule`, `pending` and `device_token` are awaited and end in one of six ways. A registration that
+  Apple refuses, and a notification that the user did not allow, were reported as done.
+- Categories with buttons and typed answers, threads, levels, pictures, repeating and calendar triggers, Android channels. A button that
+  opens nothing reaches `push::on_response` with no screen, and no longer leads the router anywhere when the app is opened later.
+- Android keeps what waits in an alarm and a file: it comes after the process has ended and after a restart. Job requests too.
+- `scion-plugin-fcm`: Firebase behind the same calls, by installation id. `[android] google_services` names the project's file.
+- `scion-push-server`: payloads, keys and answers of Apple's service and Firebase, for a server.
+- `scion ship` refuses a provisioning profile without push before it compiles, for an app that asks for it.
+- An iOS app without `push` no longer has the methods of a push app in its delegate.
+- `background_push`, `background_tasks::carry_on` (iOS 26 shows it), `transfers` and `app_group`.
+- `scion open ios --new-extension <name> --kind widget|live-activity|share`: what is shown is one Rust struct, and its Swift type is
+  written from it. `[ios.intents.<name>]` gives Siri a link of the app with no Swift.
+- A process that iOS starts without a screen has the network and storage that a handler is promised.
+
 ### Purchases (`plugins/`, `scion-cli`)
 - `scion plugin add store`: purchases, subscriptions and what they open, over StoreKit 2 and Google Play Billing 9.2.1, with a paywall
   that has every state. `[store.products]` in `scion.toml` says what is sold, for the app, its server and `scion check`.

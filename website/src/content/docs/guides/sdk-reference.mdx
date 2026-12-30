@@ -76,19 +76,17 @@ sdk::haptics::impact(sdk::haptics::ImpactStyle::Medium);
 ### Permissions & push
 
 ```rust
-use scion::sdk::{permissions::{self, Permission}, push};
+use scion::sdk::push::{self, Ask, Notification, Trigger};
 
-let _ = permissions::request(Permission::Notifications);
-
-// Local notification in 5 seconds.
-let _ = push::schedule_local(&push::LocalNotification {
-    id: 1, title: "Hello".into(), body: "From Scion".into(),
-    delay_secs: 5, badge: Some(1),
+cx.spawn(async move {
+    push::authorize(Ask::default()).await?;
+    // In five seconds, also if the app is closed by then. A tap opens the link in the router.
+    push::schedule(&Notification::new("hello", "Hello", "From Scion")
+        .when(Trigger::After(5)).link("shop://orders/42")).await?;
+    // For a server: at every launch, and never stored.
+    let token = push::device_token().await?;
+    Ok::<(), Failure>(())
 });
-
-// Remote APNs token, iOS only (async — arrives on the callback).
-push::on_token(|t| println!("{} token = {}", t.platform, t.token));
-let _ = push::register();
 ```
 
 ### Camera, photos, media library
@@ -167,19 +165,19 @@ let _ = browser::open("https://scion.dev", browser::BrowserOptions::default());
 
 Remote tokens require a **real signing identity** — ad-hoc builds will not receive one:
 
-1. Enable the Push Notifications capability and set `aps-environment` (`development` / `production`) in your entitlements.
+1. Turn Push Notifications on for the App ID and make the provisioning profile again. Nobody writes `aps-environment` down: it is copied from the profile.
 2. Ship with a signed `.mobileprovision` whose App ID has Push enabled (pass a real `--p12` + `--profile` to `scion ship`, not `--ad-hoc`).
-3. `push::register()` triggers `registerForRemoteNotifications`; the device-token bytes are delivered to `push::on_token` as a lowercase hex string.
-4. Wire your server/FCM transport behind the `RemotePushProvider` seam (no transport ships in Wave 1).
+3. `push::device_token().await` registers and answers with the token as lowercase hex and with Apple's service it is for, or with why there is none.
+4. On Android, `scion_plugin_fcm::install()` makes Firebase the service behind the same call. `plugins/push-server` is the server's half for both.
 
-`scion ship` emits `PrivacyInfo.xcprivacy` automatically from the enabled modules' Required-Reason APIs. `scion deploy` warns about an ad-hoc or unsigned push build; `scion ship` does not check.
+`scion ship` emits `PrivacyInfo.xcprivacy` automatically from the enabled modules' Required-Reason APIs. `scion deploy` warns about an ad-hoc or unsigned push build; `scion ship` refuses a profile that does not allow push, before it compiles.
 
 ## 5. Honest platform caveats
 
 Some calls return an error on one platform, and some do nothing without telling you. These are the known gaps:
 
 - **Web:** no module has a backend. Calls return an unavailable error, a default value, or do nothing.
-- **Android push** works for local notifications only. `push::register()` returns an unavailable error without a `RemotePushProvider`, `push::set_badge` does nothing, and `on_token`, `on_message` and `on_tap` are not called.
+- **Android push** needs the `fcm` plugin for remote notifications; without it `push::device_token()` is *blocked*. `push::set_badge` does nothing: a launcher counts what is shown.
 - **`browser::dismiss`** does nothing on Android, which also ignores the browser options.
 - **`system_ui`:** `set_brightness(None)` does nothing on iOS.
 - **Ignored options:** `max` in the Android photo picker, and the MIME type filter in the iOS document picker.
@@ -187,7 +185,7 @@ Some calls return an error on one platform, and some do nothing without telling 
 
 - **Android `camera::start_recording`** returns `SdkError::Unavailable` — Camera2 movie recording is not wired yet (photo capture, preview, torch, zoom, switch, and QR all work).
 - **Android `video` mute** (`video::set_muted`) is a **no-op** — `VideoView` exposes no direct mute; per-stream volume lands with the `MediaPlayer`-backed player in a later wave.
-- **Android local notifications** fire via `Handler.postDelayed` — the delay is **process-lived** (an exact-alarm `AlarmManager` path is a later wave).
-- **iOS remote push tokens** require a signed `.mobileprovision` with `aps-environment`; the Simulator and ad-hoc builds never deliver one.
+- **Android local notifications** wait in an alarm of the system's, also over a restart. While the app is closed one may be up to ten minutes late, unless the app may set exact alarms.
+- **iOS remote push tokens** require a signed `.mobileprovision` with `aps-environment`; ad-hoc builds never get one.
 - **iOS default-build framework footprint:** a default app links **none** of `AVFoundation`, `Photos`, `PhotosUI`, `LocalAuthentication`, `SafariServices`, `Speech`, or `Network`. `otool -L` on a default binary does still show `UserNotifications`, `CoreLocation`, `CoreData`, `CloudKit`, and `CoreImage` — these are **base Apple-SDK reexports** surfaced by linking `UIKit`/`Foundation`, present with zero SDK features enabled, not introduced by any Scion SDK module (the `objc2-user-notifications` / `objc2-core-location` crates are optional and compiled only under `sdk-push`/`sdk-permissions` / `sdk-location`).
 - **Android biometrics** reports `Fingerprint` when any enrolled biometric can authenticate — the platform API hides the exact modality below `BiometricManager`.
