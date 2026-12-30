@@ -5,9 +5,12 @@
 use scion_plugin_calendar::*;
 use scion_plugin::Part;
 
+/// The native halves that this crate comes with.
+const ADAPTERS: [&str; 2] = [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE];
+
 #[test]
 fn the_halves_have_the_same_table() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, _) = CalendarPlugin::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -22,7 +25,7 @@ fn a_build_without_the_native_half_is_blocked() {
 
 #[test]
 fn list_events_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         list_events_over(source);
     }
 }
@@ -36,7 +39,7 @@ fn list_events_over(source: &str) {
 
 #[test]
 fn list_events_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = CalendarPlugin::scripted(ScriptedNative::new().answers("list_events", json!({ "events": [{ "k": 1 }] })).with_table_of(source).without("list_events"));
         assert_eq!(plugin.support().check(Part::Method, "list_events").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.list_events(7, 7).wait().map(|_| ());
@@ -54,7 +57,7 @@ fn list_events_does_not_pass_unscripted() {
 
 #[test]
 fn create_event_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         create_event_over(source);
     }
 }
@@ -68,7 +71,7 @@ fn create_event_over(source: &str) {
 
 #[test]
 fn create_event_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = CalendarPlugin::scripted(ScriptedNative::new().answers("create_event", json!({ "id": "t" })).with_table_of(source).without("create_event"));
         assert_eq!(plugin.support().check(Part::Method, "create_event").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.create_event("t", 7, 7, Some("t"), Some("t")).wait().map(|_| ());
@@ -86,7 +89,7 @@ fn create_event_does_not_pass_unscripted() {
 
 #[test]
 fn delete_event_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         delete_event_over(source);
     }
 }
@@ -99,7 +102,7 @@ fn delete_event_over(source: &str) {
 
 #[test]
 fn delete_event_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = CalendarPlugin::scripted(ScriptedNative::new().answers("delete_event", Value::Null).with_table_of(source).without("delete_event"));
         assert_eq!(plugin.support().check(Part::Method, "delete_event").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.delete_event("t").wait().map(|_| ());

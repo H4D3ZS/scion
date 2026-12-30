@@ -5,9 +5,12 @@
 use scion_plugin_text_to_speech::*;
 use scion_plugin::Part;
 
+/// The native halves that this crate comes with.
+const ADAPTERS: [&str; 2] = [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE];
+
 #[test]
 fn the_halves_have_the_same_table() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, _) = TextToSpeechPlugin::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -22,7 +25,7 @@ fn a_build_without_the_native_half_is_blocked() {
 
 #[test]
 fn speak_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         speak_over(source);
     }
 }
@@ -36,7 +39,7 @@ fn speak_over(source: &str) {
 
 #[test]
 fn speak_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = TextToSpeechPlugin::scripted(ScriptedNative::new().answers("speak", json!({ "finished": true })).with_table_of(source).without("speak"));
         assert_eq!(plugin.support().check(Part::Method, "speak").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.speak("t", Some("t"), Some(0.5), Some(0.5)).wait().map(|_| ());
@@ -54,7 +57,7 @@ fn speak_does_not_pass_unscripted() {
 
 #[test]
 fn stop_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         stop_over(source);
     }
 }
@@ -67,7 +70,7 @@ fn stop_over(source: &str) {
 
 #[test]
 fn stop_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = TextToSpeechPlugin::scripted(ScriptedNative::new().answers("stop", Value::Null).with_table_of(source).without("stop"));
         assert_eq!(plugin.support().check(Part::Method, "stop").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.stop().wait().map(|_| ());
@@ -85,7 +88,7 @@ fn stop_does_not_pass_unscripted() {
 
 #[test]
 fn voices_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         voices_over(source);
     }
 }
@@ -99,7 +102,7 @@ fn voices_over(source: &str) {
 
 #[test]
 fn voices_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = TextToSpeechPlugin::scripted(ScriptedNative::new().answers("voices", json!({ "voices": [{ "k": 1 }] })).with_table_of(source).without("voices"));
         assert_eq!(plugin.support().check(Part::Method, "voices").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.voices(Some("t")).wait().map(|_| ());
@@ -117,7 +120,7 @@ fn voices_does_not_pass_unscripted() {
 
 #[test]
 fn watch_speech_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         watch_speech_over(source);
     }
 }
@@ -140,7 +143,7 @@ fn watch_speech_over(source: &str) {
 
 #[test]
 fn watch_speech_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = TextToSpeechPlugin::scripted(ScriptedNative::new().stays_open("watch_speech").with_table_of(source).without("watch_speech"));
         assert_eq!(plugin.support().check(Part::Method, "watch_speech").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.watch_speech().wait_next().unwrap().map(|_| ());

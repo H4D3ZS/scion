@@ -569,7 +569,7 @@ mod tests {
 
     const PAY: &str = "scion-plugin-pay";
     const BOTH: [Archives; 2] = [Archives::LeftOut, Archives::Linked];
-    const CATALYST: Target<'static> = Target { triple: "aarch64-apple-ios-macabi", optimized: false, minimum: "15.0" };
+    const CATALYST: Target<'static> = Target { triple: "aarch64-apple-ios-macabi", optimized: false, minimum: crate::store_audit::MIN_IOS_VERSION };
 
     const SWIFT: &str = "import UIKit\n\n@objc(ScionPluginPay)\npublic final class ScionPluginPay: NSObject {\n    \
                          @objc public static func total() -> Int { PayMath.twice(21) }\n}\n";
@@ -708,7 +708,7 @@ mod tests {
         let missing = Path::new("/no-xcode");
         assert_eq!(Adapters::default().compile_in(missing, CATALYST, Some(missing)), Ok(Linked::default()));
 
-        let linked = Linked { args: vec!["-lc++".into()], minimum: "15.0".into() };
+        let linked = Linked { args: vec!["-lc++".into()], minimum: crate::store_audit::MIN_IOS_VERSION.into() };
         let mut one = cargo(&linked);
         assert_eq!(args(&one), ["rustc", "-p", "app", "--bin", "app", "--", "-C", "link-arg=-lc++"]);
         one.current_dir("/").env_remove("SDKROOT");
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(args(&one), ["rustc", "-p", "app", "--bin", "app", "--message-format=json", "--", "-C", "link-arg=-lc++"]);
         assert_eq!(one.get_current_dir(), Some(Path::new("/")));
         let envs: Vec<_> = one.get_envs().map(|(name, value)| (name.to_str().unwrap(), value.and_then(|it| it.to_str()))).collect();
-        assert_eq!(envs, [("IPHONEOS_DEPLOYMENT_TARGET", Some("15.0")), ("SDKROOT", None)]);
+        assert_eq!(envs, [("IPHONEOS_DEPLOYMENT_TARGET", Some(crate::store_audit::MIN_IOS_VERSION)), ("SDKROOT", None)]);
     }
 
     /// Runs `bin` as an app on this Mac until it has said `lines` or a minute is over, and returns what it said.

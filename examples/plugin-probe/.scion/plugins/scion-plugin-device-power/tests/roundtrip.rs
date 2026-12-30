@@ -5,9 +5,12 @@
 use scion_plugin_device_power::*;
 use scion_plugin::Part;
 
+/// The native halves that this crate comes with.
+const ADAPTERS: [&str; 2] = [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE];
+
 #[test]
 fn the_halves_have_the_same_table() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, _) = DevicePowerPlugin::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -22,7 +25,7 @@ fn a_build_without_the_native_half_is_blocked() {
 
 #[test]
 fn battery_state_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         battery_state_over(source);
     }
 }
@@ -39,7 +42,7 @@ fn battery_state_over(source: &str) {
 
 #[test]
 fn battery_state_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = DevicePowerPlugin::scripted(ScriptedNative::new().answers("battery_state", json!({ "level": 0.5, "charging": true, "low_power": true, "thermal": "t" })).with_table_of(source).without("battery_state"));
         assert_eq!(plugin.support().check(Part::Method, "battery_state").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.battery_state().wait().map(|_| ());
@@ -57,7 +60,7 @@ fn battery_state_does_not_pass_unscripted() {
 
 #[test]
 fn keep_awake_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         keep_awake_over(source);
     }
 }
@@ -70,7 +73,7 @@ fn keep_awake_over(source: &str) {
 
 #[test]
 fn keep_awake_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = DevicePowerPlugin::scripted(ScriptedNative::new().answers("keep_awake", Value::Null).with_table_of(source).without("keep_awake"));
         assert_eq!(plugin.support().check(Part::Method, "keep_awake").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.keep_awake(true).wait().map(|_| ());
@@ -88,7 +91,7 @@ fn keep_awake_does_not_pass_unscripted() {
 
 #[test]
 fn watch_power_state_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         watch_power_state_over(source);
     }
 }
@@ -112,7 +115,7 @@ fn watch_power_state_over(source: &str) {
 
 #[test]
 fn watch_power_state_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = DevicePowerPlugin::scripted(ScriptedNative::new().stays_open("watch_power_state").with_table_of(source).without("watch_power_state"));
         assert_eq!(plugin.support().check(Part::Method, "watch_power_state").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.watch_power_state().wait_next().unwrap().map(|_| ());

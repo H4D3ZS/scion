@@ -122,6 +122,19 @@ fn a_layer_that_does_not_exist_is_reported() {
     assert!(list(&all["against_the_rule"])[0].contains("`presentation` is not a layer"), "{all}");
 }
 
+/// An app can have many plugins, and a list of them says nothing about its layers.
+#[test]
+fn many_plugins_are_one_line_and_a_few_are_named() {
+    let names = ["a", "b", "c", "d"].map(|name| (format!("plugins/{name}"), format!("scion-plugin-{name}")));
+    for (count, said) in [(3, "scion-plugin-c"), (4, "scion-plugin-* (4)")] {
+        let crates: Vec<_> = names[..count].iter().map(|(dir, name)| (dir.as_str(), name.as_str(), &[] as &[&str], "")).collect();
+        let project = Project::new(&format!("plugins_{count}"), &crates);
+        let all = ask(&project.0, None).unwrap().to_string();
+        assert!(all.contains(said) && (count == 3) == all.contains("scion-plugin-a"), "{all}");
+        assert!(ask(&project.0, Some("scion-plugin-a")).is_ok());
+    }
+}
+
 #[test]
 fn answers_stay_small() {
     // 1,800 for the 37 crates of 30 December 2026, and the names of the eight that came with purchases.

@@ -5,9 +5,12 @@
 use scion_plugin_app_tracking::*;
 use scion_plugin::Part;
 
+/// The native halves that this crate comes with.
+const ADAPTERS: [&str; 1] = [IOS_ADAPTER_TEMPLATE];
+
 #[test]
 fn the_halves_have_the_same_table() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, _) = AppTrackingPlugin::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -22,7 +25,7 @@ fn a_build_without_the_native_half_is_blocked() {
 
 #[test]
 fn advertising_id_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         advertising_id_over(source);
     }
 }
@@ -36,7 +39,7 @@ fn advertising_id_over(source: &str) {
 
 #[test]
 fn advertising_id_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = AppTrackingPlugin::scripted(ScriptedNative::new().answers("advertising_id", json!({ "id": "t" })).with_table_of(source).without("advertising_id"));
         assert_eq!(plugin.support().check(Part::Method, "advertising_id").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.advertising_id().wait().map(|_| ());

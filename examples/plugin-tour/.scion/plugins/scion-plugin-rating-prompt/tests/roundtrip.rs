@@ -5,9 +5,12 @@
 use scion_plugin_rating_prompt::*;
 use scion_plugin::Part;
 
+/// The native halves that this crate comes with.
+const ADAPTERS: [&str; 2] = [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE];
+
 #[test]
 fn the_halves_have_the_same_table() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, _) = RatingPromptPlugin::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -22,7 +25,7 @@ fn a_build_without_the_native_half_is_blocked() {
 
 #[test]
 fn request_review_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         request_review_over(source);
     }
 }
@@ -35,7 +38,7 @@ fn request_review_over(source: &str) {
 
 #[test]
 fn request_review_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = RatingPromptPlugin::scripted(ScriptedNative::new().answers("request_review", Value::Null).with_table_of(source).without("request_review"));
         assert_eq!(plugin.support().check(Part::Method, "request_review").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.request_review().wait().map(|_| ());
@@ -53,7 +56,7 @@ fn request_review_does_not_pass_unscripted() {
 
 #[test]
 fn open_store_page_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         open_store_page_over(source);
     }
 }
@@ -66,7 +69,7 @@ fn open_store_page_over(source: &str) {
 
 #[test]
 fn open_store_page_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE, ANDROID_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = RatingPromptPlugin::scripted(ScriptedNative::new().answers("open_store_page", Value::Null).with_table_of(source).without("open_store_page"));
         assert_eq!(plugin.support().check(Part::Method, "open_store_page").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.open_store_page("t").wait().map(|_| ());

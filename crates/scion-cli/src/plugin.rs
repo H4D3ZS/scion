@@ -1017,7 +1017,7 @@ const USAGE: &str = "usage: scion plugin <command>
         Without any it has a call and a stream that work on both phones, to begin from.
     lock [--dir <app>] [--package <name>]
         Resolve the Swift packages and Maven libraries of the app's plugins, and keep what they are in the app
-    --kotlin writes the Android adapter in Kotlin. `scion dev` and `scion ship` compile Java and no Kotlin.";
+    --kotlin writes the Android adapter in Kotlin, which Gradle compiles. Java takes no Gradle.";
 
 /// Entry point for `scion plugin`.
 pub fn run(args: &[String]) -> Result<(), String> {

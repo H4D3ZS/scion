@@ -5,9 +5,12 @@
 use scion_plugin_apple_fm::*;
 use scion_plugin::Part;
 
+/// The native halves that this crate comes with.
+const ADAPTERS: [&str; 1] = [IOS_ADAPTER_TEMPLATE];
+
 #[test]
 fn the_halves_have_the_same_table() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, _) = AppleFmPlugin::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -22,7 +25,7 @@ fn a_build_without_the_native_half_is_blocked() {
 
 #[test]
 fn availability_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         availability_over(source);
     }
 }
@@ -37,7 +40,7 @@ fn availability_over(source: &str) {
 
 #[test]
 fn availability_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = AppleFmPlugin::scripted(ScriptedNative::new().answers("availability", json!({ "available": true, "reason": "t" })).with_table_of(source).without("availability"));
         assert_eq!(plugin.support().check(Part::Method, "availability").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.availability().wait().map(|_| ());
@@ -55,7 +58,7 @@ fn availability_does_not_pass_unscripted() {
 
 #[test]
 fn respond_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         respond_over(source);
     }
 }
@@ -69,7 +72,7 @@ fn respond_over(source: &str) {
 
 #[test]
 fn respond_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = AppleFmPlugin::scripted(ScriptedNative::new().answers("respond", json!({ "text": "t" })).with_table_of(source).without("respond"));
         assert_eq!(plugin.support().check(Part::Method, "respond").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.respond("t", Some("t")).wait().map(|_| ());
@@ -87,7 +90,7 @@ fn respond_does_not_pass_unscripted() {
 
 #[test]
 fn stream_response_crosses_and_comes_back() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         stream_response_over(source);
     }
 }
@@ -108,7 +111,7 @@ fn stream_response_over(source: &str) {
 
 #[test]
 fn stream_response_is_unsupported_when_the_native_table_loses_it() {
-    for source in [IOS_ADAPTER_TEMPLATE] {
+    for source in ADAPTERS {
         let (plugin, native) = AppleFmPlugin::scripted(ScriptedNative::new().stays_open("stream_response").with_table_of(source).without("stream_response"));
         assert_eq!(plugin.support().check(Part::Method, "stream_response").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = plugin.stream_response("t", Some("t")).wait_next().unwrap().map(|_| ());

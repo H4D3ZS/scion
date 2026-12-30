@@ -93,7 +93,8 @@ pub fn generate_in(entry: &PluginEntry, source: &ScionSource, language: AndroidL
     files.insert("src/lib.rs".into(), lib_rs(entry, language));
     files.insert("tests/roundtrip.rs".into(), roundtrip_rs(entry));
     files.insert(
-        "examples/quickstart.rs".into(),
+        // With the plugin's name in it: two of one app would write to the same file.
+        format!("examples/{}_quickstart.rs", ident(&entry.slug)),
         format!(
             "//! Quickstart for `{}`.\n\n#![forbid(unsafe_code)]\n#![allow(dead_code)]\n\n{}\nfn main() {{}}\n",
             entry.crate_name(),
@@ -1197,13 +1198,15 @@ fn bridge_roundtrip(entry: &PluginEntry) -> String {
             sources.push(format!("{name}_ADAPTER_TEMPLATE"));
         }
     }
-    let sources = sources.join(", ");
+    // A name of its own, because a loop over a list with one name in it is a warning in many a workspace.
+    let _ = write!(out, "\n/// The native halves that this crate comes with.\nconst ADAPTERS: [&str; {}] = [{}];\n", sources.len(), sources.join(", "));
+    let sources = "ADAPTERS";
     let _ = write!(
         out,
         r#"
 #[test]
 fn the_halves_have_the_same_table() {{
-    for source in [{0}] {{
+    for source in {0} {{
         let (plugin, _) = {ty}::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -1279,7 +1282,7 @@ fn typed_roundtrip(name: &str, signature: &Signature, ty: &str, sources: &str) -
         r#"
 #[test]
 fn {name}_crosses_and_comes_back() {{
-    for source in [{sources}] {{
+    for source in {sources} {{
         {name}_over(source);
     }}
 }}
@@ -1291,7 +1294,7 @@ fn {name}_over(source: &str) {{
 
 #[test]
 fn {name}_is_unsupported_when_the_native_table_loses_it() {{
-    for source in [{sources}] {{
+    for source in {sources} {{
         let (plugin, native) = {ty}::scripted({script}.with_table_of(source).without("{name}"));
         assert_eq!(plugin.support().check(Part::Method, "{name}").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = {first};

@@ -203,9 +203,20 @@ pub fn report(ws: &Workspace, query: Option<&str>) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// `crates`, with the plugins as one line when there are many. Each still answers for itself by name.
+fn plugins_as_one(crates: &[&str]) -> Vec<String> {
+    let is_plugin = |name: &&&str| name.starts_with("scion-plugin-");
+    let plugins = crates.iter().filter(is_plugin).count();
+    if plugins <= 3 {
+        return crates.iter().map(ToString::to_string).collect();
+    }
+    let others = crates.iter().filter(|name| !is_plugin(name)).map(ToString::to_string);
+    others.chain([format!("scion-plugin-* ({plugins})")]).collect()
+}
+
 fn overview(scope: &Scope) -> Value {
     let mut layers: BTreeMap<AnyLayer, Vec<&str>> = BTreeMap::new();
-    let mut unlayered = Vec::new();
+    let mut unlayered: Vec<&str> = Vec::new();
     for (name, krate) in &scope.crates {
         match krate.layer {
             Some(layer) => layers.entry(layer).or_default().push(name),
@@ -214,11 +225,11 @@ fn overview(scope: &Scope) -> Value {
     }
     let row = |(layer, crates): (AnyLayer, Vec<&str>)| {
         let may: Vec<&str> = layer.may_use().into_iter().map(AnyLayer::name).collect();
-        json!({ "layer": layer.name(), "crates": crates.join(" "), "may_depend_on": may.join(" "), "rule": layer.rule() })
+        json!({ "layer": layer.name(), "crates": plugins_as_one(&crates).join(" "), "may_depend_on": may.join(" "), "rule": layer.rule() })
     };
     let mut out = json!({ "layers": layers.into_iter().map(row).collect::<Vec<_>>() });
     if !unlayered.is_empty() {
-        out["no_layer"] = json!(unlayered);
+        out["no_layer"] = json!(plugins_as_one(&unlayered));
     }
     let broken: Vec<String> = scope.crates.keys().flat_map(|name| scope.broken(name)).chain(scope.unknown.iter().cloned()).collect();
     out["against_the_rule"] = json!(broken);
