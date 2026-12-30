@@ -52,9 +52,17 @@ pub fn transactions(cx: &mut UiContext<'_>, app: App) {
             }
             // The application remembers it: a change of the ledger must not lose what was chosen.
             let shown = app.chosen;
+            // One that has been deleted makes room for the newest, in the list as well as beside it.
+            let newest = move || store.transactions(&app.filter.get()).first().map(|t| t.id);
             if shown.get_untracked().is_none_or(|id| store.transaction(id).is_none()) {
-                shown.set(store.transactions(&app.with_filter(Clone::clone)).first().map(|t| t.id));
+                shown.set(newest());
             }
+            cx.use_effect(move || {
+                let newest = newest();
+                if shown.get_untracked().is_none_or(|id| store.transaction(id).is_none()) {
+                    shown.set_if_changed(newest);
+                }
+            });
             cx.hstack(move |cx| {
                 cx.vstack(move |cx| ledger(cx, app, Some(shown)))
                     .width(Dimension::Px(LEDGER_WIDTH))
@@ -64,8 +72,7 @@ pub fn transactions(cx: &mut UiContext<'_>, app: App) {
                 let room = (cx.viewport().usable_width() - LEDGER_WIDTH - 2.0 * theme.xl).min(640.0);
                 cx.scroll_view(ScrollAxis::Vertical, move |cx| {
                     cx.dynamic(ContainerKind::VStack, move || (shown.get(), store.revision()), move |cx, (id, _)| {
-                        // One that has been deleted makes room for the newest.
-                        let chosen = id.and_then(|id| store.transaction(id)).or_else(|| store.transactions(&app.with_filter(Clone::clone)).first().cloned());
+                        let chosen = id.and_then(|id| store.transaction(id));
                         cx.vstack(move |cx| in_room(cx, room, |cx| match chosen {
                             Some(t) => {
                                 let id = t.id;
@@ -493,7 +500,7 @@ fn transaction_body(cx: &mut UiContext<'_>, app: App, t: Transaction) {
     let fit = Fit::of(cx.viewport());
 
     let figure = signed_money(amount, &unit);
-    let style = TextStyle::display(theme).size(46.0).weight(700).tabular().letter_spacing(-0.03);
+    let style = TextStyle::display(theme).size(46.0).weight(700).tabular();
     let style = fixed_place(style, &figure, fit.room()).color(if amount > 0 { theme.success } else { theme.ink });
     let name = merchant.clone();
     cx.vstack(move |cx| {

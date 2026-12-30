@@ -9,7 +9,7 @@ use crate::domain::search::Filter;
 use crate::format::{compact_money, delta_percent, money, month_title, percent};
 use crate::routes::Route;
 use crate::ui::{
-    App, amount_row, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
+    App, amount_row, as_one_reads, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
     transaction_row,
 };
 
@@ -77,6 +77,7 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
         },
         move |cx| {
             section_heading(cx, "By category", theme, None);
+            let widest = by_category.iter().map(|(_, amount)| money(*amount, &rows_unit)).max_by_key(String::len).unwrap_or_default();
             rows(cx, theme, move |cx| {
                 for (index, ((category, amount), before)) in by_category.iter().zip(before).enumerate() {
                     if index > 0 {
@@ -86,7 +87,7 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
                     let share = if spent > 0 { amount as f32 / spent as f32 } else { 0.0 };
                     let figure = money(amount, &rows_unit);
                     let spoken = format!("{}, {figure}, {}", category.label(), percent(share));
-                    category_line(cx, app, category, share, figure, delta_percent(amount, before))
+                    category_line(cx, app, category, share, figure, &widest, delta_percent(amount, before))
                         .entrance_stagger(index, DEFAULT_STAGGER_MS)
                         .a11y_group()
                         .a11y_label(spoken)
@@ -106,11 +107,14 @@ fn category_line<'a>(
     category: Category,
     share: f32,
     figure: String,
+    widest: &str,
     delta: Option<String>,
 ) -> NodeBuilder<'a> {
     let theme = app.theme;
     let stacked = stacks(Fit::of(cx.viewport()).within_padding(theme.m), theme, "Entertainment", "$1,234.56");
-    let name = fills(Fit::of(cx.viewport()).within_padding(theme.m), TextStyle::body(theme).weight(600), category.label());
+    let fit = Fit::of(cx.viewport()).within_padding(theme.m);
+    let name = fills(fit, TextStyle::body(theme).weight(600), category.label());
+    let room = fit.line(widest, TextStyle::body(theme).weight(600).tabular());
     amount_row(
         cx,
         theme,
@@ -132,6 +136,10 @@ fn category_line<'a>(
             .justify_content(Justify::Start);
         },
         move |cx| {
+            // As wide as the largest amount, so that the bars of all of them are as long as each other.
+            if !stacked {
+                cx.view(|_| {}).width(Dimension::Px(room)).height(Dimension::Px(0.0));
+            }
             cx.text(figure).text_style(TextStyle::body(theme).weight(600).tabular()).max_lines(1);
             cx.text(delta.unwrap_or_else(|| "new".into())).text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
         },
@@ -190,12 +198,14 @@ fn pace_card(cx: &mut UiContext<'_>, app: App, at: Day) {
         let point = |(day, total): (usize, &i64)| (day as f32 / (days - 1) as f32, 0.05 + 0.9 * (1.0 - *total as f32 / high));
         totals.iter().enumerate().map(point).collect()
     };
-    let (now, before) = (line(&now), line(&before));
+    let (now, before) = (as_one_reads(cx.viewport(), line(&now)), as_one_reads(cx.viewport(), line(&before)));
+    // Behind the line of this month, and still to be seen.
+    let faint = (theme.ink_secondary & 0xFFFF_FF00) | 0x80;
     section_heading(cx, "Day by day", theme, None);
     card(cx, theme, move |cx| {
         cx.zstack(move |cx| {
             for (points, stroke, width, fill) in [
-                (before, theme.hairline, 2.0, None),
+                (before, faint, 2.0, None),
                 (now, theme.accent, 3.0, Some((theme.accent & 0xFFFF_FF00) | 0x1F)),
             ] {
                 let layer = cx.view(|_| {}).width(Dimension::Percent(100.0)).height(Dimension::Px(120.0)).id();
@@ -209,7 +219,7 @@ fn pace_card(cx: &mut UiContext<'_>, app: App, at: Day) {
         .a11y_role(A11yRole::Image)
         .a11y_label("What was spent by each day of this month, over the month before");
         cx.hstack(move |cx| {
-            for (label, colour) in [("This month", theme.accent), ("Last month", theme.ink_secondary)] {
+            for (label, colour) in [("This month", theme.accent), ("Last month", faint)] {
                 cx.hstack(move |cx| {
                     cx.view(|_| {}).width(Dimension::Px(14.0)).height(Dimension::Px(3.0)).corner_radius(1.5).background(colour);
                     cx.text(label).text_style(TextStyle::caption(theme).color(theme.ink_secondary));

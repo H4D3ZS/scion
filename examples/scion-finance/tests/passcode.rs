@@ -17,7 +17,7 @@ use scion::scion_platform::secure;
 use scion_finance::data::Day;
 use scion_finance::routes::Route;
 use scion_finance::store::Store;
-use scion_finance::{build_screen, mount, set_today};
+use scion_finance::{build_screen, mount, mount_over, set_today};
 use scion_ui::prelude::*;
 
 const TODAY: Day = Day::new(2026, 12, 12);
@@ -119,6 +119,53 @@ fn a_locked_app_opens_to_its_passcode_and_to_nothing_else() {
     type_code(&mut h, 0, "7391");
     assert!(h.tap_text("Unlock"));
     assert!(h.shows("Net worth"), "{:?}", h.texts());
+}
+
+#[test]
+fn the_last_digit_opens_the_lock_or_refuses() {
+    let _turn = alone();
+    let dir = dir("last-digit");
+    let (mut h, _) = launch(&dir, Some(&Route::SecuritySetup));
+    type_code(&mut h, 0, "7391");
+    assert!(h.tap_text("Finish setup"));
+
+    let (mut h, _) = launch(&dir, None);
+    for (typed, says) in [("739", "Enter your passcode"), ("1111", "That is not the passcode"), ("7391", "Net worth")] {
+        type_code(&mut h, 0, typed);
+        h.rt.advance_clock(200);
+        h.relayout();
+        assert!(h.shows(says), "`{typed}`: {:?}", h.texts());
+    }
+}
+
+/// The system turned dark, the app was built again, and stood on its lock.
+#[test]
+fn an_open_app_stays_open_when_the_phone_turns_dark() {
+    let _turn = alone();
+    let dir = dir("dark");
+    let (mut h, _) = launch(&dir, Some(&Route::SecuritySetup));
+    type_code(&mut h, 0, "7391");
+    assert!(h.tap_text("Finish setup"));
+
+    let (mut h, _) = launch(&dir, None);
+    let again = |h: &mut Harness, is_open: bool| {
+        let mut dark = h.rt.successor();
+        assert!(dark.is_restyling());
+        dark.set_viewport(viewport(375.0, true));
+        dark.build(|cx| {
+            let store = Store::at(cx, TODAY, &*dir);
+            mount_over(cx, store, is_open);
+        });
+        h.rt = dark;
+        h.layout = scion_layout::LayoutEngine::new();
+        h.relayout();
+    };
+    again(&mut h, false);
+    assert!(h.shows("Enter your passcode"), "a locked one stays locked: {:?}", h.texts());
+    type_code(&mut h, 0, "7391");
+    assert!(h.tap_text("Unlock"));
+    again(&mut h, true);
+    assert!(h.shows("Net worth") && !h.shows("Enter your passcode"), "{:?}", h.texts());
 }
 
 #[test]

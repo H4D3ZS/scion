@@ -306,25 +306,34 @@ pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
             })
             .text_style(TextStyle::body(theme).color(theme.ink_secondary));
             let entry = otp_pin_input(cx, pin, DIGITS, theme).id();
+            let attempt = move || match store.opens_to(&pin.get_untracked()) {
+                Ok(()) => {
+                    refused.set(None);
+                    unlock();
+                    router.refresh_gate();
+                }
+                Err(refusal) => {
+                    refused.set(Some(refusal));
+                    pin.set(String::new());
+                    shake_motion(entry).play();
+                }
+            };
+            // The last digit opens it. It is seen for a moment first, or nobody knows whether it was taken.
+            cx.use_effect(move || {
+                if pin.with(|digits| digits.chars().count() == DIGITS) {
+                    scion::scion_core::after_ms(150, move || {
+                        if pin.with(|digits| digits.chars().count() == DIGITS) {
+                            attempt();
+                        }
+                    });
+                }
+            });
             cx.view(|_| {}).height(Dimension::Px(theme.s));
             button(cx, "Unlock", ButtonVariant::Primary, theme)
                 .width(Dimension::Percent(100.0))
                 .max_width(Dimension::Px(320.0))
                 .haptic(HapticStyle::Light)
-                .on_tap(move || {
-                    match store.opens_to(&pin.get()) {
-                        Ok(()) => {
-                            refused.set(None);
-                            unlock();
-                            router.refresh_gate();
-                        }
-                        Err(refusal) => {
-                            refused.set(Some(refusal));
-                            pin.set(String::new());
-                            shake_motion(entry).play();
-                        }
-                    }
-                });
+                .on_tap(attempt);
             // A ledger restored to another phone says it is locked, and the passcode stayed behind.
             // Nothing opens that one, so the way out is the way that shows nothing: a new ledger.
             button(cx, "Start over", ButtonVariant::Destructive, theme)

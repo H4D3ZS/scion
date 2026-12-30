@@ -8,7 +8,7 @@ use crate::domain::{money as typed_money, recurrence};
 use crate::format::{compact_money, in_a_sentence, long_date, money, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, amount_row, begin_here, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
+    App, amount_row, as_one_reads, begin_here, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
     tint, transaction_row,
 };
 
@@ -216,6 +216,7 @@ fn projection(cx: &mut UiContext<'_>, app: App, id: u32) {
     }
     past.push((days(today) / length, height(goal.saved)));
     let ahead = vec![(days(today) / length, height(goal.saved)), (days(goal.due) / length, height(goal.target))];
+    let (past, ahead) = (as_one_reads(cx.viewport(), past), as_one_reads(cx.viewport(), ahead));
     let a_month = goal.a_month_from(today).filter(|_| goal.remaining() > 0);
     let (remaining, due) = (goal.remaining(), goal.due);
     card(cx, theme, move |cx| {

@@ -250,6 +250,7 @@ pub fn tile_colours(index: crate::data::Tint) -> (u32, u32) {
 /// `width` is what the chart takes. With Reduce Motion the chart is simply there.
 pub fn drawn_from_the_start(cx: &mut UiContext<'_>, app: App, width: f32, behind: u32, chart: impl FnOnce(&mut UiContext<'_>)) {
     let is_first = !app.drawn.get_untracked();
+    let away = if cx.viewport().direction.is_rtl() { -width } else { width };
     cx.zstack(move |cx| {
         chart(cx);
         if is_first && !reduced_motion() {
@@ -261,11 +262,17 @@ pub fn drawn_from_the_start(cx: &mut UiContext<'_>, app: App, width: f32, behind
                 .background(behind)
                 .a11y_hidden(true)
                 .id();
-            animate(cover).translate_x(width).ease(scion::motion::Curve::ease_in_out(), 900).play();
+            animate(cover).translate_x(away).ease(scion::motion::Curve::ease_in_out(), 900).play();
         }
     })
     .tag(scion::scion_ui::kit::accordion::CLIP_TAG)
     .width(Dimension::Percent(100.0));
+}
+
+/// The points of a line over time, which runs the way one reads: from the right where the page does.
+#[must_use]
+pub fn as_one_reads(viewport: Viewport, points: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    if viewport.direction.is_rtl() { points.into_iter().map(|(x, y)| (1.0 - x, y)).collect() } else { points }
 }
 
 /// How many tints an account or a goal can be given.
@@ -409,8 +416,11 @@ pub fn transaction_cell_height(viewport: Viewport, theme: Theme) -> f32 {
 fn amount_in_cell(cx: &mut UiContext<'_>, row: Row, app: App) {
     let (theme, unit) = (app.theme, app.currency());
     let after = unit.clone();
+    // Under the name it has the line beside the badge, and no amount of this size may be cut there.
+    let room = cx.viewport().usable_width() - 40.0 - theme.m - 2.0 * theme.l;
+    let style = fixed_place(TextStyle::body(theme).weight(600).tabular(), "-$12,345.67", room);
     cx.reactive_text(move || row.get().map_or_else(String::new, |row| signed_money(row.0.amount, &unit)))
-        .text_style(TextStyle::body(theme).weight(600).tabular())
+        .text_style(style)
         .max_lines(1)
         .reactive(move |patch| {
             let Some(row) = row.get() else { return };

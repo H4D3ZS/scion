@@ -9,7 +9,7 @@ use crate::domain::search::Filter;
 use crate::format::{compact_money, delta_percent, money, month_title, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, account_row, amount_row, begin_here, between, budget_bar, choice, caption, card, date_tile, drawn_from_the_start, fills, live,
+    App, account_row, amount_row, as_one_reads, begin_here, between, budget_bar, choice, caption, card, date_tile, drawn_from_the_start, fills, live,
     nothing_here, rows, section_heading, stacks, tile_colours, transaction_row,
 };
 
@@ -92,7 +92,10 @@ fn net_worth(cx: &mut UiContext<'_>, app: App) {
     .gap(theme.xs)
     .width(Dimension::Percent(100.0));
 
-    let (span, height, margin, room) = (app.span, 148.0, fit.margin(), fit.room());
+    // The line stands between the margins of the page, as everything on it does. Only the dot on its end reaches over them.
+    const DOT: f32 = 8.0;
+    let (span, height, room) = (app.span, 148.0, fit.room());
+    let is_rtl = cx.viewport().direction.is_rtl();
     let line = cx.vstack(move |cx| {
         cx.dynamic(ContainerKind::VStack, move || (span.get(), store.revision()), move |cx, (span, _)| {
             let (_, days) = SPANS[(*span).min(SPANS.len() - 1)];
@@ -101,7 +104,7 @@ fn net_worth(cx: &mut UiContext<'_>, app: App) {
             let (first, last) = (history.first().copied().unwrap_or(0), history.last().copied().unwrap_or(0));
             let spoken = format!("Net worth over {days} days, from {} to {}", money(first, &unit), money(last, &unit));
             cx.vstack(move |cx| {
-                drawn_from_the_start(cx, app, room + 2.0 * margin, theme.surface, move |cx| worth_line(cx, &history, height, theme));
+                drawn_from_the_start(cx, app, room + DOT, theme.surface, move |cx| worth_line(cx, &history, height, room / (room + DOT), theme));
             })
             .a11y_group()
             .a11y_role(A11yRole::Image)
@@ -110,14 +113,15 @@ fn net_worth(cx: &mut UiContext<'_>, app: App) {
         })
         .width(Dimension::Percent(100.0));
     });
-    edge_to_edge(line, margin).padding(Insets::ZERO);
+    let beyond = if is_rtl { Insets { left: -DOT, ..Insets::ZERO } } else { Insets { right: -DOT, ..Insets::ZERO } };
+    line.width(Dimension::Px(room + DOT)).margin(beyond);
 
     let labels = SPANS.map(|(label, _)| label);
     SegmentedControl::new(&labels, theme).mount_native(cx, "How far back", span);
 }
 
-/// The line of a balance, from one edge to the other, with a dot on today.
-fn worth_line(cx: &mut UiContext<'_>, history: &[Cents], height: f32, theme: Theme) {
+/// The line of a balance, which ends at `end` of the width with a dot on today.
+fn worth_line(cx: &mut UiContext<'_>, history: &[Cents], height: f32, end: f32, theme: Theme) {
     // As many points as can be told apart on a phone, and always the last one.
     let step = history.len().div_ceil(90).max(1);
     let mut points: Vec<Cents> = history.iter().copied().rev().step_by(step).collect();
@@ -127,15 +131,15 @@ fn worth_line(cx: &mut UiContext<'_>, history: &[Cents], height: f32, theme: The
     // Room for the dot above, and for the colour under the line to run out below.
     let at = |value: Cents| 0.08 + 0.74 * (1.0 - (value - low) as f32 / range);
     let last = points.len().saturating_sub(1).max(1) as f32;
-    // The line ends before the edge, so that the dot on its end is whole.
-    const END: f32 = 0.965;
-    let line: Vec<(f32, f32)> = points.iter().enumerate().map(|(i, value)| (END * i as f32 / last, at(*value))).collect();
-    let end = line.last().copied().unwrap_or((END, 0.5));
+    let line: Vec<(f32, f32)> = points.iter().enumerate().map(|(i, value)| (end * i as f32 / last, at(*value))).collect();
+    let end = line.last().copied().unwrap_or((end, 0.5));
+    let line = as_one_reads(cx.viewport(), line);
+    let is_rtl = cx.viewport().direction.is_rtl();
     cx.zstack(move |cx| {
         let layer = cx.view(|_| {}).width(Dimension::Percent(100.0)).height(Dimension::Px(height)).id();
         play(layer, MotionKind::VectorPath { points: line, stroke: theme.accent, width: 2.5, fill: Some((theme.accent & 0xFFFF_FF00) | 0x1F) });
         cx.hstack(move |cx| {
-            cx.view(|_| {}).width(Dimension::Percent(end.0 * 100.0)).margin(Insets { right: -6.0, ..Insets::ZERO });
+            cx.view(|_| {}).width(Dimension::Percent(end.0 * 100.0)).margin(if is_rtl { Insets { left: -6.0, ..Insets::ZERO } } else { Insets { right: -6.0, ..Insets::ZERO } });
             cx.view(|_| {})
                 .width(Dimension::Px(12.0))
                 .height(Dimension::Px(12.0))

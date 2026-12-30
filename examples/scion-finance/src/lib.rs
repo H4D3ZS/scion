@@ -152,8 +152,12 @@ pub fn build_app(rt: &mut Runtime) {
         Appearance::Light => scion::prelude::Appearance::Light,
         Appearance::Dark => scion::prelude::Appearance::Dark,
     });
+    // Light and dark, and a new text size, build the app again over itself. That is no cold start, and nobody is asked for a
+    // passcode in the middle of a form because the sun went down.
+    let is_open = rt.is_restyling() && access_granted();
     rt.build(|cx| {
-        build_finance(cx);
+        let store = Store::load(cx, today());
+        mount_over(cx, store, is_open);
     });
 }
 
@@ -207,6 +211,11 @@ pub fn build_screen(cx: &mut UiContext<'_>, store: Store, route: &Route) -> App 
 
 /// Builds the app over a store the caller made, for a test that wants its own data or no file.
 pub fn mount(cx: &mut UiContext<'_>, store: Store) -> App {
+    mount_over(cx, store, false)
+}
+
+/// [`mount`] for an app that is built again while it runs. One that `is_open` already stays open.
+pub fn mount_over(cx: &mut UiContext<'_>, store: Store, is_open: bool) -> App {
     MOUNTED.with(|mounted| mounted.set(Some(store)));
     let theme = ui::theme_for(cx.viewport().dark_mode);
     security::adopt(&store.profile(), &mut *security::device(), || {
@@ -214,7 +223,7 @@ pub fn mount(cx: &mut UiContext<'_>, store: Store) -> App {
     });
     let profile = store.profile();
     // A fresh install goes to the introduction; a returning one with a lock goes to the lock.
-    let locked_out = !profile.onboarded || profile.lock;
+    let locked_out = !profile.onboarded || (profile.lock && !is_open);
     ACCESS.store(!locked_out, Ordering::Relaxed);
     let fallback = if profile.onboarded { Route::Lock } else { Route::Welcome };
 
