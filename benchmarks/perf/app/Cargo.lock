@@ -673,6 +673,9 @@ dependencies = [
 [[package]]
 name = "scion-net"
 version = "0.1.0"
+dependencies = [
+ "scion-core",
+]
 
 [[package]]
 name = "scion-ota"

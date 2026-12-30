@@ -336,8 +336,7 @@ fn push_batch_to_java<'local>(
     }
     // Zero-GC string channel: a slot whose id is non-negative is new and ships its UTF-8 bytes
     // this frame; a negative id (sign-bit sentinel) was already cached on the Java side.
-    let string_ids =
-        STRING_INTERNER.with(|interner| interner.borrow_mut().encode_table(&batch.strings));
+    let string_ids = STRING_INTERNER.with(|interner| interner.borrow_mut().encode_batch(batch));
 
     WIRE_BUFFER.with(|cell| -> jni::errors::Result<()> {
         let wire = &mut *cell.borrow_mut();

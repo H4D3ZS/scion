@@ -125,7 +125,23 @@ impl GlyphRunCache {
         self.misses
     }
 
+    /// The size of a run that is known, or follows from one that is: what fits its room without a break is as large as
+    /// without a limit. The layout asks for most texts both ways, once to share out a row and once to fill it.
     fn get(&mut self, style: RunStyle, text: &str) -> Option<(f32, f32)> {
+        if let Some(size) = self.known(style, text) {
+            return Some(size);
+        }
+        let room = f32::from_bits(style.max_width?);
+        let (width, height) = self.runs.get(&RunStyle { max_width: None, ..style })?.get(text)?.size;
+        // What rounding in the layout takes off a width that was measured.
+        if width > room + 0.01 {
+            return None;
+        }
+        let _ = self.known(RunStyle { max_width: None, ..style }, text);
+        Some((width.min(room), height))
+    }
+
+    fn known(&mut self, style: RunStyle, text: &str) -> Option<(f32, f32)> {
         let run = self.runs.get_mut(&style)?.get_mut(text)?;
         self.clock += 1;
         let previous = std::mem::replace(&mut run.last_used, self.clock);

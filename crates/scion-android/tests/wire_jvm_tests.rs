@@ -85,6 +85,7 @@ fn jvm_wire_decoder_roundtrips_rust_frames_and_rejects_malformed_buffers() {
             String::new(),
         ],
         blobs: vec![vec![1, 2, 3, 255], Vec::new()],
+        pictures: Vec::new(),
     };
     let mut interner = StringInterner::new();
     let ids1 = interner.encode_table(&batch1.strings);
@@ -98,6 +99,7 @@ fn jvm_wire_decoder_roundtrips_rust_frames_and_rejects_malformed_buffers() {
         floats: vec![42.0],
         strings: vec!["wörld 🚀".to_string(), "Hello".to_string(), "third".to_string()],
         blobs: Vec::new(),
+        pictures: Vec::new(),
     };
     let ids2 = interner.encode_table(&batch2.strings);
     let mut frame2 = Vec::new();
@@ -115,6 +117,7 @@ fn jvm_wire_decoder_roundtrips_rust_frames_and_rejects_malformed_buffers() {
         floats: vec![],
         strings: vec!["replaced".to_string(), "replaced".to_string()],
         blobs: Vec::new(),
+        pictures: Vec::new(),
     };
     let mut fresh_interner = StringInterner::new();
     let ids4 = fresh_interner.encode_table(&batch4.strings);

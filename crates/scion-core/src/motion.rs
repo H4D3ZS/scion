@@ -931,6 +931,8 @@ impl MotionFrame {
 #[derive(Clone, Debug, Default)]
 pub struct MotionBatch {
     frames: Vec<MotionFrame>,
+    /// Where in `frames` a node is.
+    places: NodeMap<u32>,
 }
 
 impl MotionBatch {
@@ -954,9 +956,15 @@ impl MotionBatch {
 
     fn clear(&mut self) {
         self.frames.clear();
+        self.places.clear();
     }
 
-    /// Finds or appends the frame for `node` (linear scan; node counts per frame are small). A new
+    /// What this step changed about `node`.
+    fn frame(&self, node: NodeId) -> Option<&MotionFrame> {
+        self.frames.get(*self.places.get(&node)? as usize)
+    }
+
+    /// Finds or appends the frame for `node`. A new
     /// frame starts from the node's last pose, or from what the tree declares when it has none, so
     /// the channels nothing drives this frame still hold what is on screen when the host composes
     /// the transform.
@@ -966,9 +974,13 @@ impl MotionBatch {
         poses: &NodeMap<MotionFrame>,
         declared: &NodeMap<owner::Declared>,
     ) -> &mut MotionFrame {
-        if let Some(i) = self.frames.iter().position(|f| f.node == node) {
+        // The tracks of a view that moves in several ways mostly stand beside each other.
+        let last = self.frames.len().wrapping_sub(1);
+        let known = if self.frames.last().is_some_and(|f| f.node == node) { Some(last) } else { self.places.get(&node).map(|i| *i as usize) };
+        if let Some(i) = known {
             return &mut self.frames[i];
         }
+        self.places.insert(node, u32::try_from(self.frames.len()).expect("frames within u32"));
         self.frames.push(match poses.get(&node).or_else(|| owner::look(declared, node)) {
             Some(pose) => MotionFrame { changed: 0, ..*pose },
             None => MotionFrame::blank(node),
@@ -1025,7 +1037,12 @@ struct Track {
     /// The value it sets as it begins, instead of going on from where the property is. The color
     /// that goes with it is the first of the stops.
     own_start: Option<f32>,
+    /// The next live track of the same node, or [`END`]. See [`MotionEngine::on_node`].
+    next: u32,
 }
+
+/// The end of a chain of tracks.
+const END: u32 = u32::MAX;
 
 impl Track {
     /// A track that starts on the next step.
@@ -1048,6 +1065,7 @@ impl Track {
             waiting: false,
             written: false,
             own_start: None,
+            next: END,
         }
     }
 
@@ -1102,6 +1120,8 @@ struct Held {
 #[derive(Debug)]
 pub struct MotionEngine {
     tracks: Vec<Track>,
+    /// The newest live track of every node that has one. The others hang on it, by [`Track::next`].
+    newest: NodeMap<u32>,
     free: Vec<u32>,
     active_count: usize,
     batch: MotionBatch,
@@ -1152,6 +1172,7 @@ impl MotionEngine {
     pub fn new() -> Self {
         Self {
             tracks: Vec::new(),
+            newest: NodeMap::default(),
             free: Vec::new(),
             active_count: 0,
             batch: MotionBatch::default(),
@@ -1176,6 +1197,7 @@ impl MotionEngine {
     /// themselves, so a [`TrackId`] from before stays stale.
     pub fn clear(&mut self) {
         self.free.clear();
+        self.newest.clear();
         for (i, track) in self.tracks.iter_mut().enumerate().rev() {
             track.active = false;
             self.free.push(u32::try_from(i).expect("index within u32"));
@@ -1200,6 +1222,7 @@ impl MotionEngine {
         self.tracks.reserve(n);
         self.free.reserve(n);
         self.batch.frames.reserve(n);
+        self.batch.places.reserve(n);
     }
 
     /// Sets how reduced motion is resolved (default [`ReduceMotionPolicy::System`]).
@@ -1272,8 +1295,48 @@ impl MotionEngine {
         self.active_count
     }
 
-    fn alloc(&mut self, track: Track) -> TrackId {
+    /// The live tracks of `node`, the newest first. Everything that asks about one node goes this way: a grid that is sorted
+    /// again asks sixteen times for every view in it, and must not look through the tracks of all the others each time.
+    fn on_node(&self, node: NodeId) -> impl Iterator<Item = usize> + '_ {
+        let mut at = self.newest.get(&node).copied().unwrap_or(END);
+        std::iter::from_fn(move || {
+            let index = (at != END).then_some(at as usize)?;
+            at = self.tracks[index].next;
+            Some(index)
+        })
+    }
+
+    /// The one after `index` in [`Self::on_node`]. For a loop that frees the tracks it has seen.
+    fn next_on_node(&self, index: usize) -> Option<usize> {
+        let next = self.tracks[index].next;
+        (next != END).then_some(next as usize)
+    }
+
+    /// Ends the live tracks of `node` that `which` picks, and says how many. Looks at the next one before it frees one.
+    fn free_on_node(&mut self, node: NodeId, mut which: impl FnMut(&Track) -> bool) -> usize {
+        let mut freed = 0;
+        let mut at = self.newest.get(&node).copied().unwrap_or(END);
+        while at != END {
+            let index = at as usize;
+            at = self.tracks[index].next;
+            if which(&self.tracks[index]) {
+                self.free_slot(index, Over::Cut);
+                freed += 1;
+            }
+        }
+        freed
+    }
+
+    fn alloc(&mut self, mut track: Track) -> TrackId {
         self.active_count += 1;
+        let node = track.node;
+        track.next = self.newest.get(&node).copied().unwrap_or(END);
+        let id = self.fill_slot(track);
+        self.newest.insert(node, id.index);
+        id
+    }
+
+    fn fill_slot(&mut self, track: Track) -> TrackId {
         if let Some(index) = self.free.pop() {
             let generation = self.tracks[index as usize].generation.wrapping_add(1);
             let mut t = track;
@@ -1291,11 +1354,27 @@ impl MotionEngine {
 
     /// Frees the slot of the live track at `index`, and ends its play if it was the last one.
     fn free_slot(&mut self, index: usize, over: Over) {
+        self.unlink(index);
         self.tracks[index].active = false;
         self.active_count -= 1;
         self.free.push(u32::try_from(index).expect("index within u32"));
         if let Some(play) = self.tracks[index].play {
             self.leave_play(play, over);
+        }
+    }
+
+    /// Takes the track at `index` out of the chain of its node.
+    fn unlink(&mut self, index: usize) {
+        let (node, next) = (self.tracks[index].node, self.tracks[index].next);
+        let before = self.on_node(node).find(|&i| self.tracks[i].next as usize == index);
+        match before {
+            Some(before) => self.tracks[before].next = next,
+            None if next == END => {
+                self.newest.remove(&node);
+            }
+            None => {
+                self.newest.insert(node, next);
+            }
         }
     }
 
@@ -1359,18 +1438,16 @@ impl MotionEngine {
     /// Stops the live tracks driving `node`'s color and returns the color it had reached.
     fn take_color(&mut self, node: NodeId) -> Option<MotionColor> {
         let mut taken = None;
-        for i in 0..self.tracks.len() {
-            let t = &self.tracks[i];
-            if !t.active || t.exit_ghost.is_some() || t.node != node {
-                continue;
+        self.free_on_node(node, |t| {
+            let Lane::Color(stops) = &t.lane else { return false };
+            if t.exit_ghost.is_some() {
+                return false;
             }
-            if let Lane::Color(stops) = &t.lane {
-                if !t.waiting {
-                    taken = Some(color_at(stops, t.value));
-                }
-                self.free_slot(i, Over::Cut);
+            if !t.waiting {
+                taken = Some(color_at(stops, t.value));
             }
-        }
+            true
+        });
         taken
     }
 
@@ -1457,17 +1534,19 @@ impl MotionEngine {
     /// with zero snap. Returns the value at the moment of interruption, if a track was stopped.
     pub fn stop_channel(&mut self, node: NodeId, channel: Channel) -> Option<f32> {
         let mut stopped = None;
-        for i in 0..self.tracks.len() {
-            let t = &self.tracks[i];
-            if !t.drives(node, channel) {
-                continue;
-            }
-            if !t.waiting {
+        self.free_on_node(node, |t| {
+            let drives = t.drives(node, channel);
+            if drives && !t.waiting {
                 stopped = Some(t.value);
             }
-            self.free_slot(i, Over::Cut);
-        }
+            drives
+        });
         stopped
+    }
+
+    /// The track that moves `node`'s `channel` now, and is not one that waits for its turn.
+    fn driving(&self, node: NodeId, channel: Channel) -> Option<&Track> {
+        self.on_node(node).map(|i| &self.tracks[i]).find(|t| t.drives(node, channel) && !t.waiting)
     }
 
     /// Stops the live track driving `node`'s `channel` and returns its value and velocity, so a new
@@ -1478,7 +1557,7 @@ impl MotionEngine {
             self.immediates.retain(|(n, c, _)| *n != node || *c != channel);
             return Some((value, 0.0));
         }
-        let velocity = self.tracks.iter().rev().find(|t| t.drives(node, channel) && !t.waiting)?.velocity;
+        let velocity = self.driving(node, channel)?.velocity;
         self.stop_channel(node, channel).map(|value| (value, velocity))
     }
 
@@ -1495,7 +1574,20 @@ impl MotionEngine {
             if let Some(node) = rename(self.tracks[i].node) {
                 self.tracks[i].node = node;
             } else {
-                self.free_slot(i, Over::Cut);
+                self.tracks[i].active = false;
+                self.active_count -= 1;
+                self.free.push(u32::try_from(i).expect("index within u32"));
+                if let Some(play) = self.tracks[i].play {
+                    self.leave_play(play, Over::Cut);
+                }
+            }
+        }
+        // Every node has another name, so the chains are made anew.
+        self.newest.clear();
+        for i in 0..self.tracks.len() {
+            if self.tracks[i].active {
+                let index = u32::try_from(i).expect("index within u32");
+                self.tracks[i].next = self.newest.insert(self.tracks[i].node, index).unwrap_or(END);
             }
         }
         // The new tree declares its own styles, under ids that may name something else by now. A
@@ -1569,17 +1661,12 @@ impl MotionEngine {
     /// completion is discarded along with them — the host is already tearing the view down, so
     /// asking it to release the ghost afterwards would be a double free.
     pub fn stop_node(&mut self, node: NodeId) -> usize {
-        let mut stopped = 0;
-        for i in 0..self.tracks.len() {
-            if !self.tracks[i].active || self.tracks[i].node != node {
-                continue;
-            }
-            if let Some(ghost) = self.tracks[i].exit_ghost {
-                self.ghost_counts.retain(|(g, _)| *g != ghost);
-                self.completed_exits.retain(|g| *g != ghost);
-            }
-            self.free_slot(i, Over::Cut);
-            stopped += 1;
+        let leaves = self.on_node(node).any(|i| self.tracks[i].exit_ghost.is_some());
+        let stopped = self.free_on_node(node, |_| true);
+        if leaves {
+            // A ghost has the id of the node it was.
+            self.ghost_counts.retain(|(ghost, _)| ghost.0 != node);
+            self.completed_exits.retain(|ghost| ghost.0 != node);
         }
         self.immediates.retain(|(n, _, _)| *n != node);
         self.poses.remove(&node);
@@ -1631,10 +1718,10 @@ impl MotionEngine {
         }
         // Of the tracks waiting for their turn, the last one has the last word.
         let last = self
-            .tracks
-            .iter()
-            .filter(|t| t.active && t.node == node && t.lane == Lane::Channel(channel))
-            .max_by(|a, b| a.begins_in().total_cmp(&b.begins_in()));
+            .on_node(node)
+            .map(|i| &self.tracks[i])
+            .filter(|t| t.lane == Lane::Channel(channel))
+            .reduce(|newer, older| if older.begins_in() > newer.begins_in() { older } else { newer });
         if let Some(track) = last {
             return Some(match &track.driver {
                 // Where friction would stop it is not known before it does.

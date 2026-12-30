@@ -161,6 +161,9 @@ pub struct PackedBatch {
     /// Binary blob table (e.g., `RegisterFont` TTF/OTF bytes) referenced by index in
     /// [`Self::opcodes`]; flushed to Android as a `byte[][]` alongside the primitive buffers.
     pub blobs: Vec<Vec<u8>>,
+    /// Pictures an op brought with it, each with its slot in [`Self::strings`], which is empty. Java reads such a picture as
+    /// base64, and gets it once: it is only written that way when [`StringInterner`] has not sent it before.
+    pub pictures: Vec<(usize, Vec<u8>)>,
 }
 
 impl PackedBatch {
@@ -168,6 +171,12 @@ impl PackedBatch {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.opcodes.is_empty()
+    }
+
+    /// The picture that stands in `slot` of [`Self::strings`].
+    #[must_use]
+    pub fn picture(&self, slot: usize) -> Option<&[u8]> {
+        self.pictures.iter().find(|(at, _)| *at == slot).map(|(_, bytes)| bytes.as_slice())
     }
 }
 
@@ -397,6 +406,17 @@ fn intern_string(
     batch.strings.push(owned.clone());
     table.insert(owned, idx);
     idx
+}
+
+/// The slot of a picture, which two cells of a frame that show the same one share.
+fn intern_picture(bytes: &[u8], batch: &mut PackedBatch) -> i32 {
+    if let Some((slot, _)) = batch.pictures.iter().find(|(_, known)| known == bytes) {
+        return *slot as i32;
+    }
+    let slot = batch.strings.len();
+    batch.strings.push(String::new());
+    batch.pictures.push((slot, bytes.to_vec()));
+    slot as i32
 }
 
 /// Interns an optional string, returning `-1` for `None` or the string-table index otherwise.
@@ -745,12 +765,11 @@ fn encode_op(
             content_mode,
         } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
-            let (src_kind, payload) = match source {
-                ImageSource::Bytes(bytes) => (0, base64_encode(bytes)),
-                ImageSource::Asset(name) => (1, name.clone()),
-                ImageSource::Url(url) => (2, url.clone()),
+            let (src_kind, sidx) = match source {
+                ImageSource::Bytes(bytes) => (0, intern_picture(bytes, batch)),
+                ImageSource::Asset(name) => (1, intern_string(name, batch, string_table)),
+                ImageSource::Url(url) => (2, intern_string(url, batch, string_table)),
             };
-            let sidx = intern_string(&payload, batch, string_table);
             batch.opcodes.extend_from_slice(&[
                 OP_SET_IMAGE,
                 hi,
@@ -1260,10 +1279,14 @@ fn decode(batch: &PackedBatch) -> Result<Decoded, PackError> {
             OP_SET_IMAGE => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let src_kind = next_i32(&mut oi)?;
-                let payload = read_string(next_i32(&mut oi)?)?;
+                let slot = next_i32(&mut oi)?;
+                let payload = read_string(slot)?;
                 let content_mode = code_to_content_mode(next_i32(&mut oi)?)?;
                 let source = match src_kind {
-                    0 => ImageSource::Bytes(base64_decode(&payload)?),
+                    0 => ImageSource::Bytes(match usize::try_from(slot).ok().and_then(|slot| batch.picture(slot)) {
+                        Some(bytes) => bytes.to_vec(),
+                        None => base64_decode(&payload)?,
+                    }),
                     1 => ImageSource::Asset(payload),
                     2 => ImageSource::Url(payload),
                     other => return Err(PackError::UnknownImageCode(other)),
@@ -1626,28 +1649,27 @@ fn decode(batch: &PackedBatch) -> Result<Decoded, PackError> {
     Ok(Decoded { ops, tags, requests })
 }
 
-fn base64_encode(input: &[u8]) -> String {
+/// How many characters [`base64_encode`] writes for `bytes` bytes.
+pub(crate) const fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// Writes `input` as base64 to the end of `out`.
+pub(crate) fn base64_encode(input: &[u8], out: &mut Vec<u8>) {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    out.reserve(base64_len(input.len()));
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
         let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
         let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3f) as usize] as char
-        } else {
-            '='
-        });
+        out.extend_from_slice(&[
+            TABLE[((triple >> 18) & 0x3f) as usize],
+            TABLE[((triple >> 12) & 0x3f) as usize],
+            if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3f) as usize] } else { b'=' },
+            if chunk.len() > 2 { TABLE[(triple & 0x3f) as usize] } else { b'=' },
+        ]);
     }
-    out
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, PackError> {
@@ -2612,6 +2634,8 @@ const INTERNED_OVERHEAD: usize = 64;
 #[derive(Clone, Debug, Default)]
 pub struct StringInterner {
     ids: HashMap<String, u32>,
+    /// The pictures sent, under [`fingerprint`]. They are compared whole, so two are never taken for one.
+    pictures: HashMap<u64, Vec<(Vec<u8>, u32)>>,
     next: u32,
     bytes: usize,
 }
@@ -2626,6 +2650,7 @@ impl StringInterner {
     /// so the Rust table and the freshly-created Kotlin cache start in lock-step.
     pub fn reset(&mut self) {
         self.ids.clear();
+        self.pictures.clear();
         self.next = 0;
         self.bytes = 0;
     }
@@ -2654,6 +2679,34 @@ impl StringInterner {
         (id, true)
     }
 
+    /// [`Self::intern`] for a picture, which is compared as the bytes it is. Writing it as text first, only to find that it
+    /// was sent long ago, was most of what a list of pictures cost.
+    fn intern_picture(&mut self, bytes: &[u8]) -> (u32, bool) {
+        let known = self.pictures.entry(fingerprint(bytes)).or_default();
+        if let Some((_, id)) = known.iter().find(|(sent, _)| sent == bytes) {
+            return (*id, false);
+        }
+        let id = self.next;
+        known.push((bytes.to_vec(), id));
+        self.next = self.next.wrapping_add(1);
+        self.bytes += base64_len(bytes.len()) + INTERNED_OVERHEAD;
+        (id, true)
+    }
+
+    /// [`Self::encode_table`] for a whole batch, whose pictures stand in slots of its string table.
+    pub fn encode_batch(&mut self, batch: &PackedBatch) -> Vec<i32> {
+        if self.bytes > MAX_INTERNED_BYTES {
+            self.reset();
+        }
+        let slots = batch.strings.iter().enumerate();
+        slots
+            .map(|(slot, text)| match batch.picture(slot) {
+                Some(bytes) => signed(self.intern_picture(bytes)),
+                None => signed(self.intern(text)),
+            })
+            .collect()
+    }
+
     /// Encodes a per-frame local string table into a parallel `string_ids` stream (see the type
     /// docs for the sentinel contract). Result index `i` corresponds to local slot `i` of
     /// `strings`; a non-negative entry marks a slot whose value must be marshaled this frame.
@@ -2664,15 +2717,24 @@ impl StringInterner {
         if self.bytes > MAX_INTERNED_BYTES {
             self.reset();
         }
-        strings
-            .iter()
-            .map(|s| {
-                let (id, is_new) = self.intern(s);
-                let signed = id as i32;
-                if is_new { signed } else { -signed - 1 }
-            })
-            .collect()
+        strings.iter().map(|text| signed(self.intern(text))).collect()
     }
+}
+
+/// An id as it goes over the wire: negative for one that Java has.
+const fn signed((id, is_new): (u32, bool)) -> i32 {
+    let id = id as i32;
+    if is_new { id } else { -id - 1 }
+}
+
+/// Tells most pictures apart without reading all of them: the length, and eight bytes from each of nine places.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let step = (bytes.len() / 8).max(8);
+    let places = bytes.chunks(step).chain(bytes.rchunks(8).take(1));
+    places.fold(bytes.len() as u64, |hash, place| {
+        let word = place.iter().take(8).fold(0u64, |word, byte| (word << 8) | u64::from(*byte));
+        (hash.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95)
+    })
 }
 
 #[cfg(test)]
@@ -2686,7 +2748,7 @@ mod adversarial_tests {
             opcodes,
             floats,
             strings,
-            blobs: Vec::new(),
+            ..PackedBatch::default()
         }
     }
 

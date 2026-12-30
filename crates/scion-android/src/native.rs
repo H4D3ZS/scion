@@ -253,7 +253,7 @@ impl NativeRequest {
 
 /// The place of `text` in the frame's string table. A frame has at most a few requests in it.
 fn slot(batch: &mut PackedBatch, text: &str) -> i32 {
-    if let Some(at) = batch.strings.iter().position(|known| known == text) {
+    if let Some(at) = (0..batch.strings.len()).find(|&at| batch.strings[at] == text && batch.picture(at).is_none()) {
         return at as i32;
     }
     batch.strings.push(text.to_owned());

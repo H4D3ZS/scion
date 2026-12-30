@@ -42,6 +42,23 @@ fn cache_answers_repeats_with_the_measured_size() {
     assert_eq!((inner.calls, cache.hits(), cache.misses()), (1, 1, 1));
 }
 
+/// A row asks how wide a text wants to be, and then for its size in the room it got. The platform is asked once.
+#[test]
+fn a_text_that_fits_its_room_is_measured_once() {
+    let mut cache = GlyphRunCache::new(8);
+    let mut inner = CountingMeasurer::default();
+    let free = cache.wrap(&mut inner).measure("Hello", 16.0, 400, None);
+    for room in [200.0, 73.25, free.0] {
+        assert_eq!(cache.wrap(&mut inner).measure("Hello", 16.0, 400, Some(room)), free, "in {room}");
+    }
+    assert_eq!((inner.calls, cache.hits(), cache.len()), (1, 3, 1));
+    let tight = cache.wrap(&mut inner).measure("Hello", 16.0, 400, Some(free.0 - 1.0));
+    assert_eq!((inner.calls, tight), (2, MockTextMeasurer::new().measure("Hello", 16.0, 400, Some(free.0 - 1.0))));
+    // Not taken from another size or weight.
+    let _ = cache.wrap(&mut inner).measure("Hello", 16.0, 700, Some(200.0));
+    assert_eq!(inner.calls, 3);
+}
+
 #[test]
 fn cache_separates_everything_that_changes_a_size() {
     let mut cache = GlyphRunCache::new(8);

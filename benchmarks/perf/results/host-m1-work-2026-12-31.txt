@@ -1,0 +1,82 @@
+# examples/work.rs with a counting allocator, before (bef61bf4) and after (the change of the commit that adds this file),
+# run in turn under the build lock on 31 December 2026. MacBook Air M1, 8 GB, macOS 26.2, release build.
+# Rounds 1 to 3 are the last three; the quietest round, quoted in the record, is
+# in docs/evidence/framework-10/motion-performance.md. cpu in microseconds of the thread.
+
+## before, 1
+per step (mean)         measured    allocs alloc bytes      wire   cpu p50   cpu p95
+idle                        0.00       2.0         163         0       1.5       1.6
+list_scroll                 2.03     139.5       19962        75      74.4     198.9
+image_grid                  0.00     102.7      465942        36      16.1    2789.9
+navigation                  0.47     241.8       31451       188      31.6     203.7
+scroll_motion_state         2.28     257.9       28364       113     102.9     132.5
+state_fanout                1.10     526.1      239168       447     407.4     584.9
+charts                      0.13      36.8       13354        61       9.7      13.0
+transitions of 48           0.00       5.3        5400         0     343.6     383.6
+transitions of 192          0.00       7.4       21775         0    5103.8    6058.0
+transitions of 768          0.00       9.4       87224         0   84266.2   90918.1
+
+## after, 1
+per step (mean)         measured    allocs alloc bytes      wire   cpu p50   cpu p95
+idle                        0.00       2.0         163         0       2.3       2.4
+list_scroll                 1.01     139.0       19832        75     102.0     105.2
+image_grid                  0.00     101.4      294932        36      15.2     146.1
+navigation                  0.47     242.4       31508       188      28.3     203.4
+scroll_motion_state         1.64     258.4       28412       113     114.4     127.0
+state_fanout                1.10     530.1      239648       447     408.7     445.9
+charts                      0.08      37.1       13373        61      10.5      11.2
+transitions of 48           0.00       5.5        5543         0      57.9      58.9
+transitions of 192          0.00       7.5       22350         0     211.5     231.4
+transitions of 768          0.00       9.7       89528         0     905.8     926.4
+
+## before, 2
+per step (mean)         measured    allocs alloc bytes      wire   cpu p50   cpu p95
+idle                        0.00       2.0         163         0       2.2       2.2
+list_scroll                 2.03     139.5       19962        75      97.9     110.3
+image_grid                  0.00     102.7      465942        36      15.0    2734.0
+navigation                  0.47     241.8       31451       188      29.1     199.6
+scroll_motion_state         2.28     257.9       28364       113     108.2     119.7
+state_fanout                1.10     526.1      239168       447     393.7     433.4
+charts                      0.13      36.8       13354        61      10.5      11.3
+transitions of 48           0.00       5.3        5400         0     341.1     373.8
+transitions of 192          0.00       7.4       21775         0    5051.7    5324.1
+transitions of 768          0.00       9.4       87224         0   80896.4   84967.8
+
+## after, 2
+per step (mean)         measured    allocs alloc bytes      wire   cpu p50   cpu p95
+idle                        0.00       2.0         163         0       2.1       2.2
+list_scroll                 1.01     139.0       19832        75      94.1      97.2
+image_grid                  0.00     101.4      294932        36      14.6     145.0
+navigation                  0.47     242.4       31508       188      28.3     201.3
+scroll_motion_state         1.64     258.4       28412       113     105.8     117.0
+state_fanout                1.10     530.1      239648       447     397.2     409.5
+charts                      0.08      37.1       13373        61      10.1      11.3
+transitions of 48           0.00       5.5        5543         0      53.1      53.5
+transitions of 192          0.00       7.5       22350         0     211.8     232.3
+transitions of 768          0.00       9.7       89528         0     846.4     916.9
+
+## before, 3
+per step (mean)         measured    allocs alloc bytes      wire   cpu p50   cpu p95
+idle                        0.00       2.0         163         0       1.8       1.9
+list_scroll                 2.03     139.5       19962        75      89.9      93.0
+image_grid                  0.00     102.7      465942        36      14.6    2597.1
+navigation                  0.47     241.8       31451       188      27.0     194.8
+scroll_motion_state         2.28     257.9       28364       113     101.1     111.6
+state_fanout                1.10     526.1      239168       447     362.2     396.6
+charts                      0.13      36.8       13354        61       9.0       9.6
+transitions of 48           0.00       5.3        5400         0     314.2     315.6
+transitions of 192          0.00       7.4       21775         0    4664.2    5020.0
+transitions of 768          0.00       9.4       87224         0   74596.9   79650.3
+
+## after, 3
+per step (mean)         measured    allocs alloc bytes      wire   cpu p50   cpu p95
+idle                        0.00       2.0         163         0       2.0       2.1
+list_scroll                 1.01     139.0       19832        75      78.8      96.0
+image_grid                  0.00     101.4      294932        36      12.9     127.6
+navigation                  0.47     242.4       31508       188      24.2     174.6
+scroll_motion_state         1.64     258.4       28412       113      98.8     101.0
+state_fanout                1.10     530.1      239648       447     342.1     352.2
+charts                      0.08      37.1       13373        61       8.4       8.9
+transitions of 48           0.00       5.5        5543         0      45.6      45.8
+transitions of 192          0.00       7.5       22350         0     181.5     182.1
+transitions of 768          0.00       9.7       89528         0     729.9     780.0

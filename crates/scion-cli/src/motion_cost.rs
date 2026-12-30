@@ -184,4 +184,31 @@ mod tests {
             assert!(cfg!(debug_assertions) || report.passed, "{scene}: {report:?}");
         }
     }
+
+    /// Starting one looked through the motions of every view, for each view: sixteen times as many took 230 times as long
+    /// (docs/evidence/framework-10/motion-performance.md). Each count is compared with the other on the same machine, so no
+    /// machine is too slow for this, and only a cost that grows by itself is.
+    #[test]
+    fn a_grid_sixteen_times_as_large_starts_its_transitions_in_sixteen_times_the_time() {
+        fn cost(views: i32) -> f64 {
+            let nodes = || (1..=views).map(|n| node_id_from_i32_pair(0, n));
+            let mut host = MotionHost::new();
+            for node in nodes() {
+                scion_core::request_motion(MotionRequest::LayoutTransition { node, spring: SpringConfig::snappy() });
+            }
+            host.drain_requests();
+            let mut starts = |shift: f32| {
+                let frame = |(i, id): (usize, NodeId)| {
+                    MutationOp::SetFrame { id, x: shift, y: i as f32 * 20.0 + shift, width: 100.0 + shift, height: 18.0, transition: None }
+                };
+                let mut ops = nodes().enumerate().map(frame).collect();
+                host.observe(&mut ops);
+                host.step(f64::from(shift), &mut Vec::new());
+            };
+            starts(0.0);
+            measure_frames(|frame| starts(if frame % 2 == 0 { 60.0 } else { 0.0 })).p99_frame_ms
+        }
+        let (small, large) = (cost(48), cost(768));
+        assert!(large < 48.0 * small, "{small} ms for 48 views, and {large} ms for 768");
+    }
 }

@@ -18,7 +18,7 @@
 //! the platform is playing before the engine moves the same view.
 
 use super::{
-    Channel, Driver, GhostId, Lane, MotionColor, MotionEngine, MotionFrame, MotionPriority, MotionRequest, Over, Preset,
+    Channel, Driver, GhostId, Lane, MotionColor, MotionEngine, MotionFrame, MotionPriority, MotionRequest, Preset,
     PresetTrack, ResolvedPreset, SpringConfig, REDUCED_FADE_SECS, REQUESTS,
 };
 use crate::id::{NodeId, NodeMap};
@@ -67,7 +67,7 @@ impl MotionEngine {
     pub fn owns(&self, node: NodeId, channel: Channel) -> bool {
         self.is_held(node, channel)
             || self.queued(node, channel).is_some()
-            || self.tracks.iter().any(|t| t.drives(node, channel))
+            || self.on_node(node).any(|i| self.tracks[i].drives(node, channel))
     }
 
     /// Asks for `node`'s transform and/or opacity on behalf of an effect the platform is about to
@@ -191,13 +191,13 @@ impl MotionEngine {
         if self.is_held(node, channel) {
             return Some(self.shown(node, channel).unwrap_or(was.value(channel)));
         }
-        let flying = self.tracks.iter().find(|t| !t.waiting && t.drives(node, channel)).map(|t| t.value);
+        let flying = self.driving(node, channel).map(|t| t.value);
         if starting.contains(&(node, Some(channel))) {
             // The play goes on from here, so this has to be what the engine finds.
             let pose = self.poses.entry(node).or_insert(MotionFrame { changed: 0, ..*was });
             return Some(flying.unwrap_or_else(|| pose.value(channel)));
         }
-        let driven = |engine: &Self| engine.tracks.iter().any(|t| t.drives(node, channel));
+        let driven = |engine: &Self| engine.on_node(node).any(|i| engine.tracks[i].drives(node, channel));
         if driven(self) && self.resting(node, channel) != Some(now) {
             self.retarget(node, channel, now);
         }
@@ -213,12 +213,9 @@ impl MotionEngine {
     /// Ends the motion of `node`'s `channel` at `to` instead of where it was going.
     fn retarget(&mut self, node: NodeId, channel: Channel, to: f32) {
         // Older than this change, so they do not get their turn.
-        for i in 0..self.tracks.len() {
-            if self.tracks[i].waiting && self.tracks[i].drives(node, channel) {
-                self.free_slot(i, Over::Cut);
-            }
-        }
-        let Some(track) = self.tracks.iter_mut().find(|t| t.drives(node, channel)) else { return };
+        self.free_on_node(node, |t| t.waiting && t.drives(node, channel));
+        let Some(at) = self.on_node(node).find(|&i| self.tracks[i].drives(node, channel)) else { return };
+        let track = &mut self.tracks[at];
         if matches!(track.driver, Driver::Spring(_)) {
             track.to = to;
             return;
@@ -232,9 +229,10 @@ impl MotionEngine {
     /// [`Self::restyle`] for the background color.
     fn recolor(&mut self, was: &MotionFrame, now: u32, starting: &[(NodeId, Option<Channel>)]) -> Option<u32> {
         let node = was.node;
-        let moving = self.tracks.iter().find(|t| {
-            t.active && !t.waiting && t.exit_ghost.is_none() && t.node == node && matches!(t.lane, Lane::Color(_))
-        });
+        let moving = self
+            .on_node(node)
+            .map(|i| &self.tracks[i])
+            .find(|t| !t.waiting && t.exit_ghost.is_none() && matches!(t.lane, Lane::Color(_)));
         let flying = moving.and_then(|t| match &t.lane {
             Lane::Color(stops) => {
                 let end = super::color_at(stops, super::lands_at(&t.driver, t.from, t.to));

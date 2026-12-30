@@ -434,6 +434,7 @@ fn unpack_rejects_truncated_and_invalid_batches() {
         floats: vec![],
         strings: vec![],
         blobs: vec![],
+        pictures: Vec::new(),
     };
     assert_eq!(unpack_batch(&bad_opcode), Err(PackError::UnknownOpcode(999)));
 
@@ -442,6 +443,7 @@ fn unpack_rejects_truncated_and_invalid_batches() {
         floats: vec![],
         strings: vec![],
         blobs: vec![],
+        pictures: Vec::new(),
     };
     assert_eq!(
         unpack_batch(&truncated),

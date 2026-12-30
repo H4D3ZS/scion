@@ -25,7 +25,7 @@
 
 use std::fmt;
 
-use crate::pack::PackedBatch;
+use crate::pack::{PackedBatch, base64_encode, base64_len};
 
 /// `"SCNW"` as a little-endian `u32`.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"SCNW");
@@ -113,14 +113,17 @@ pub fn encoded_len(batch: &PackedBatch, string_ids: &[i32]) -> usize {
         .strings
         .iter()
         .enumerate()
-        .map(|(i, s)| 4 + if string_ids.get(i).is_some_and(|id| *id >= 0) { 4 + s.len() } else { 0 })
+        .map(|(i, s)| {
+            let len = batch.picture(i).map_or(s.len(), |bytes| base64_len(bytes.len()));
+            4 + if string_ids.get(i).is_some_and(|id| *id >= 0) { 4 + len } else { 0 }
+        })
         .sum();
     let blobs: usize = batch.blobs.iter().map(|b| 4 + b.len()).sum();
     HEADER_BYTES + batch.opcodes.len() * 4 + batch.floats.len() * 4 + strings + blobs
 }
 
 /// Appends `batch` to `out` in the wire layout. `string_ids` is the parallel table from
-/// [`crate::StringInterner::encode_table`] (a missing entry is treated as new).
+/// [`crate::StringInterner::encode_batch`] (a missing entry is treated as new).
 pub fn encode_frame(batch: &PackedBatch, string_ids: &[i32], out: &mut Vec<u8>) {
     out.reserve(encoded_len(batch, string_ids));
     out.extend_from_slice(&MAGIC.to_le_bytes());
@@ -139,7 +142,13 @@ pub fn encode_frame(batch: &PackedBatch, string_ids: &[i32], out: &mut Vec<u8>) 
     for (i, s) in batch.strings.iter().enumerate() {
         let id = string_ids.get(i).copied().unwrap_or(i as i32);
         out.extend_from_slice(&id.to_le_bytes());
-        if id >= 0 {
+        if id < 0 {
+            continue;
+        }
+        if let Some(bytes) = batch.picture(i) {
+            out.extend_from_slice(&(base64_len(bytes.len()) as u32).to_le_bytes());
+            base64_encode(bytes, out);
+        } else {
             out.extend_from_slice(&(s.len() as u32).to_le_bytes());
             out.extend_from_slice(s.as_bytes());
         }
@@ -267,7 +276,40 @@ mod tests {
             floats: vec![0.0, 1.5, -2.25, f32::MAX],
             strings: vec!["Hello".to_string(), "wörld".to_string(), "Hello".to_string()],
             blobs: vec![vec![1, 2, 3], Vec::new()],
+            pictures: Vec::new(),
         }
+    }
+
+    /// A picture crosses once, as the text Java decodes. A cell that shows it again costs its number and nothing of its size.
+    #[test]
+    fn a_picture_is_written_as_text_only_when_java_does_not_have_it() {
+        use scion_core::{ContentMode, ImageSource, MutationOp, node_id_from_i32_pair};
+        let show = |node, seed: u8| MutationOp::SetImage {
+            id: node_id_from_i32_pair(0, node),
+            source: ImageSource::Bytes((0..70_001u32).map(|i| (i * 7) as u8 ^ seed).collect()),
+            content_mode: ContentMode::Cover,
+        };
+        let mut interner = StringInterner::new();
+        let mut send = |ops: &[MutationOp]| {
+            let batch = crate::pack::pack_raw(ops);
+            assert_eq!(crate::pack::unpack_batch(&batch).as_deref(), Ok(ops));
+            let ids = interner.encode_batch(&batch);
+            let mut out = Vec::new();
+            encode_frame(&batch, &ids, &mut out);
+            assert_eq!(out.len(), encoded_len(&batch, &ids));
+            (ids, out)
+        };
+        let (ids, out) = send(&[show(1, 0), show(2, 0), show(3, 9)]);
+        assert_eq!(ids, [0, 1], "two cells with one picture share it");
+        let first = decode_frame(&out).unwrap().strings[0].text.clone().unwrap();
+        assert_eq!((first.len(), &first[..8], &first[first.len() - 4..]), (93_336, "AAcOFRwj", "CRA="));
+        let (ids, out) = send(&[show(4, 9), show(1, 0)]);
+        assert_eq!(ids, [-2, -1]);
+        assert!(out.len() < 100, "{} bytes", out.len());
+        // The same length, and one byte that differs where nothing looks at first.
+        let MutationOp::SetImage { source: ImageSource::Bytes(mut other), id, content_mode } = show(5, 0) else { unreachable!() };
+        other[4_321] ^= 1;
+        assert_eq!(send(&[MutationOp::SetImage { source: ImageSource::Bytes(other), id, content_mode }]).0, [2]);
     }
 
     #[test]

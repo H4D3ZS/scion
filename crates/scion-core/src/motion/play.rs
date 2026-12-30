@@ -365,7 +365,9 @@ impl MotionEngine {
             })
             .index as usize;
         // It is newer than anything still waiting for its turn on this property.
-        for i in 0..self.tracks.len() {
+        let mut older = self.next_on_node(index);
+        while let Some(i) = older {
+            older = self.next_on_node(i);
             let other = &self.tracks[i];
             if other.waiting && other.play != Some(id) && other.shares(&self.tracks[index]) {
                 self.free_slot(i, Over::Cut);
@@ -373,7 +375,8 @@ impl MotionEngine {
         }
         // A value of its own shows from the start of the play, unless an earlier part has the property.
         let first = |engine: &Self| {
-            !engine.tracks.iter().enumerate().any(|(i, t)| i != index && t.play == Some(id) && t.shares(&engine.tracks[index]))
+            let shares = |i: usize| engine.tracks[i].play == Some(id) && engine.tracks[i].shares(&engine.tracks[index]);
+            !engine.on_node(node).any(|i| i != index && shares(i))
         };
         if due || (start.is_some() && first(self)) {
             self.begin(index);
@@ -416,7 +419,9 @@ impl MotionEngine {
         let rest = self.at_rest(node);
         let mut color = MotionColor::from_srgb_u32(rest.color_rgba);
         let mut live = channel.map_or((0.0, 0.0), |channel| (rest.value(channel), 0.0));
-        for j in 0..self.tracks.len() {
+        let mut on_node = self.on_node(node).next();
+        while let Some(j) = on_node {
+            on_node = self.next_on_node(j);
             let other = &self.tracks[j];
             if j == i || other.waiting || !other.shares(&self.tracks[i]) {
                 continue;
@@ -493,7 +498,8 @@ impl MotionEngine {
             let Some((i, _)) = waiting.min_by(|(_, a), (_, b)| a.begins_in().total_cmp(&b.begins_in())) else {
                 return;
             };
-            let before = self.tracks.iter().find(|t| !t.waiting && t.shares(&self.tracks[i])).map(|t| match &t.lane {
+            let before = self.on_node(self.tracks[i].node).map(|j| &self.tracks[j]);
+            let before = before.filter(|t| !t.waiting && t.shares(&self.tracks[i])).last().map(|t| match &t.lane {
                 Lane::Channel(_) => (t.to, None),
                 Lane::Color(stops) => (0.0, Some(color_at(stops, t.to))),
             });

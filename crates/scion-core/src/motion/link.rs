@@ -99,7 +99,7 @@ impl MotionEngine {
     pub(super) fn move_links(&mut self) {
         for i in 0..self.links.len() {
             let Live { link, waiting } = &self.links[i];
-            let moved = self.batch.frames.iter().find(|f| f.node == link.source && f.has(link.channel));
+            let moved = self.batch.frame(link.source).filter(|f| f.has(link.channel));
             let at = match moved {
                 Some(frame) => frame.value(link.channel),
                 None if *waiting => self.at_rest(link.source).value(link.channel),
@@ -107,7 +107,7 @@ impl MotionEngine {
             };
             for map in &link.maps {
                 let taken = self.is_held(link.target, map.channel)
-                    || self.tracks.iter().any(|t| !t.waiting && t.drives(link.target, map.channel));
+                    || self.driving(link.target, map.channel).is_some();
                 if !taken {
                     self.batch
                         .frame_mut(link.target, &self.poses, &self.declared)

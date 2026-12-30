@@ -1,0 +1,176 @@
+//! What a frame may ask for, in units that are the same on every machine: texts the platform has to measure, bytes for the
+//! wire and bytes from the heap. Each budget keeps something that was once many times as much
+//! (docs/evidence/framework-10/motion-performance.md).
+//!
+//! Here because a counting allocator needs `unsafe`, which only the platform crates may use (SCION006).
+
+// For Android targets clippy reports this on initializers that already are `const`.
+#![allow(clippy::missing_const_for_thread_local)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use scion_android::pack::flush_frame_batch_with_motion;
+use scion_android::{AndroidFramePacker, EventQueue, StringInterner};
+use scion_core::{
+    ContentMode, Dimension, EventKind, EventPayload, ImageSource, MotionEngine, NodeId, Runtime, UiContext, Viewport,
+};
+use scion_layout::{GlyphRunCache, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits};
+use scion_ui::virtualize::virtual_list;
+
+/// The system allocator, counting the bytes each thread asks for.
+struct Counting;
+
+thread_local! {
+    static BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn count(bytes: usize) {
+    let _ = BYTES.try_with(|total| total.set(total.get() + bytes));
+}
+
+// SAFETY: every call is forwarded unchanged to `System`; the counter itself never allocates.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller upholds `alloc`'s contract.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from `System` through this allocator with the same layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size);
+        // SAFETY: `ptr` came from `System` through this allocator with the same layout.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// What gets past the cache of the host: on a phone each is a call into Java.
+#[derive(Default)]
+struct Platform(usize);
+
+impl TextMeasurer for Platform {
+    fn measure(&mut self, text: &str, size: f32, weight: u16, max: Option<f32>) -> (f32, f32) {
+        self.0 += 1;
+        MockTextMeasurer::new().measure(text, size, weight, max)
+    }
+
+    fn measure_with_traits(&mut self, text: &str, size: f32, weight: u16, traits: TextTraits, max: Option<f32>) -> (f32, f32) {
+        self.0 += 1;
+        MockTextMeasurer::new().measure_with_traits(text, size, weight, traits, max)
+    }
+}
+
+/// The Rust half of the Android host.
+struct Host {
+    rt: Runtime,
+    list: NodeId,
+    layout: LayoutEngine,
+    glyphs: GlyphRunCache,
+    platform: Platform,
+    packer: AndroidFramePacker,
+    strings: StringInterner,
+    engine: MotionEngine,
+}
+
+/// What a frame asked for.
+#[derive(Debug)]
+struct Asked {
+    measured: usize,
+    wire: usize,
+    heap: usize,
+}
+
+const ROW: f32 = 60.0;
+
+impl Host {
+    /// A list that is recycled, with `cell` in every row.
+    fn new(cell: impl Fn(&mut UiContext<'_>, scion_core::Signal<usize>) + 'static) -> Self {
+        let mut rt = Runtime::with_viewport(Viewport { width: 390.0, height: 600.0, scale_factor: 3.0, ..Viewport::default() });
+        let mut list = NodeId::default();
+        rt.build(|cx| {
+            cx.screen(|cx| list = virtual_list(cx, || 10_000, ROW, 0.0, 600.0, cell).id());
+        });
+        let mut host = Self {
+            rt,
+            list,
+            layout: LayoutEngine::new(),
+            glyphs: GlyphRunCache::default(),
+            platform: Platform::default(),
+            packer: AndroidFramePacker::new(),
+            strings: StringInterner::new(),
+            engine: MotionEngine::new(),
+        };
+        host.frame();
+        host
+    }
+
+    fn frame(&mut self) -> Asked {
+        let (measured, heap) = (self.platform.0, BYTES.get());
+        let batch = flush_frame_batch_with_motion(
+            &mut self.rt,
+            &mut self.layout,
+            &mut self.glyphs.wrap(&mut self.platform),
+            &mut EventQueue::default(),
+            &mut self.packer,
+            Some(&mut self.engine),
+        );
+        let mut wire = Vec::new();
+        if !batch.is_empty() {
+            let ids = self.strings.encode_batch(&batch);
+            scion_android::wire::encode_frame(&batch, &ids, &mut wire);
+        }
+        Asked { measured: self.platform.0 - measured, wire: wire.len(), heap: BYTES.get() - heap }
+    }
+
+    /// Scrolls to `row`, so that rows beyond it are bound to cells that left.
+    fn scroll_to(&mut self, row: usize) -> Asked {
+        let handler = self.rt.get_node(self.list).expect("the list").event_handlers[&EventKind::Scroll];
+        self.rt.dispatch_event(handler, EventPayload::Scroll { x: 0.0, y: row as f32 * ROW });
+        self.frame()
+    }
+}
+
+#[test]
+fn a_row_that_comes_into_a_list_has_its_text_measured_once() {
+    let mut host = Host::new(|cx, row| {
+        cx.hstack(|cx| {
+            cx.reactive_text(move || format!("Passenger {}", row.get())).flex_grow(1.0);
+            cx.button("Call");
+        })
+        .width(Dimension::Percent(100.0));
+    });
+    host.scroll_to(9);
+    for row in 10..40 {
+        let asked = host.scroll_to(row);
+        assert_eq!(asked.measured, 1, "one row came in, and its button is known: {asked:?}");
+    }
+}
+
+#[test]
+fn a_picture_that_was_sent_is_neither_written_nor_sent_again() {
+    const PICTURE: usize = 90_000;
+    let pictures: Vec<Vec<u8>> = (0..4u8).map(|seed| (0..PICTURE).map(|i| (i % 251) as u8 ^ seed).collect()).collect();
+    let mut host = Host::new(move |cx, row| {
+        let pictures = pictures.clone();
+        cx.image(ImageSource::Bytes(pictures[0].clone())).reactive(move |patch| {
+            patch.set_image(ImageSource::Bytes(pictures[row.get() % pictures.len()].clone()), ContentMode::Cover);
+        });
+    });
+    for row in 10..20 {
+        host.scroll_to(row);
+    }
+    for row in 20..40 {
+        let asked = host.scroll_to(row);
+        assert!(asked.wire < 400, "its number is enough: {asked:?}");
+        // The app's copy, the node's, the op's and the one that is compared. As text it was another eight.
+        assert!(asked.heap < 6 * PICTURE, "{asked:?}, and a picture is {PICTURE}");
+    }
+}
