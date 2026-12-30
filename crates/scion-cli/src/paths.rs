@@ -89,7 +89,7 @@ pub fn find_android_sdk() -> Option<PathBuf> {
     None
 }
 
-/// Resolves the highest versioned subdirectory under `parent` (e.g., `build-tools/` or `ndk/`).
+/// Resolves the highest versioned subdirectory under `parent` (e.g., `ndk/`).
 pub fn latest_subdir(parent: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(parent).ok()?;
     let mut dirs: Vec<PathBuf> = entries
@@ -99,37 +99,6 @@ pub fn latest_subdir(parent: &Path) -> Option<PathBuf> {
         .collect();
     dirs.sort();
     dirs.pop()
-}
-
-/// Resolves the highest versioned `platforms/android-*/android.jar` inside `sdk`.
-pub fn find_android_platform_jar(sdk: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(sdk.join("platforms")).ok()?;
-    let mut jars: Vec<(u32, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter_map(|dir| {
-            let jar = dir.join("android.jar");
-            if !jar.is_file() {
-                return None;
-            }
-            let api = dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix("android-"))
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
-            Some((api, jar))
-        })
-        .collect();
-    jars.sort_by_key(|(api, _)| *api);
-    jars.pop().map(|(_, jar)| jar)
-}
-
-/// Resolves a build-tools binary (e.g. `aapt2`, `d8`, `zipalign`, `apksigner`) inside `sdk`.
-pub fn find_android_build_tool(sdk: &Path, tool: &str) -> Option<PathBuf> {
-    let bt = latest_subdir(&sdk.join("build-tools"))?;
-    let path = bt.join(tool);
-    path.is_file().then_some(path)
 }
 
 /// Resolves `adb` inside the Android SDK or on `PATH`.

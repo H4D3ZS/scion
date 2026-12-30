@@ -14,8 +14,11 @@ ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 JAVAC="$JAVA_HOME/bin/javac"
 JAR="$JAVA_HOME/bin/jar"
 
-PLATFORM_JAR="$(ls -1 "$ANDROID_SDK"/platforms/android-*/android.jar | sort -V | tail -n 1)"
-BUILD_TOOLS="$(ls -1d "$ANDROID_SDK"/build-tools/* | sort -V | tail -n 1)"
+# These two and no others, each compared with what Google released.
+# shellcheck source=scripts/android-sdk-held.sh
+source "$ROOT_DIR/scripts/android-sdk-held.sh"
+PLATFORM_JAR="$(android_sdk_held "$ANDROID_SDK" "platforms;android-37.0")/android.jar"
+BUILD_TOOLS="$(android_sdk_held "$ANDROID_SDK" "build-tools;37.0.0")"
 D8="$BUILD_TOOLS/d8"
 
 TMP_OUT="$(mktemp -d)"

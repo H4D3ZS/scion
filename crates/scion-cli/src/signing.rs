@@ -10,7 +10,7 @@ use apple_codesign::{AppleCertificate, CodeSigningCertificateExtension, MachFile
 use scion_ios_deploy::signing::{ProvisioningProfile, parse_mobileprovision};
 use serde::Serialize;
 
-use crate::paths::{find_android_build_tool, find_android_sdk, find_jdk_tool};
+use crate::paths::{find_android_sdk, find_jdk_tool};
 use crate::plugin::{PluginManifest, merge_ios_entitlements, sha256_hex};
 use crate::release::find_by_extension;
 use crate::ship::{
@@ -151,8 +151,7 @@ fn inspect_android(package: &Path, format: AndroidFormat) -> Result<SigningRepor
     let (mut verify, mut certificate) = match format {
         AndroidFormat::Apk => {
             let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
-            let apksigner = find_android_build_tool(&sdk, "apksigner")
-                .ok_or("apksigner not found in Android SDK build-tools")?;
+            let apksigner = crate::android_sdk::tool(&sdk, "apksigner")?;
             let mut verify = Command::new(&apksigner);
             verify.arg("verify").arg(package);
             let mut certificate = Command::new(&apksigner);

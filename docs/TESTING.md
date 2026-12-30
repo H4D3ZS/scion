@@ -94,6 +94,7 @@ name and reason of each ignored test.
 | `launch` in Travel's `tests/cold_launch.rs` | must start in a process of its own, so the other tests of that file run it and it never runs by itself | `cargo test -p scion-travel --test cold_launch` (through those tests) |
 | `the_probe_calls_its_swift_adapter_on_uikit`, `the_tour_of_the_written_plugins_answers_on_uikit`, `a_new_plugin_works_on_uikit_before_a_line_of_it_is_written` | build an app with plugins, open it on this Mac and read what every call ended in | `cargo test -p scion-cli --lib xcode::adapters -- --ignored` |
 | `the_tour_is_packaged_over_the_libraries_it_locks` | runs Gradle and loads Google's libraries for passkeys and reviews | `cargo test -p scion-cli --lib gradle -- --ignored` |
+| `gradle_installs_no_part_of_the_android_sdk` | runs Gradle against an empty Android SDK and a server on this computer | `cargo test -p scion-cli --lib gradle -- --ignored` |
 | `gradle_loads_no_tool_that_scion_does_not_list` | runs Gradle with its check switched off and one changed checksum | `cargo test -p scion-cli --lib gradle -- --ignored` |
 | `gradle_makes_the_shell_of_an_app_with_a_library_and_kotlin` | runs Gradle, which loads its plugins and the libraries | `cargo test -p scion-cli --lib gradle -- --ignored` |
 | two tests in `apple_storekit.rs` | need Xcode, and macOS 15 to run: the Swift adapter for every target, and against Apple's own StoreKit code | `cargo test -p scion-plugin-storekit2 --test apple_storekit -- --ignored` |

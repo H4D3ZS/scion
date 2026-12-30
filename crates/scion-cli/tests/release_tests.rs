@@ -127,6 +127,25 @@ fn stages_parse_and_bind_to_channels() {
     assert!(BuildStage::parse("prod").is_err());
 }
 
+/// A shell from before a check was written passed no such check. What the build is made of is in the fingerprint, and every piece of it
+/// counts.
+#[test]
+fn a_package_of_other_tools_or_rules_is_not_reused() {
+    let sandbox = Sandbox::new();
+    let mut opts = sandbox.options(ShipPlatform::Android);
+    let settings = ReleaseSettings::resolve(&mut opts).unwrap();
+    let inputs = collect_inputs(&opts, &settings, SourceCoverage::Always).unwrap();
+    let lists = Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled");
+    let tools = inputs.get("tools").expect("the tools are an input");
+    for list in ["android-gradle/toolchain.sha256", "android-sdk/packages.sha256"] {
+        assert!(tools.contains(&scion_ota::sha256_hex(&fs::read(lists.join(list)).unwrap())), "{list} is not in {tools}");
+    }
+    assert!(inputs.get("rules").is_some());
+    let mut other = inputs.clone();
+    other.add("rules", "another");
+    assert_ne!(other.digest(), inputs.digest());
+}
+
 /// The locks of the native packages are at the root of a workspace, which is no crate that the app depends on. A cached
 /// shell with the library they had before must not ship.
 #[test]
@@ -1159,9 +1178,10 @@ mod cli {
 
     impl Android {
         fn new() -> Option<Self> {
-            use scion_cli::paths::{find_android_build_tool, find_android_ndk_linker, find_android_sdk, find_jdk_tool};
+            use scion_cli::android_sdk;
+            use scion_cli::paths::{find_android_ndk_linker, find_android_sdk, find_jdk_tool};
             let found = find_android_sdk().and_then(|sdk| {
-                find_android_build_tool(&sdk, "apksigner")?;
+                android_sdk::tool(&sdk, "apksigner").ok()?;
                 find_jdk_tool("keytool")?;
                 Some((sdk.display().to_string(), find_android_ndk_linker(&sdk, "arm64-v8a")?))
             });

@@ -19,8 +19,10 @@ RUNNER_DIR="$ROOT_DIR/templates/android-runner"
 set +eu; . "$ROOT_DIR/scripts/gate/env.sh"; set -eu
 ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 
-PLATFORM_JAR="$(ls -1 "$ANDROID_SDK"/platforms/android-*/android.jar | sort -V | tail -n 1)"
-BUILD_TOOLS="$(ls -1d "$ANDROID_SDK"/build-tools/* | sort -V | tail -n 1)"
+# shellcheck source=scripts/android-sdk-held.sh
+source "$ROOT_DIR/scripts/android-sdk-held.sh"
+PLATFORM_JAR="$(android_sdk_held "$ANDROID_SDK" "platforms;android-36")/android.jar"
+BUILD_TOOLS="$(android_sdk_held "$ANDROID_SDK" "build-tools;37.0.0")"
 NDK_DIR="$(ls -1d "$ANDROID_SDK"/ndk/* | sort -V | tail -n 1)"
 HOST_TAG="$(uname -s | tr '[:upper:]' '[:lower:]')"
 LLVM_BIN="$NDK_DIR/toolchains/llvm/prebuilt/${HOST_TAG}-x86_64/bin"

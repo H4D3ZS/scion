@@ -29,6 +29,11 @@ impl FingerprintInputs {
         self.0.insert((label.into(), value.into()));
     }
 
+    /// The value of the input `label`, the first where it has several.
+    pub fn get(&self, label: &str) -> Option<&str> {
+        self.0.iter().find(|(name, _)| name == label).map(|(_, value)| value.as_str())
+    }
+
     /// The fingerprint, as lowercase hex.
     pub fn digest(&self) -> String {
         let mut message = Vec::from(*b"scion-native-fingerprint-v1\n");
@@ -120,6 +125,10 @@ pub enum SourceCoverage {
     Always,
 }
 
+/// Goes up when the way a shell is made or checked changes, and nothing else in the fingerprint does. Scion's own version
+/// stays the same for weeks of changes.
+const RULES: &str = "1";
+
 /// Collects the native fingerprint inputs of the app `opts` ships.
 ///
 /// The version and build number are left out, because a cached shell can be given new ones.
@@ -139,6 +148,9 @@ pub fn collect_inputs(
     });
     inputs.add("scion", env!("CARGO_PKG_VERSION"));
     inputs.add("abi", native_abi_fingerprint());
+    // A shell that was made under other rules is not reused, and neither are the checks it passed.
+    inputs.add("rules", RULES);
+    inputs.add("tools", crate::release::tools());
     let rustc = Command::new("rustc")
         .arg("-vV")
         .current_dir(root)

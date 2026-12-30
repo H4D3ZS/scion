@@ -10,6 +10,7 @@ pub mod aab;
 pub mod ai;
 mod android_adapters;
 pub mod android_package;
+pub mod android_sdk;
 pub mod android_version;
 pub mod api;
 pub mod api_index;

@@ -63,6 +63,34 @@ pub fn verify_detached_hex(
         .map_err(|e| format!("detached signature verification failed: {e}"))
 }
 
+/// One digest of every file in `dir` and of where it is, without `leave_out`, which are names directly in `dir`. A link
+/// counts too, by what it points to: whoever starts something in `dir` follows it.
+pub(crate) fn tree_sha256(dir: &Path, leave_out: &[&str]) -> Result<String, String> {
+    let (mut rows, mut pending) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(at) = pending.pop() {
+        let fail = |e: std::io::Error| format!("cannot read {}: {e}", at.display());
+        for entry in std::fs::read_dir(&at).map_err(fail)? {
+            let entry = entry.map_err(fail)?;
+            let (path, kind) = (entry.path(), entry.file_type().map_err(fail)?);
+            let name = path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/");
+            if leave_out.contains(&name.as_str()) {
+                continue;
+            }
+            let digest = if kind.is_dir() {
+                pending.push(path);
+                continue;
+            } else if kind.is_file() {
+                scion_ota::sha256_hex(&std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?)
+            } else {
+                format!("-> {}", std::fs::read_link(&path).map(|to| to.display().to_string()).unwrap_or_default())
+            };
+            rows.push(format!("{name} {digest}\n"));
+        }
+    }
+    rows.sort();
+    Ok(scion_ota::sha256_hex(rows.concat().as_bytes()))
+}
+
 /// Verifies a cached-on-disk artifact: mandatory SHA-256 digest, plus an optional detached Ed25519
 /// signature (`signature_hex` + `public_key_hex`). Called **before** the artifact is trusted.
 pub fn verify_artifact(

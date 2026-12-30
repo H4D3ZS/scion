@@ -42,7 +42,7 @@ scripts/setup/bootstrap.sh             # installs what is missing; safe to run a
 | `rust` | rustup, the pinned toolchain with clippy, four targets. The toolchain becomes rustup's default | rust-lang.org; rustup is checked against a SHA-256 in `versions.env`, and checks the rest itself |
 | `cargo-tools` | `cargo-deny`, `cargo-audit` | crates.io, built with their own lockfiles |
 | `jdk` | Eclipse Temurin 21, about 200 MB | GitHub, checked against a SHA-256 in `versions.env` |
-| `android` | command-line tools, platform tools, two platforms, build-tools, the NDK, about 5 GB | Google, after you accept its licences; the first are checked against a SHA-1 in `versions.env` and fetch the rest |
+| `android` | command-line tools, platform tools, two platforms, build-tools, the NDK, about 5 GB | Google, after you accept its licences; the first are checked against a SHA-1 in `versions.env` and fetch the rest. The platforms and the build tools are then compared, file by file, with `packages.sha256`, and removed if they differ ([SUPPLY_CHAIN.md](SUPPLY_CHAIN.md)) |
 | `cli` | the `scion` command | this checkout |
 | `gate` | the state directory and the storage guard of the acceptance gate | this checkout |
 

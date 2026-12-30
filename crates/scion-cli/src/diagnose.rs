@@ -2109,11 +2109,12 @@ fn doctor_fix(name: &str) -> Option<&'static str> {
         "java:javac" => crate::doctor::JDK_FIX,
         "android:sdk" => "export ANDROID_HOME=\"$HOME/Library/Android/sdk\"",
         "android:aapt2" | "android:d8" | "android:zipalign" | "android:apksigner" => {
-            "sdkmanager \"build-tools;36.0.0\""
+            "sdkmanager \"build-tools;37.0.0\""
         }
+        "android:platform" => "sdkmanager \"platforms;android-36\"",
         "android:adb" => "sdkmanager \"platform-tools\"",
         "android:emulator" => "sdkmanager \"emulator\"",
-        "android:ndk" => "sdkmanager \"ndk;27.1.12297006\"",
+        "android:ndk" => "sdkmanager \"ndk;30.0.16248370\"",
         "release:cargo-audit" => "cargo install cargo-audit",
         "release:bundletool" => crate::bundletool::INSTALL,
         "release:tart" => "brew install cirruslabs/cli/tart",

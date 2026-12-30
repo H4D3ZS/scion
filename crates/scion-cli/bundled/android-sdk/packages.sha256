@@ -1,0 +1,9 @@
+# The packages of Google's Android SDK that get into an app, or run while it is packaged: `<package> <system> <files> <sha256>`.
+# The digest is of the unpacked package, whoever installed it: of the sorted lines `<path> <sha256>`, without the package.xml that sdkmanager adds.
+# They are the files of platform-36_r02.zip, platform-37.0_r02.zip and build-tools_r37_{macosx,linux,windows}.zip on dl.google.com/android/repository.
+# scripts/android-sdk-packages.py makes this list and compares it with those archives. The CLI, scripts/setup and the runner's script read it.
+build-tools;37.0.0 linux 168 be2f6c97a0ea500b0cae214b0faaf58485c1646bea9ffc806ad781c42ce8f27d
+build-tools;37.0.0 macos 169 bf7f81a918df9b5dc0797fa11e95ad730fa3284ef5c5dc41d5b45880dd08bb6e
+build-tools;37.0.0 windows 169 65966fceca88454118b05182c6601fb370494cc2a5e3f1aff63d4e4c8b8cb166
+platforms;android-36 any 11342 babec72d7a3c265a852f548be0737e5b922749c71191d8e091b86011a2ce8529
+platforms;android-37.0 any 11384 8cf3e73ed0887d4edc7e1b64b7f36e24a99bb47100b7fa822716783eb3a91a6b

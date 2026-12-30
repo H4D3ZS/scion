@@ -14,6 +14,11 @@ class Bootstrap(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         root = self.home / "checkout"
         shutil.copytree(HERE, root / "scripts/setup", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(HERE.parent / "android-sdk-held.sh", root / "scripts")
+        listed = root / "crates/scion-cli/bundled/android-sdk/packages.sha256"
+        listed.parent.mkdir(parents=True)
+        shutil.copy(HERE.parent.parent / listed.relative_to(root), listed)
+        self.listed = listed
         shutil.copytree(HERE.parent / "gate", root / "scripts/gate", ignore=shutil.ignore_patterns("__pycache__"))
         self.root, self.tools, self.served = root, self.home / "tools", self.home / "served"
         self.served.mkdir()
@@ -77,6 +82,33 @@ class Bootstrap(unittest.TestCase):
         self.pin(ANDROID_TOOLS_SHA1=hashlib.sha1((self.served / "tools.zip").read_bytes()).hexdigest())
         self.run_it("--only", "android", "--accept-android-licenses")
         self.assertTrue(ran.exists(), "the right one is used")
+
+    def test_a_package_that_is_not_googles_is_removed_again(self):
+        # An sdkmanager that installs one file where the real one unpacks a package.
+        sdk = self.home / "Library/Android/sdk"
+        self.tool("adb", "exit 0", sdk / "platform-tools")
+        self.tool("sdkmanager", f"""for p in "$@"; do case $p in *\\;*) d="{sdk}/${{p//;//}}"; mkdir -p "$d/lib"; echo tool > "$d/lib/d8.jar"; echo licence > "$d/package.xml";; esac; done""",
+                  sdk / "cmdline-tools/latest/bin")
+        self.pin(ANDROID_PACKAGES='"build-tools;1.0.0"')
+        inner = hashlib.sha256(b"tool\n").hexdigest()
+        right = hashlib.sha256(f"lib/d8.jar {inner}\n".encode()).hexdigest()
+        self.listed.write_text(f"build-tools;1.0.0 macos 1 {'0' * 64}\n")
+        code, said = self.run_it("--only", "android", "--accept-android-licenses")
+        self.assertEqual(code, 1, said)
+        self.assertIn(f"its digest is {right}", said)
+        self.assertIn("deleted, not used", said)
+        self.assertFalse((sdk / "build-tools/1.0.0").exists())
+        self.listed.write_text("# nothing\n")
+        code, said = self.run_it("--only", "android", "--accept-android-licenses")
+        self.assertEqual(code, 1, said)
+        self.assertIn("there is no digest of build-tools;1.0.0", said)
+        self.listed.write_text(f"build-tools;1.0.0 macos 1 {right}\n")
+        self.assertEqual(self.run_it("--only", "android", "--accept-android-licenses")[0], 0)
+        # And one that was changed since is not called present.
+        (sdk / "build-tools/1.0.0/lib/d8.jar").write_text("other\n")
+        code, said = self.run_it("--check", "--only", "android")
+        self.assertEqual(code, 2, said)
+        self.assertIn("is not what Google released", said)
 
     def test_rustup_is_checked_before_it_runs(self):
         ran = self.home / "ran"

@@ -915,10 +915,11 @@ mod tests {
     /// The same question put to the tool that has the last word.
     #[test]
     fn aapt2_links_the_manifest_of_every_module() {
-        use crate::paths::{find_android_build_tool, find_android_platform_jar, find_android_sdk};
+        use crate::android_sdk::{platform_jar, tool};
+        use crate::paths::find_android_sdk;
         use crate::ship::{AndroidReleaseSpec, TempDirGuard, generate_android_release_manifest};
         let tools = find_android_sdk()
-            .and_then(|sdk| Some((find_android_build_tool(&sdk, "aapt2")?, find_android_platform_jar(&sdk)?)));
+            .and_then(|sdk| Some((tool(&sdk, "aapt2").ok()?, platform_jar(&sdk).ok()?)));
         let Some((aapt2, platform)) = tools else {
             eprintln!("not executed: no Android SDK with aapt2 and a platform");
             return;

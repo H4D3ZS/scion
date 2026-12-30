@@ -3,7 +3,8 @@
 #
 # Prepares a Mac for working on Scion: the versions in versions.env, from their publishers. What it downloads itself
 # (rustup, the JDK, Google's command-line tools) is checked against a checksum recorded there, and is not opened when that
-# differs; rustup, Cargo and sdkmanager check what they fetch. Run it from a checkout. It can be run again: what is there
+# differs. The platforms and the build tools that sdkmanager installs are compared with scripts/android-sdk-held.sh, and removed
+# when they are not Google's; the NDK and what rustup and Cargo fetch is checked by those alone. Run it from a checkout. It can be run again: what is there
 # already is left alone, also in another version, which it names.
 #
 #   --check                      looks, installs nothing
@@ -17,7 +18,7 @@
 # The record, with the seconds each part took, is in $SCION_GATE_HOME/setup/.
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); cd "$here/../.." || exit 2
-. "$here/versions.env"
+. "$here/versions.env"; . "$here/../android-sdk-held.sh"
 check= only= licences= emulator=
 while [ $# -gt 0 ]; do case $1 in
   --check) check=1;; --only) shift; only=,${1:-},;; --accept-android-licenses) licences=1;; --emulator) emulator=1;;
@@ -117,6 +118,7 @@ look_android() {
   [ -x "$ANDROID_HOME/platform-tools/adb" ] || { echo "no Android SDK in ${ANDROID_HOME/#$HOME/~}"; return 1; }
   local package want="$ANDROID_PACKAGES"; [ -n "$emulator" ] && want="$want emulator $ANDROID_IMAGE"
   for package in $want; do [ -d "$ANDROID_HOME/${package//;//}" ] || { echo "$package is not installed"; return 1; }; done
+  for package in $want; do android_sdk_gets_in "$package" || continue; android_sdk_held "$ANDROID_HOME" "$package" >/dev/null || return 1; done
   if [ -n "$emulator" ]; then [ -f "$HOME/.android/avd/$AVD_NAME.ini" ] || { echo "the virtual device $AVD_NAME does not exist"; return 1; }; fi
   echo "$(tr ' ' ',' <<< "$ANDROID_PACKAGES")${emulator:+, $AVD_NAME}"
 }
@@ -129,7 +131,13 @@ install_android() {
   fi
   # The licences are Google's, between Google and whoever installs. Without the flag it shows them and waits for a yes.
   if [ -n "$licences" ]; then yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true; else "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses; fi
-  for package in $want; do [ -d "$ANDROID_HOME/${package//;//}" ] || "$sdkmanager" --sdk_root="$ANDROID_HOME" "$package"; done
+  for package in $want; do
+    [ -d "$ANDROID_HOME/${package//;//}" ] && continue
+    "$sdkmanager" --sdk_root="$ANDROID_HOME" "$package"
+    android_sdk_gets_in "$package" || continue
+    # sdkmanager has unpacked it, and nothing in it has run.
+    android_sdk_held "$ANDROID_HOME" "$package" >/dev/null || { rm -rf "${ANDROID_HOME:?}/${package//;//}"; echo "$package: deleted, not used"; return 1; }
+  done
   if [ -n "$emulator" ] && [ ! -f "$HOME/.android/avd/$AVD_NAME.ini" ]; then
     echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n "$AVD_NAME" -k "$ANDROID_IMAGE" -d "$AVD_DEVICE"
   fi

@@ -36,6 +36,11 @@ pub(crate) fn toolchain() -> Result<Checksums, String> {
     from_lines(TOOLCHAIN)
 }
 
+/// The SHA-256 of the list itself.
+pub(crate) fn toolchain_sha256() -> String {
+    scion_ota::sha256_hex(TOOLCHAIN.as_bytes())
+}
+
 pub(crate) fn from_lines(text: &str) -> Result<Checksums, String> {
     let mut all = Checksums::default();
     for line in text.lines().filter(|line| !line.starts_with('#') && !line.is_empty()) {
@@ -154,6 +159,12 @@ impl Checksums {
     /// These without the files that `known` has.
     pub(crate) fn without(&self, known: &Self) -> Self {
         Self(self.0.iter().filter(|(file, _)| !known.0.contains_key(file)).map(|(file, sha256)| (file.clone(), sha256.clone())).collect())
+    }
+
+    /// The components that these have and `known` does not, each once.
+    pub(crate) fn components_beside(&self, known: &Self) -> Vec<String> {
+        let all: std::collections::BTreeSet<&String> = self.0.keys().map(|file| &file.component).collect();
+        all.into_iter().filter(|component| !known.has(component)).cloned().collect()
     }
 
     pub(crate) fn has(&self, component: &str) -> bool {

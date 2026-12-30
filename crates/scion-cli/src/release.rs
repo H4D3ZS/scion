@@ -636,6 +636,12 @@ fn find_shell(
     Ok((fingerprint, dir, shell))
 }
 
+/// Everything that the build itself is made of and that has a version or a checksum in this `scion`: Gradle, its Android plugin,
+/// the parts of the Android SDK, and how the native halves of plugins are compiled.
+pub(crate) fn tools() -> String {
+    [gradle::tools(), crate::android_sdk::tools(), xcode::adapters::RECIPE.to_string()].join(" ")
+}
+
 /// Whether a miss is built with Xcode or Gradle.
 fn use_native_tool(opts: &ShipOptions, settings: &ReleaseSettings) -> bool {
     match opts.platform {

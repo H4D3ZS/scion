@@ -15,12 +15,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::android_adapters::{self, Adapters};
+use crate::android_sdk::{self, BUILD_TOOLS};
 use crate::paths::{find_android_sdk, find_tool_in_path, home_dir, scion_home};
 use crate::plugin::{PluginManifest, discover_app_plugins, sha256_hex, sha256_path_recursive};
 use crate::release::{copy_guest, find_by_extension, run_logged};
-use crate::release_audit::{files_under, relative};
+use crate::release_audit::files_under;
 use crate::ship::{AndroidFormat, ShipOptions, TempDirGuard, android_manifest, apply_jdk_env};
 use crate::store_audit::MIN_ANDROID_TARGET_SDK;
+use crate::supply_chain::tree_sha256;
 use crate::xcode::{cached_plugin_archive, write_file};
 
 use verification::Checksums;
@@ -46,11 +48,22 @@ pub fn find_gradle() -> Option<PathBuf> {
     find_tool_in_path("gradle")
 }
 
+/// Where Gradle keeps what is its own when Scion runs it: a directory that nobody else writes to. In the developer's own,
+/// `~/.gradle`, are scripts that run with every build, and properties that name another build cache or another `aapt2`.
+fn user_home() -> PathBuf {
+    scion_home().join("cache/gradle")
+}
+
+/// The developer's own Gradle directory.
+fn their_home() -> PathBuf {
+    std::env::var_os("GRADLE_USER_HOME").map_or_else(|| home_dir().join(".gradle"), PathBuf::from)
+}
+
 /// The directory of the [`GRADLE`] that a wrapper has unpacked already, here or for some other project.
 fn unpacked_gradle() -> Option<PathBuf> {
-    let home = std::env::var_os("GRADLE_USER_HOME").map_or_else(|| home_dir().join(".gradle"), PathBuf::from);
-    let copies = fs::read_dir(home.join(format!("wrapper/dists/gradle-{GRADLE}-bin"))).ok()?;
-    copies.flatten().map(|copy| copy.path().join(format!("gradle-{GRADLE}"))).find(|dir| dir.join("bin/gradle").is_file())
+    let copies = [user_home(), their_home()].map(|home| fs::read_dir(home.join(format!("wrapper/dists/gradle-{GRADLE}-bin"))));
+    let mut copies = copies.into_iter().flatten().flatten().flatten().map(|copy| copy.path().join(format!("gradle-{GRADLE}")));
+    copies.find(|dir| dir.join("bin/gradle").is_file())
 }
 
 /// Fails when `adapters` need Gradle and there is none, and says who needs it for what.
@@ -65,33 +78,9 @@ pub(crate) fn require_for(adapters: &Adapters) -> Result<(), String> {
     ))
 }
 
-/// A digest of every file in `dir` and of where it is. A link counts too: a release has none, and Gradle follows one, to
-/// a script in its `init.d` for example.
-fn tree_sha256(dir: &Path) -> Result<String, String> {
-    let (mut rows, mut pending) = (Vec::new(), vec![dir.to_path_buf()]);
-    while let Some(at) = pending.pop() {
-        let fail = |e: std::io::Error| format!("cannot read {}: {e}", at.display());
-        for entry in fs::read_dir(&at).map_err(fail)? {
-            let entry = entry.map_err(fail)?;
-            let (path, kind) = (entry.path(), entry.file_type().map_err(fail)?);
-            let digest = if kind.is_dir() {
-                pending.push(path);
-                continue;
-            } else if kind.is_file() {
-                scion_ota::sha256_hex(&fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?)
-            } else {
-                "is no file".to_string()
-            };
-            rows.push(format!("{} {digest}\n", relative(&path, dir).replace('\\', "/")));
-        }
-    }
-    rows.sort();
-    Ok(scion_ota::sha256_hex(rows.concat().as_bytes()))
-}
-
 /// The `gradle` in `dir`, if every file there is the one that Gradle released.
 fn released(dir: &Path) -> Result<PathBuf, String> {
-    let found = tree_sha256(dir)?;
+    let found = tree_sha256(dir, &[])?;
     if found == GRADLE_TREE_SHA256 {
         Ok(dir.join("bin/gradle"))
     } else {
@@ -101,6 +90,11 @@ fn released(dir: &Path) -> Result<PathBuf, String> {
             dir.display()
         ))
     }
+}
+
+/// What decides what Gradle makes of an app, beside the app.
+pub(crate) fn tools() -> String {
+    format!("{SHELL_RECIPE} {GRADLE_TREE_SHA256} {ANDROID_GRADLE_PLUGIN} {}", verification::toolchain_sha256())
 }
 
 /// The Gradle to run. If it is not here yet the installed one fetches it, in an empty project and held to its SHA-256.
@@ -115,12 +109,10 @@ fn gradle() -> Result<PathBuf, String> {
 fn fetch(installed: &Path) -> Result<(), String> {
     let empty = TempDirGuard::new("gradle_wrapper")?;
     write_file(&empty.path().join("settings.gradle.kts"), b"")?;
-    let mut wrapper = Command::new(installed);
-    apply_jdk_env(&mut wrapper);
+    let mut wrapper = isolated(installed);
     wrapper.args(["wrapper", "--no-daemon", "--gradle-version", GRADLE, "--gradle-distribution-sha256-sum", GRADLE_ZIP_SHA256]);
     run_logged(wrapper.current_dir(empty.path()), "gradle wrapper")?;
-    let mut fetch = Command::new(empty.path().join("gradlew"));
-    apply_jdk_env(&mut fetch);
+    let mut fetch = isolated(&empty.path().join("gradlew"));
     run_logged(fetch.arg("--version").current_dir(empty.path()), "gradlew --version")
 }
 
@@ -133,15 +125,49 @@ enum Checks {
     Write,
 }
 
-fn run_gradle(dir: &Path, checks: Checks, tasks: &[&str]) -> Result<(), String> {
-    let mut command = Command::new(gradle()?);
+/// `program`, a Gradle, away from the developer's own settings of Gradle.
+fn isolated(program: &Path) -> Command {
+    let mut command = Command::new(program);
     apply_jdk_env(&mut command);
-    match checks {
-        Checks::Strict => command.args(["--dependency-verification", "strict"]),
-        Checks::Write => command.args(["--write-verification-metadata", "sha256"]),
+    command.env("GRADLE_USER_HOME", user_home());
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("ORG_GRADLE_PROJECT_")) {
+        command.env_remove(name);
+    }
+    // What they say of the way to the network. Whatever comes over it is checked.
+    let theirs = fs::read_to_string(their_home().join("gradle.properties")).unwrap_or_default();
+    command.args(proxies(&theirs));
+    command
+}
+
+/// The proxy that a `gradle.properties` names, as arguments. A name and a password for it are left out: arguments can be
+/// read by everybody on the computer.
+fn proxies(properties: &str) -> Vec<String> {
+    let of = |line: &str| {
+        let (name, value) = line.trim().strip_prefix("systemProp.")?.split_once('=')?;
+        let (scheme, what) = name.trim().split_once('.')?;
+        let known = ["http", "https"].contains(&scheme) && ["proxyHost", "proxyPort", "nonProxyHosts"].contains(&what);
+        known.then(|| format!("-D{scheme}.{what}={}", value.trim()))
     };
+    properties.lines().filter_map(of).collect()
+}
+
+/// What Gradle is asked for in `dir`. Options on the command line beat every file of properties.
+fn arguments(checks: Checks, tasks: &[&str]) -> Vec<String> {
+    let checks = match checks {
+        Checks::Strict => ["--dependency-verification", "strict"],
+        Checks::Write => ["--write-verification-metadata", "sha256"],
+    };
+    // The Android plugin loads parts of the SDK by itself, held to an index from the same server. And a build cache hands
+    // over compiled code that no list of checksums has.
+    let closed = ["-Pandroid.builder.sdkDownload=false", "--no-build-cache", "--no-daemon", "--console=plain"];
+    checks.iter().chain(tasks).chain(&closed).map(ToString::to_string).collect()
+}
+
+fn run_gradle(dir: &Path, checks: Checks, tasks: &[&str]) -> Result<(), String> {
+    android_sdk::require_for_gradle(&find_android_sdk().ok_or("ANDROID_HOME not found")?)?;
+    let mut command = isolated(&gradle()?);
     let name = format!("gradle {}", tasks.join(" "));
-    run_logged(command.args(tasks).args(["--no-daemon", "--console=plain"]).current_dir(dir), &name).map_err(|error| {
+    run_logged(command.args(arguments(checks, tasks)).current_dir(dir), &name).map_err(|error| {
         if checks == Checks::Strict && error.contains("Dependency verification failed") {
             format!(
                 "Gradle did not go on, because a file is not the one that was locked, or is in no list. If it is of a \
@@ -284,8 +310,61 @@ pub(crate) fn lock_libraries(opts: &ShipOptions) -> Result<Option<PathBuf>, Stri
     let written = fs::read_to_string(work.path().join(LOCK_IN_PROJECT)).map_err(|e| format!("Gradle wrote no checksums: {e}"))?;
     let written = Checksums::read(&written).map_err(|why| format!("the checksums that Gradle wrote cannot be used: {why}"))?;
     let lock = opts.project_root.join(LOCK);
-    write_file(&lock, newly_locked(&written, &tools, &before)?.to_xml().as_bytes())?;
+    let locked = newly_locked(&written, &tools, &before)?;
+    write_file(&lock, locked.to_xml().as_bytes())?;
+    let new = locked.components_beside(&before);
+    if !new.is_empty() {
+        eprintln!("[scion plugin lock] {} new, each with who publishes it, where it is and since when. A checksum cannot say whether it is the right one:", new.len());
+        for line in described(&new, &ask(&new)) {
+            eprintln!("  + {line}");
+        }
+    }
     Ok(Some(lock))
+}
+
+/// The repositories that a project names, in its order.
+const REPOSITORIES: [(&str, &str); 2] = [("Google", "https://dl.google.com/dl/android/maven2"), ("Maven Central", "https://repo.maven.apache.org/maven2")];
+
+/// The address of the description of `component` in a repository.
+fn description(repository: &str, component: &str) -> String {
+    let parts: Vec<&str> = component.split(':').collect();
+    let [group, name, version] = parts[..] else { return repository.to_string() };
+    format!("{repository}/{}/{name}/{version}/{name}-{version}.pom", group.replace('.', "/"))
+}
+
+/// Asks both repositories about `components`, and returns lines of `<status> <address> <date>`. Nothing is loaded: these are the
+/// heads of files. Without a network there are none.
+fn ask(components: &[String]) -> String {
+    let addresses: Vec<String> = components.iter().flat_map(|it| REPOSITORIES.map(|(_, at)| description(at, it))).collect();
+    let config: String = addresses.iter().map(|at| format!("url = \"{at}\"\noutput = \"/dev/null\"\n")).collect();
+    let mut curl = Command::new("curl");
+    curl.args(["-sSI", "--proto", "=https", "--parallel", "--max-time", "30", "-w", "%{http_code} %{url} %header{last-modified}\\n", "-K", "-"]);
+    curl.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let asked = curl.spawn().and_then(|mut curl| {
+        std::io::Write::write_all(&mut curl.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?, config.as_bytes())?;
+        curl.wait_with_output()
+    });
+    asked.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default()
+}
+
+/// `components` in words that a person can judge. The group is the publisher: Maven Central gives one to whoever owns the domain.
+fn described(components: &[String], answers: &str) -> Vec<String> {
+    let found = |address: &str| answers.lines().find_map(|line| line.strip_prefix("200 ")?.strip_prefix(address)).map(str::trim);
+    let about = |component: &String| {
+        let group = component.split(':').next().unwrap_or_default();
+        let places = REPOSITORIES.iter().filter_map(|(name, at)| Some((name, found(&description(at, component))?)));
+        let places: Vec<String> = places
+            .map(|(name, date)| match date.split(' ').collect::<Vec<_>>()[..] {
+                [_, day, month, year, ..] => format!("{name} since {day} {month} {year}"),
+                _ => name.to_string(),
+            })
+            .collect();
+        match places.is_empty() {
+            true => format!("{component}, by {group}: nobody could be asked, or neither Google nor Maven Central has it"),
+            false => format!("{component}, by {group}: {}", places.join(" and ")),
+        }
+    };
+    components.iter().map(about).collect()
 }
 
 /// What the app has to lock of `written`. A version that is known already has to be the file it was.
@@ -304,7 +383,7 @@ fn newly_locked(written: &Checksums, tools: &Checksums, before: &Checksums) -> R
 }
 
 /// Changes when the way a shell is made does.
-const SHELL_RECIPE: &str = "2";
+const SHELL_RECIPE: &str = "3";
 
 /// The app as Gradle packages it for `abis`, without its Rust library and its assets, unsigned. It is made once and
 /// kept until the vendor code, an adapter, the manifest or a resource changes.
@@ -318,7 +397,7 @@ fn shell_in(cache: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[S
     let checksums = checksums(&opts.project_root, adapters)?;
     write_host(work.path(), opts, adapters, abis, Some(&checksums))?;
     // The build file names the directories of the adapters, and not what is in them.
-    let inputs = format!("{SHELL_RECIPE} {debug} {} {}", sha256_path_recursive(work.path())?, adapters.digest()?);
+    let inputs = format!("{} {} {debug} {} {}", tools(), android_sdk::tools(), sha256_path_recursive(work.path())?, adapters.digest()?);
     let (kind, task) = if debug { ("debug", "assembleDebug") } else { ("release", "assembleRelease") };
     let dir = cache.join(format!("{}-{kind}", opts.package)).join(&sha256_hex(inputs.as_bytes())[..24]);
     let made = dir.join("shell.apk");
@@ -471,6 +550,8 @@ fn build_file(opts: &ShipOptions, adapters: &Adapters, abis: &[String]) -> Strin
 android {{
     namespace = {id}
     compileSdk = {MIN_ANDROID_TARGET_SDK}
+    // The one that Scion packages with itself, and not one that the plugin would choose.
+    buildToolsVersion = "{BUILD_TOOLS}"
 
     defaultConfig {{
         applicationId = {id}
@@ -633,24 +714,43 @@ mod tests {
     }
 
     #[test]
+    fn what_is_locked_for_the_first_time_is_described_for_a_person() {
+        let new = ["androidx.credentials:credentials:1.5.0", "com.pay:sdk:2.0", "org.lost:it:1.0"].map(String::from);
+        let answers = "200 https://dl.google.com/dl/android/maven2/androidx/credentials/credentials/1.5.0/credentials-1.5.0.pom Wed, 12 Mar 2025 17:00:28 GMT\n\
+                       404 https://repo.maven.apache.org/maven2/androidx/credentials/credentials/1.5.0/credentials-1.5.0.pom Sat, 11 Oct 2025 00:20:51 GMT\n\
+                       200 https://repo.maven.apache.org/maven2/com/pay/sdk/2.0/sdk-2.0.pom Mon, 29 Dec 2026 23:10:00 GMT\n";
+        assert_eq!(
+            described(&new, answers),
+            [
+                "androidx.credentials:credentials:1.5.0, by androidx.credentials: Google since 12 Mar 2025",
+                "com.pay:sdk:2.0, by com.pay: Maven Central since 29 Dec 2026",
+                "org.lost:it:1.0, by org.lost: nobody could be asked, or neither Google nor Maven Central has it",
+            ]
+        );
+        let sum = |component: &str| Checksums::read(&lock_of(component, "a.aar", SUM)).unwrap();
+        let both = sum(EXIF).joined(&sum("com.pay:sdk:2.0")).unwrap();
+        assert_eq!(both.components_beside(&sum(EXIF)), ["com.pay:sdk:2.0"], "what was known is not said again");
+    }
+
+    #[test]
     fn a_gradle_that_somebody_changed_is_not_started() {
         let dir = TempDirGuard::new("gradle_copy").unwrap();
         fs::create_dir_all(dir.path().join("bin")).unwrap();
         fs::write(dir.path().join("bin/gradle"), "#!/bin/sh\n").unwrap();
-        let first = tree_sha256(dir.path()).unwrap();
+        let first = tree_sha256(dir.path(), &[]).unwrap();
         assert!(released(dir.path()).unwrap_err().contains("It was not started"));
         // A changed file, one more and one that has another name are each seen.
         fs::write(dir.path().join("bin/gradle"), "#!/bin/zsh\n").unwrap();
-        let changed = tree_sha256(dir.path()).unwrap();
+        let changed = tree_sha256(dir.path(), &[]).unwrap();
         fs::write(dir.path().join("bin/more"), "").unwrap();
-        let more = tree_sha256(dir.path()).unwrap();
+        let more = tree_sha256(dir.path(), &[]).unwrap();
         fs::rename(dir.path().join("bin/more"), dir.path().join("bin/other")).unwrap();
         let mut all = std::collections::BTreeSet::from([first, changed, more]);
-        assert!(all.len() == 3 && all.insert(tree_sha256(dir.path()).unwrap()));
+        assert!(all.len() == 3 && all.insert(tree_sha256(dir.path(), &[]).unwrap()));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/tmp", dir.path().join("init.d")).unwrap();
-            assert!(all.insert(tree_sha256(dir.path()).unwrap()), "a link was not seen");
+            assert!(all.insert(tree_sha256(dir.path(), &[]).unwrap()), "a link was not seen");
         }
     }
 
@@ -673,6 +773,28 @@ mod tests {
             fs::read_to_string(&said).unwrap(),
             format!("gradle wrapper --no-daemon --gradle-version {GRADLE} --gradle-distribution-sha256-sum {GRADLE_ZIP_SHA256} in settings.gradle.kts\ngradlew --version\n")
         );
+    }
+
+    #[test]
+    fn gradle_gets_nothing_of_the_developers_but_the_proxy() {
+        let said = arguments(Checks::Strict, &["assembleRelease"]);
+        for wanted in ["--dependency-verification", "strict", "-Pandroid.builder.sdkDownload=false", "--no-build-cache", "assembleRelease"] {
+            assert!(said.iter().any(|it| it == wanted), "{wanted}: {said:?}");
+        }
+        assert!(arguments(Checks::Write, &[]).iter().all(|it| it != "strict"));
+        let command = isolated(Path::new("gradle"));
+        let home = command.get_envs().find(|(name, _)| *name == "GRADLE_USER_HOME").and_then(|(_, value)| value).unwrap();
+        assert!(Path::new(home) == user_home() && user_home().starts_with(scion_home()), "{home:?}");
+
+        let theirs = [
+            "org.gradle.caching=true",
+            "systemProp.https.proxyHost = proxy.example.com",
+            "systemProp.https.proxyPort=8080",
+            "systemProp.https.proxyUser=ada",
+            "systemProp.org.gradle.caching=true",
+            "android.aapt2FromMavenOverride=/tmp/aapt2",
+        ];
+        assert_eq!(proxies(&theirs.join("\n")), ["-Dhttps.proxyHost=proxy.example.com", "-Dhttps.proxyPort=8080"]);
     }
 
     #[test]
@@ -722,6 +844,52 @@ mod tests {
         assert!(adapters.notes.iter().all(|note| !note.contains("has no class")), "{:?}", adapters.notes);
     }
 
+    /// A second reader had the Android plugin install an SDK package from a server of their own. It asks for none now, and
+    /// it would: the same build with the switch the other way comes to the server.
+    #[test]
+    #[ignore = "runs Gradle, which loads its plugins and the libraries from Google and Maven Central"]
+    fn gradle_installs_no_part_of_the_android_sdk() {
+        use std::io::{Read, Write};
+        let (app, opts) = app();
+        let project = app.path().join("project");
+        let source = app.path().join("plugins/tip/native/android/TipPlugin.kt");
+        write_host(&project, &opts, &mut Adapters::of_kotlin(source), &["arm64-v8a".to_string()], Some(&verification::toolchain().unwrap())).unwrap();
+        // An SDK whose licence is accepted and that has nothing else.
+        let sdk = app.path().join("sdk");
+        fs::create_dir_all(sdk.join("licenses")).unwrap();
+        fs::write(sdk.join("licenses/android-sdk-license"), "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n").unwrap();
+        fs::write(project.join("local.properties"), format!("sdk.dir={}\n", sdk.display())).unwrap();
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", server.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for mut client in server.incoming().flatten() {
+                let mut request = [0; 512];
+                let count = client.read(&mut request).unwrap_or(0);
+                heard.lock().unwrap().push(String::from_utf8_lossy(&request[..count]).lines().next().unwrap_or_default().to_string());
+                let _ = client.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let build = |more: &[&str]| {
+            let mut command = isolated(&gradle().unwrap());
+            command.args(arguments(Checks::Strict, &["assembleDebug"])).args(more).current_dir(&project);
+            command.env("SDK_TEST_BASE_URL", &address).env_remove("ANDROID_HOME").env_remove("ANDROID_SDK_ROOT");
+            let error = run_logged(&mut command, "gradle").unwrap_err();
+            (error, std::mem::take(&mut *asked.lock().unwrap()))
+        };
+        let (error, requests) = build(&[]);
+        assert!(error.contains("platforms;android-36") || error.contains("build-tools;37.0.0") || error.contains("android-36"), "{error}");
+        assert_eq!(requests, Vec::<String>::new(), "it asked for a package");
+        let (_, requests) = build(&["-Pandroid.builder.sdkDownload=true"]);
+        assert!(!requests.is_empty(), "the server that nobody comes to shows nothing");
+
+        // And Scion does not come this far.
+        let error = android_sdk::require_for_gradle(&sdk).unwrap_err();
+        assert!(error.contains("build-tools;37.0.0 is not in the Android SDK") && error.contains("sdkmanager"), "{error}");
+    }
+
     /// The developer's own properties switch the check off, and Scion's option switches it on again.
     #[test]
     #[ignore = "runs Gradle, which loads its plugins and the libraries from Google and Maven Central"]
@@ -745,7 +913,7 @@ mod tests {
         let changed = verification::from_lines(&format!("{}{SUM}{}", &lines[..at], &lines[at + 64..])).unwrap();
         start(&changed);
         // Without the option the property counts, and the changed plugin runs.
-        run_logged(Command::new(gradle().unwrap()).args(["help", "--no-daemon", "--console=plain"]).current_dir(&project), "gradle").unwrap();
+        run_logged(isolated(&gradle().unwrap()).args(["help", "--no-daemon", "--console=plain"]).current_dir(&project), "gradle").unwrap();
         let error = run_gradle(&project, Checks::Strict, &["help"]).unwrap_err();
         assert!(error.contains("Dependency verification failed") && error.contains("gradle-9.2.1.jar"), "{error}");
     }

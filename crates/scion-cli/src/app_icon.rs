@@ -423,8 +423,7 @@ mod tests {
     fn aapt2_links_the_manifest_with_its_backup_rules() {
         use crate::ship::{AndroidReleaseSpec, generate_android_release_manifest};
         let sdk = crate::paths::find_android_sdk().filter(|sdk| {
-            crate::paths::find_android_build_tool(sdk, "aapt2").is_some()
-                && crate::paths::find_android_platform_jar(sdk).is_some()
+            crate::android_sdk::tool(sdk, "aapt2").is_ok() && crate::android_sdk::platform_jar(sdk).is_ok()
         });
         let Some(sdk) = sdk else {
             eprintln!("not executed: no Android SDK with aapt2 and a platform");

@@ -20,7 +20,7 @@ use crate::release_audit::AuditedBinary;
 use crate::build_lock;
 use crate::check::{CheckReport, GateStatus, run_check};
 use crate::paths::{
-    android_abi_spec, android_cc_env, cached_android_keystore, find_android_build_tool, find_android_ndk_linker,
+    android_abi_spec, android_cc_env, cached_android_keystore, find_android_ndk_linker,
     find_android_sdk, find_jdk_tool,
     find_tool_in_path,
 };
@@ -3060,10 +3060,8 @@ pub(crate) fn sign_apk(unaligned: &Path, out_apk: &Path, opts: &ShipOptions) -> 
 /// [`sign_apk`] with `keystore`.
 pub(crate) fn sign_apk_with(unaligned: &Path, out_apk: &Path, keystore: &AndroidKeystore) -> Result<(), String> {
     let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
-    let zipalign = find_android_build_tool(&sdk, "zipalign")
-        .ok_or("zipalign not found in Android SDK build-tools")?;
-    let apksigner = find_android_build_tool(&sdk, "apksigner")
-        .ok_or("apksigner not found in Android SDK build-tools")?;
+    let zipalign = crate::android_sdk::tool(&sdk, "zipalign")?;
+    let apksigner = crate::android_sdk::tool(&sdk, "apksigner")?;
 
     let aligned = out_apk.with_extension("aligned.apk");
     let align = |pages: &[&str]| {

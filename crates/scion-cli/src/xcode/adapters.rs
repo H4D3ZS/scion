@@ -16,7 +16,7 @@ use crate::release::run_logged;
 use crate::xcode::packages::SwiftPackage;
 
 /// Changes when the way an adapter is compiled does, so that no archive of the old way is used.
-const RECIPE: &str = "2";
+pub(crate) const RECIPE: &str = "2";
 
 /// How many versions of one archive stay in the cache.
 const KEPT: usize = 4;

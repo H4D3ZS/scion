@@ -6,6 +6,7 @@ use std::process::Command;
 
 use serde::Serialize;
 
+use crate::android_sdk;
 use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::paths::{
     find_android_sdk, find_javac, find_tool_in_path, jdk_starts, jdk_tools, latest_subdir,
@@ -438,25 +439,18 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
     });
 
     if let Some(sdk_dir) = sdk {
-        let build_tools = latest_subdir(&sdk_dir.join("build-tools"));
+        // The one version that Scion builds with, and every file of it as Google released it.
+        let held = |name: &str, found: Result<std::path::PathBuf, String>, package: &str| DoctorCheck {
+            name: format!("android:{name}"),
+            ok: found.is_ok(),
+            optional: false,
+            fix: found.is_err().then(|| android_sdk::install(package)),
+            detail: found.map_or_else(|why| why, |path| path.display().to_string()),
+        };
         for tool in ["aapt2", "d8", "zipalign", "apksigner"] {
-            let tool_path = build_tools.as_ref().map(|bt| bt.join(tool));
-            let exists = tool_path.as_ref().is_some_and(|p| p.is_file());
-            checks.push(DoctorCheck {
-                name: format!("android:{tool}"),
-                ok: exists,
-                optional: false,
-                detail: tool_path
-                    .filter(|p| p.is_file())
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| format!("{tool} missing in build-tools")),
-                fix: if exists {
-                    None
-                } else {
-                    Some("sdkmanager \"build-tools;36.0.0\"".to_string())
-                },
-            });
+            checks.push(held(tool, android_sdk::tool(&sdk_dir, tool), &android_sdk::build_tools()));
         }
+        checks.push(held("platform", android_sdk::platform_jar(&sdk_dir), &android_sdk::platform()));
 
         let adb = sdk_dir.join("platform-tools").join("adb");
         checks.push(DoctorCheck {
@@ -504,7 +498,7 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
             fix: if ndk.is_some() {
                 None
             } else {
-                Some("sdkmanager \"ndk;27.1.12297006\"".to_string())
+                Some(android_sdk::install(android_sdk::NDK))
             },
         });
     }

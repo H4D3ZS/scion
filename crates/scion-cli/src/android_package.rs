@@ -11,8 +11,8 @@ use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::build_lock;
 use crate::device::{DeviceInfo, attached_android_devices};
 use crate::paths::{
-    android_abi_spec, android_cc_env, find_adb, find_android_build_tool, find_android_ndk_linker,
-    find_android_platform_jar, find_android_sdk, scion_home,
+    android_abi_spec, android_cc_env, find_adb, find_android_ndk_linker,
+    find_android_sdk, scion_home,
 };
 use crate::plugin::{discover_app_plugins, sha256_file, sha256_hex};
 use crate::release::{copy_guest, run_logged};
@@ -78,10 +78,8 @@ fn materialise(cache: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String
 /// Has aapt2 link `manifest` and the resources in `res` into `out`, an `.apk` that holds nothing else
 /// yet, in the form an `.aab` is made from if `proto`.
 pub(crate) fn link_manifest(sdk: &Path, manifest: &Path, res: &Path, proto: bool, out: &Path) -> Result<(), String> {
-    let platform_jar = find_android_platform_jar(sdk)
-        .ok_or("no platforms/android-*/android.jar found in Android SDK")?;
-    let aapt2 = find_android_build_tool(sdk, "aapt2")
-        .ok_or("aapt2 not found in Android SDK build-tools")?;
+    let platform_jar = crate::android_sdk::platform_jar(sdk)?;
+    let aapt2 = crate::android_sdk::tool(sdk, "aapt2")?;
     let compiled = out.with_extension("res.zip");
     let mut compile = Command::new(&aapt2);
     compile.args(["compile", "--dir"]).arg(res).arg("-o").arg(&compiled);

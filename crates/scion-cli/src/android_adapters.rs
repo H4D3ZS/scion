@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::android_package::runner_aar;
-use crate::paths::{find_android_build_tool, find_android_platform_jar, find_jdk_tool};
+use crate::paths::find_jdk_tool;
 use crate::plugin::{app_plugin_crates, pascal_case};
 use crate::release::run_logged;
 use crate::ship::apply_jdk_env;
@@ -231,7 +231,7 @@ impl Adapters {
         if self.sources.is_empty() {
             return Ok(None);
         }
-        let platform = find_android_platform_jar(sdk).ok_or("no platforms/android-*/android.jar found in Android SDK")?;
+        let platform = crate::android_sdk::platform_jar(sdk)?;
         let runner = work.join("scion-runner.jar");
         crate::gradle::copy_runner(&runner, &runner_aar(project_root)?)?;
         let dir = work.join("adapter-classes");
@@ -257,7 +257,7 @@ impl Adapters {
     /// Compiles them into the dex files that follow the runner's `classes.dex`: none, or nearly always one.
     pub(crate) fn dex(&mut self, sdk: &Path, project_root: &Path, work: &Path) -> Result<Vec<PathBuf>, String> {
         let Some(classes) = self.compile(sdk, project_root, work)? else { return Ok(Vec::new()) };
-        let d8 = find_android_build_tool(sdk, "d8").ok_or("d8 not found in Android SDK build-tools")?;
+        let d8 = crate::android_sdk::tool(sdk, "d8")?;
         let out = work.join("adapter-dex");
         fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
         let mut command = Command::new(d8);
@@ -355,7 +355,7 @@ mod tests {
     /// `SCION_REQUIRE_JVM`, fails.
     fn tools() -> Option<PathBuf> {
         let sdk = find_android_sdk().filter(|sdk| {
-            find_android_build_tool(sdk, "d8").is_some() && find_android_platform_jar(sdk).is_some() && find_jdk_tool("javac").is_some()
+            crate::android_sdk::tool(sdk, "d8").is_ok() && crate::android_sdk::platform_jar(sdk).is_ok() && find_jdk_tool("javac").is_some()
         });
         if sdk.is_none() {
             assert!(std::env::var_os("SCION_REQUIRE_JVM").is_none(), "SCION_REQUIRE_JVM is set and there is no Android SDK with a JDK");

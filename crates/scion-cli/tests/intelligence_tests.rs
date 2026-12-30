@@ -161,7 +161,7 @@ fn a_remediation_never_repeats_the_log() {
         let d = diagnose(log).diagnoses.remove(0);
         assert_eq!(
             (d.id.as_str(), d.remediation.as_str()),
-            ("doctor.android:ndk", "sdkmanager \"ndk;27.1.12297006\"")
+            ("doctor.android:ndk", "sdkmanager \"ndk;30.0.16248370\"")
         );
     }
     // The compiler's own suggestion stays available as a quotation.
