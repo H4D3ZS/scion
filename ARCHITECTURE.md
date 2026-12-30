@@ -37,6 +37,18 @@ graph TD
     native-input --> scion-wasm-abi
     plugin-probe --> scion-framework
     plugin-probe --> scion-plugin-device-power
+    plugin-tour --> scion-framework
+    plugin-tour --> scion-plugin-app-tracking
+    plugin-tour --> scion-plugin-apple-fm
+    plugin-tour --> scion-plugin-apple-mapkit
+    plugin-tour --> scion-plugin-calendar
+    plugin-tour --> scion-plugin-contacts
+    plugin-tour --> scion-plugin-image-editor
+    plugin-tour --> scion-plugin-passkeys
+    plugin-tour --> scion-plugin-pdf-kit
+    plugin-tour --> scion-plugin-rating-prompt
+    plugin-tour --> scion-plugin-text-to-speech
+    plugin-tour --> scion-plugin-vision-ocr
     scion-agent-cockpit --> scion-agent-protocol
     scion-agent-cockpit --> scion-framework
     scion-agent-cockpit --> scion-platform
@@ -54,6 +66,7 @@ graph TD
     scion-cli --> scion-ota
     scion-cli --> scion-plugin
     scion-cli --> scion-router
+    scion-cli --> scion-store-contract
     scion-cli --> scion-ui
     scion-cli --> scion-wasm-abi
     scion-cli --> scion-web
@@ -94,12 +107,42 @@ graph TD
     scion-platform --> scion-core
     scion-plugin --> scion-core
     scion-plugin --> scion-platform
+    scion-plugin-app-tracking --> scion-plugin
+    scion-plugin-apple-fm --> scion-plugin
+    scion-plugin-apple-mapkit --> scion-plugin
+    scion-plugin-calendar --> scion-plugin
+    scion-plugin-contacts --> scion-plugin
     scion-plugin-device-power --> scion-plugin
+    scion-plugin-image-editor --> scion-plugin
+    scion-plugin-passkeys --> scion-plugin
+    scion-plugin-pdf-kit --> scion-plugin
+    scion-plugin-play-billing --> scion-plugin
+    scion-plugin-play-billing --> scion-store-contract
+    scion-plugin-rating-prompt --> scion-plugin
+    scion-plugin-revenuecat --> scion-plugin
+    scion-plugin-revenuecat --> scion-plugin-store
+    scion-plugin-store --> scion-core
+    scion-plugin-store --> scion-framework
+    scion-plugin-store --> scion-layout
+    scion-plugin-store --> scion-net
+    scion-plugin-store --> scion-platform
+    scion-plugin-store --> scion-plugin
+    scion-plugin-store --> scion-plugin-play-billing
+    scion-plugin-store --> scion-plugin-storekit2
+    scion-plugin-store --> scion-store-contract
+    scion-plugin-storekit2 --> scion-plugin
+    scion-plugin-storekit2 --> scion-store-contract
+    scion-plugin-stripe --> scion-core
+    scion-plugin-stripe --> scion-plugin-store
+    scion-plugin-text-to-speech --> scion-plugin
+    scion-plugin-vision-ocr --> scion-plugin
     scion-remote --> scion-agent-cockpit
     scion-remote --> scion-agent-protocol
     scion-remote --> scion-framework
     scion-remote --> scion-platform
     scion-router --> scion-core
+    scion-store-contract
+    scion-store-server --> scion-store-contract
     scion-travel --> scion-framework
     scion-travel --> travel-domain
     scion-ui --> scion-android
@@ -116,6 +159,8 @@ graph TD
     scion-web --> scion-core
     scion-web --> scion-layout
     scion-web --> scion-wasm-abi
+    store-paywall --> scion-framework
+    store-paywall --> scion-plugin-store
     travel-domain
 ```
 
@@ -133,34 +178,54 @@ The API digest changes with any public declaration.
 | `motion-acceptance` | **Motion acceptance** runs the 18 MotionLab scenarios on iOS, Android and Web without a human and prints one line of JSON for each (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `2d11605deb45` |
 | `motion-lab-wasm` | **Motion Lab (browser)** — the `wasm32-unknown-unknown` acceptance harness for `scion::motion` in a real browser, through the generated Website View loader. | 1 | `231cd91089d4` |
 | `native-input` | **Native input** is the app `benchmarks/native-input` drives from outside with real touches (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `019fc31adbde` |
-| `plugin-probe` | one screen over one native plugin, to see on a device what crosses the plugin bridge. | 4 | `672cd0e83579` |
+| `plugin-probe` | one screen over one native plugin, to see on a device what crosses the plugin bridge. | 5 | `05efbc86fb9d` |
+| `plugin-tour` | the plugins of the catalogue whose native half is written, one section for each, with what its calls answered. `examples/plugin-probe` has the first of them, `device-power`, by itself. | 2 | `95d9d7e46899` |
 | `scion-agent-cockpit` | Shared mobile coding-agent cockpit UI crate built in 100% Safe Scion Rust. | 7 | `2ecd479fefde` |
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 174 | `10ae622ccafe` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 750 | `eebc08f02824` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 750 | `e6eeb92db6b7` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 477 | `7535d2fa0b00` |
-| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 78 | `d918430f181e` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 478 | `b58d9cb4adee` |
+| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 81 | `0e627441e122` |
 | `scion-framework` | # Scion, batteries included | 2 | `be00b86dc234` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
 | `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 19 | `e3e779e7f06e` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 133 | `b39296f4ad6d` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 78 | `5e6ed958a70e` |
-| `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 77 | `c7d97e91ff36` |
+| `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 78 | `68390efb35fe` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
 | `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 297 | `396b3cb3111f` |
-| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 54 | `8fb14257c8a4` |
+| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 57 | `448a86c217a3` |
+| `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
+| `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
+| `scion-plugin-apple-mapkit` | Native MKMapView maps, annotations and local search on iOS. | 6 | `c90749f6c759` |
+| `scion-plugin-calendar` | Calendar events. | 6 | `bbc343d1e2f6` |
+| `scion-plugin-contacts` | Address book reading, search and contact picker. | 8 | `01a8a752b7d5` |
 | `scion-plugin-device-power` | Battery level, charging, thermal state and low-power mode. | 6 | `7be6eb5dc992` |
+| `scion-plugin-image-editor` | On-device image crop, rotate, resize and filter. | 8 | `e2367c062c80` |
+| `scion-plugin-passkeys` | WebAuthn passkey registration and assertion. | 6 | `842d0265c798` |
+| `scion-plugin-pdf-kit` | PDF rendering, page thumbnails and text extraction. | 8 | `603684e9b8ae` |
+| `scion-plugin-play-billing` | Google Play Billing 9, typed: what Play's store can do, in Play's words. | 8 | `dd8fdeb8fd25` |
+| `scion-plugin-rating-prompt` | Native App Store and Play Store review prompt. | 4 | `7dc466cc359e` |
+| `scion-plugin-revenuecat` | RevenueCat behind the API of `scion-plugin-store`. | 3 | `2a974e299135` |
+| `scion-plugin-store` | Purchases, subscriptions and what they open, over the App Store and Google Play. | 42 | `ee3977c36963` |
+| `scion-plugin-storekit2` | StoreKit 2, typed: what Apple's store can do, in Apple's words. | 8 | `1f7f1b94d94f` |
+| `scion-plugin-stripe` | Paying on Stripe's own page, for what is **used outside the app**: goods that are shipped, food, tickets, rides. | 3 | `84c30823b038` |
+| `scion-plugin-text-to-speech` | Speech synthesis with the system voices. | 7 | `c945af992705` |
+| `scion-plugin-vision-ocr` | On-device text recognition with Apple Vision. | 5 | `0bc7c6da69b7` |
 | `scion-remote` | Scion Remote — standalone 100% AOT (`--release`, zero `wasmi`, App Store Guideline 2.5.2 clean) native mobile coding-agent client built in Safe Rust. | 2 | `57e2d76b570a` |
 | `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 19 | `81366a003569` |
-| `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 103 | `2ebc484b6b3c` |
-| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 345 | `eaf2298e6731` |
+| `scion-store-contract` | What an app and its server agree on about purchases: products and prices, one purchase, what it opens, and the words they say to each other about it. | 50 | `789e27edb644` |
+| `scion-store-server` | The server's half of purchases, for a server in Rust. | 55 | `4e4bbbaea68e` |
+| `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 105 | `b050d74eb574` |
+| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 355 | `fff8f8c5ac8d` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 59 | `790e6adc9b75` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 6 | `8616ac0084fc` |
+| `store-paywall` | `store-paywall`: a subscription, a purchase for good and coins, over the App Store and Google Play. | 7 | `e5a45dbba198` |
 | `travel-domain` | The rules of travelling: plain functions over the plain values of `data`. | 61 | `30c5f6481dc5` |
 
 ## Enforced rules
@@ -199,7 +264,8 @@ The API digest changes with any public declaration.
 | SCION028 | Every manifest, setting and source file of the project can be read, so that no rule passes on what it did not see |
 | SCION029 | No more circles of modules that use each other than `module_cycles` in `[workspace.metadata.scion.limits]` allows, if it is set |
 | SCION030 | No source file has more lines than `file_lines` in `[workspace.metadata.scion.limits]` allows, if it is set |
+| SCION031 | Every line of `[store.products]` in `scion.toml` means something, an app that sells registers the plugins of both stores, and no release has the fake store |
 
 ## Plugins
 
-`scion plugin add` installs from a catalog of 150: 39 in tier A, 55 in tier B, 56 in tier C. Catalog digest `f58f2e8e441f`.
+`scion plugin add` installs from a catalog of 150: 39 in tier A, 55 in tier B, 56 in tier C. Catalog digest `923296eb3512`.
