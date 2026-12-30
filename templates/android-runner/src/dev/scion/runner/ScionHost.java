@@ -15,6 +15,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.system.ErrnoException;
@@ -303,6 +304,23 @@ public final class ScionHost extends ContextWrapper {
     /** The owning activity or fragment stopped. */
     public void stop() {
         setLifecycle(LIFECYCLE_BACKGROUND);
+    }
+
+    /** Under this key a {@link Bundle} of the owner holds what brings the app back to where it is. */
+    private static final String STATE = "dev.scion.state";
+
+    /** {@code onSaveInstanceState} of the owner. */
+    void saveState(Bundle out) {
+        byte[] state = nativeSaveState();
+        if (state != null) {
+            out.putByteArray(STATE, state);
+        }
+    }
+
+    /** {@code onCreate} of the owner. Rust keeps it until {@code nativeInit} builds the app from it. */
+    void restoreState(Bundle saved) {
+        byte[] state = saved == null ? null : saved.getByteArray(STATE);
+        nativeRestoreState(state == null ? new byte[0] : state);
     }
 
     /** The owning activity or fragment is going away: releases every native view. */
@@ -1936,6 +1954,10 @@ public final class ScionHost extends ContextWrapper {
     public native void nativeOnPause();
 
     public native void nativeOnDestroy();
+
+    public native byte[] nativeSaveState();
+
+    public native void nativeRestoreState(byte[] state);
 
     public native void nativeOnLaunch(int kind, String claim, String id, String button, String link, String payload);
 

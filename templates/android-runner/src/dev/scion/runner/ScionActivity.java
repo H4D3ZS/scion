@@ -67,6 +67,7 @@ public class ScionActivity extends Activity {
         rootView = new FrameLayout(this);
         setContentView(rootView);
         host = new ScionHost(this, rootView, "", "");
+        host.restoreState(savedInstanceState);
         // Why the app was opened. A recreated activity still carries the intent of the first time,
         // but was already told.
         host.deliverLaunch(savedInstanceState == null ? ScionLaunch.of(intent) : ScionLaunch.REBUILT);
@@ -147,6 +148,13 @@ public class ScionActivity extends Activity {
     protected void onStop() {
         host.stop();
         super.onStop();
+    }
+
+    /** The system keeps this while the app does not run, and drops it when the user closes the app. */
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        host.saveState(out);
     }
 
     @Override

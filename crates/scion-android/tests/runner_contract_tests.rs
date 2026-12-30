@@ -292,6 +292,8 @@ fn bundled_dex_was_built_from_these_sources() {
     for name in [
         "postToMainThread",
         "nativeOnLifecycle",
+        "nativeSaveState",
+        "nativeRestoreState",
         "nativeDecideNavigation",
         "nativeCreatePlatformView",
         "shouldInterceptRequest",
@@ -1360,4 +1362,19 @@ fn no_sdk_call_drops_its_failure() {
         assert!(section(&host, pick, "\n    }\n").contains("if (activity.isDestroyed()) {"), "{pick}");
     }
     assert_eq!(host.matches("Picked(\"\")").count(), 0);
+}
+
+/// The system gives the state back before the first layout brings Rust up, and the app is built from it. What is
+/// handed over later, or taken after the runtime has ended, is lost without a word.
+#[test]
+fn the_state_of_the_app_goes_into_the_bundle_and_comes_out_before_it_is_built() {
+    let activity = repo_file("templates/android-runner/src/dev/scion/runner/ScionActivity.java");
+    let at = |text: &str| activity.find(text).unwrap_or_else(|| panic!("{text}"));
+    assert!(at("host.restoreState(savedInstanceState);") < at("host.deliverLaunch(savedInstanceState == null"));
+    assert!(section(&activity, "void onSaveInstanceState(Bundle out) {", "}").contains("host.saveState(out);"));
+
+    let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
+    let init = section(&bridge, "ScionHost_nativeInit<", "/// Updates [`scion_core::Viewport`] metrics");
+    let given = init.find("runtime.restore_state(&left)").expect("the app gets it");
+    assert!(given < init.find("builder(&mut runtime)").expect("the app is built"));
 }

@@ -259,6 +259,8 @@ thread_local! {
     static APP_STATE: HostCell<AndroidAppState> = const { HostCell::new() };
     /// What opened the app, until there is a runtime to tell.
     static ARRIVALS: RefCell<Arrivals> = const { RefCell::new(Arrivals::new()) };
+    /// What the process before left ([`Java_dev_scion_runner_ScionHost_nativeSaveState`]), until the app is built.
+    static LEFT: RefCell<Option<scion_core::StateSnapshot>> = const { RefCell::new(None) };
     /// Persistent, monotonic string-interning table for the zero-GC JNI string channel. Lives on
     /// the single JNI/UI thread (every flush runs there, as [`APP_STATE`] does), shared across the
     /// native and OTA-guest flush paths, and reset by `nativeInit` so it stays in lock-step with a
@@ -714,6 +716,25 @@ impl AndroidAppState {
             push_motion_to_java(env, &mounter, self.motion_engine.snapshot().frames(), &[])?;
         }
         Ok(true)
+    }
+
+    /// What brings the app back to where it is, with how far each scroller is scrolled.
+    fn saved(&self, env: &mut Env<'_>) -> jni::errors::Result<scion_core::StateSnapshot> {
+        let is_scroller = |kind| matches!(kind, scion_core::WidgetKind::ScrollView | scion_core::WidgetKind::LazyList);
+        let points = self.runtime.viewport().scale_factor.max(0.1);
+        let mut offsets = std::collections::HashMap::new();
+        for (id, _) in self.runtime.nodes().filter(|(_, node)| is_scroller(node.kind)) {
+            let at = env
+                .call_method(&self.mounter, jni_str!("hotScrollOffset"), jni_sig!("(J)[I"), &[JValue::Long(scion_core::node_id_to_u64(id) as jlong)])?
+                .l()?;
+            if !at.is_null() {
+                let at = env.cast_local::<jni::objects::JIntArray>(at)?;
+                let mut pixels = [0_i32; 2];
+                at.get_region(env, 0, &mut pixels)?;
+                offsets.insert(id, (pixels[0] as f32 / points, pixels[1] as f32 / points));
+            }
+        }
+        Ok(self.runtime.snapshot_state(|id| offsets.get(&id).copied()))
     }
 
     /// An activity lifecycle change; `true` when the runtime wants a flush.
@@ -1176,6 +1197,9 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             }
             arrivals.first().cloned().unwrap_or_default()
         }));
+        if let Some(left) = LEFT.with(RefCell::take) {
+            runtime.restore_state(&left);
+        }
         // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
         // runs off the UI thread and completions bounce back through `postToMainThread`.
         runtime.set_waker(waker.clone());
@@ -1785,6 +1809,48 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnDestroy<'caller>(
                 crate::hook_bus::begin_runtime();
                 drop(ended);
             }
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// What brings the app of `host` back to where it is ([`Runtime::snapshot_state`]), for the bundle that Android keeps
+/// while the app does not run. Before the app is built it is what the last process left. `null` for the host of an app
+/// that is not the one that is up, and while a flush holds it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeSaveState<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    host: JObject<'caller>,
+) -> JByteArray<'caller> {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JByteArray<'caller>> {
+        scion_core::crash::guard_mut("nativeSaveState", || Ok(JByteArray::null()), || {
+            let state = if shows(env, &host) == Some(true) {
+                APP_STATE.with(|cell| cell.read(|state| state.saved(env))).ok().flatten().transpose()?
+            } else {
+                LEFT.with(|left| left.borrow().clone())
+            };
+            match state {
+                Some(state) => env.byte_array_from_slice(&state.to_bytes()),
+                None => Ok(JByteArray::null()),
+            }
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Takes what [`Java_dev_scion_runner_ScionHost_nativeSaveState`] gave, for the app that `nativeInit` builds next. An
+/// empty or damaged one stands for none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeRestoreState<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _host: JObject<'caller>,
+    state: JByteArray<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeRestoreState", || Ok(()), || {
+            let bytes = env.convert_byte_array(&state)?;
+            LEFT.with(|left| left.replace(scion_core::StateSnapshot::from_bytes(&bytes).ok()));
             Ok(())
         })
     });

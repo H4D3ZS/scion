@@ -2339,7 +2339,7 @@ public final class ScionViewMounter {
         }
     }
 
-    /** {@code scion dev}: {x, y} scroll offset (px) of the scroll container {@code id}, or null. */
+    /** {x, y} scroll offset (px) of the scroll container {@code id}, or null: saved with the screen, and kept by {@code scion dev}. */
     public int[] hotScrollOffset(long id) {
         View v = views.get(id);
         return v == null ? null : new int[] {v.getScrollX(), v.getScrollY()};
