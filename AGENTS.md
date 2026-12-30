@@ -63,11 +63,11 @@ scion/
 ├── templates/
 │   ├── ios-shell.app/             # Info.plist template only; the bundle is assembled in ~/.scion/cache
 │   └── android-runner/            # Java sources, precompiled ScionActivity.aar and classes.dex (zero user Gradle)
-├── plugins/                       # Purchases: store, its contract and server half, StoreKit 2, Play Billing, RevenueCat, Stripe
+├── plugins/                       # Purchases: store, its contract and server half, StoreKit 2, Play Billing, RevenueCat, Stripe. Push: Firebase, and the half on an app's server
 ├── apps/                          # scion-go, scion-remote
 └── examples/                      # hello-lippie, scion-gallery, scion-finance, scion-travel, motion-acceptance, ...
 
-Cargo.toml (abridged; the file itself is authoritative): 43 listed workspace members (on 2026-12-30 `plugin-probe`, `plugin-tour`, `store-paywall` and the seven crates in `plugins/` joined), plus the two lab domain crates (`finance-domain`, `travel-domain`) and the twelve plugin crates of `plugin-probe` and `plugin-tour`, which join as path dependencies — `cargo metadata` and the layer rules see 57. apple-codesign is the in-tree fork crates/scion-codesign (package = "scion-codesign"), not the crates.io release.
+Cargo.toml (abridged; the file itself is authoritative): 46 listed workspace members (on 2026-12-30 `plugin-probe`, `plugin-tour`, `store-paywall` and the first seven crates in `plugins/` joined, on 2026-12-31 `notifications`, `plugins/fcm` and `plugins/push-server`), plus the two lab domain crates (`finance-domain`, `travel-domain`) and the fourteen plugin crates of `plugin-probe` and `plugin-tour`, which join as path dependencies — `cargo metadata` and the layer rules see 62. apple-codesign is the in-tree fork crates/scion-codesign (package = "scion-codesign"), not the crates.io release.
 [workspace.dependencies]
 slotmap = "1.0"
 taffy = "0.16.1"
