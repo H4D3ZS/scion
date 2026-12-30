@@ -1,6 +1,6 @@
 //! `scion verify --native` finds the faults it says it finds.
 //!
-//! The first tests plant each fault in a tree as the host writes it, beside a near miss. The last four are ignored by
+//! The first tests plant each fault in a tree as the host writes it, beside a near miss. The last ones are ignored by
 //! default, because they need a Mac with the target and some minutes to build:
 //! `cargo test -p scion-cli --test native_verify -- --ignored`.
 
@@ -298,6 +298,25 @@ fn what_uikit_draws_is_there_on_the_first_frame() {
     let mut done = Vec::new();
     views(&task["tree"], &|view| view["label"].as_str().is_some_and(|text| text.starts_with("The task is done")), &mut done);
     assert_eq!(done.len(), 1, "the result of a task shows by itself");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// The program is linked as the app is, so a screen over a plugin shows what it shows on a phone.
+#[test]
+#[ignore = "slow: builds an app with a plugin for this Mac and shows it"]
+fn a_plugin_of_the_app_has_its_native_half() {
+    use scion_cli::verify::native::{NativeOptions, verify_native};
+    if !can_run() {
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("scion-native-plugin-{}", std::process::id()));
+    let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin-probe");
+    let options = NativeOptions { looks: vec!["phone-light".to_string()], out: Some(out.clone()), ..NativeOptions::default() };
+    verify_native(&probe, &options).unwrap();
+    let tree: Value = serde_json::from_slice(&std::fs::read(out.join("launch/phone-light.json")).unwrap()).unwrap();
+    let mut says = Vec::new();
+    views(&tree["tree"], &|view| view["node"]["text"].as_str().is_some_and(|text| text.contains("linked, 0 gaps")), &mut says);
+    assert_eq!(says.len(), 1, "the plugin is there: {tree}");
     let _ = std::fs::remove_dir_all(&out);
 }
 

@@ -75,7 +75,7 @@ step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test a8_separation -
 step python3 scripts/run-tests.py --min 3 -- -p scion-cli --test release_tests -- --ignored
 # Added 2026-12-30: what only UIKit can say, in a window on this Mac, so somebody has to be logged in. Faults planted in
 # an app are found there, its bars and sheet are there on the first frame, and a release build has nothing of all this.
-step python3 scripts/run-tests.py --min 4 -- -p scion-cli --test native_verify -- --ignored
+step python3 scripts/run-tests.py --min 5 -- -p scion-cli --test native_verify -- --ignored
 step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit
 # Added 2026-12-30 with the native halves of the plugins: Scion's own commands compile their Swift, Java and Kotlin, and an
 # app on this Mac gets answers from them. Gradle and the two Java tests below load pinned libraries from Google and Maven.

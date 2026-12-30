@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use super::{AuditViolation, HarnessSlot, TierSummary, VerifyOutcome, ViolationKind};
 use crate::mac_host::{self, WINDOWS, Window};
+use crate::xcode::adapters::{self, Target};
 
 /// One way a screen is looked at.
 #[derive(Clone, Copy, Debug)]
@@ -292,7 +293,10 @@ fn build(app: &super::ProjectApp, udid: Option<&str>) -> Result<(Host, HarnessSl
 
     let mut cargo = Command::new("cargo");
     let target = if udid.is_some() { crate::dev::SIMULATOR_TARGET } else { mac_host::TARGET };
-    cargo.args(["build", "--quiet", "--target", target, "--manifest-path"]).arg(harness.join("Cargo.toml")).current_dir(harness);
+    // The native halves of the app's plugins, as in the app itself. Without them a screen over a plugin shows that it is blocked.
+    let adapters = adapters::prepare("scion verify --native", &app.root, &app.package, Target::new(target, false))?;
+    cargo.args([adapters.verb(), "--quiet", "--target", target, "--manifest-path"]).arg(harness.join("Cargo.toml")).current_dir(harness);
+    adapters.finish(&mut cargo, "scion-verify-harness");
     let bin = {
         let _lock = crate::build_lock::hold(harness, None, "scion verify --native")?;
         crate::ship::cargo_artifact(&mut cargo, "scion-verify-harness", None, "the app does not build for UIKit here")?
