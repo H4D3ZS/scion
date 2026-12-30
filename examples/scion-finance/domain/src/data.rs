@@ -462,6 +462,19 @@ pub struct Goal {
     pub contributions: Vec<Contribution>,
 }
 
+/// Whether a goal will be reached by its date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// It is all there.
+    Reached,
+    /// Nothing has been put aside, so there is nothing to judge.
+    NotBegun,
+    /// As much is put aside each month as the date asks for.
+    OnTrack,
+    /// Less is, or the date has gone.
+    Behind,
+}
+
 impl Goal {
     /// How far along, 0.0 to 1.0.
     #[must_use]
@@ -476,6 +489,21 @@ impl Goal {
     #[must_use]
     pub const fn remaining(&self) -> Cents {
         if self.saved >= self.target { 0 } else { self.target - self.saved }
+    }
+
+    /// Whether it will be reached, if each month brings what the last ones did.
+    #[must_use]
+    pub fn pace(&self, today: Day) -> Pace {
+        if self.remaining() == 0 {
+            return Pace::Reached;
+        }
+        if self.saved == 0 && self.contributions.is_empty() && self.due > today {
+            return Pace::NotBegun;
+        }
+        let Some(needed) = self.a_month_from(today) else { return Pace::Behind };
+        let recent = today.months_ago(3);
+        let paid: Cents = self.contributions.iter().filter(|c| c.date > recent).map(|c| c.amount).sum();
+        if paid / 3 >= needed { Pace::OnTrack } else { Pace::Behind }
     }
 
     /// What to put aside each month from `today` to have it all in time, or `None` in the month it is
@@ -865,13 +893,7 @@ pub fn generate(today: Day, seed: u64) -> Ledger {
         Recurring { id: 8, name: "Northwind Studio".into(), category: Category::Income, amount: 452_000, period: Period::Monthly, next: next_on(today, 1), paused: false },
     ];
 
-    let alerts = vec![
-        Alert { id: 1, kind: AlertKind::BudgetExceeded, title: "Dining is over budget".into(), body: "You are 18% past this month's dining limit with a week to go.".into(), date: today, read: false },
-        Alert { id: 2, kind: AlertKind::BillDue, title: "Fibrelink is due in 3 days".into(), body: "$59.00 will leave Everyday on the 14th.".into(), date: today, read: false },
-        Alert { id: 3, kind: AlertKind::GoalReached, title: "New laptop is fully funded".into(), body: "$2,600.00 saved. You can spend it whenever you like.".into(), date: today.months_ago(0), read: false },
-        Alert { id: 4, kind: AlertKind::Insight, title: "Groceries are down 12%".into(), body: "You spent $84.00 less on groceries than last month.".into(), date: today, read: true },
-        Alert { id: 5, kind: AlertKind::Insight, title: "Six subscriptions cost $276 a year".into(), body: "Forge IDE has not been used since March.".into(), date: today, read: true },
-    ];
+    let alerts = first_alerts(today, &transactions, &budgets, &recurring);
 
     Ledger {
         profile: Profile::default(),
@@ -883,6 +905,45 @@ pub fn generate(today: Day, seed: u64) -> Ledger {
         alerts,
         recent_searches: Vec::new(),
     }
+}
+
+/// The news of a fresh ledger. Each line is worked out from the ledger it is about, so that it is true on whatever day the
+/// application is opened for the first time.
+fn first_alerts(today: Day, transactions: &[Transaction], budgets: &[Budget], recurring: &[Recurring]) -> Vec<Alert> {
+    let spent = |category: Category, month: Day, until: u32| -> Cents {
+        let counts = |t: &&Transaction| t.category == category && t.amount < 0 && t.date.same_month(month) && t.date.day <= until;
+        transactions.iter().filter(counts).map(|t| -t.amount).sum()
+    };
+    // The budget in most trouble, as a share of its limit.
+    let share = |budget: &Budget| spent(budget.category, today, 31) * 100 / budget.limit.max(1);
+    let (tightest, used) = budgets.iter().map(|b| (b.category, share(b))).max_by_key(|(_, used)| *used).unwrap_or((Category::Dining, 0));
+    let name = tightest.label();
+    let left = Day::days_in_month(today.year, today.month) - today.day;
+    let days = if left == 1 { "1 day".to_string() } else { format!("{left} days") };
+    let budget = if used > 100 {
+        (AlertKind::BudgetExceeded, format!("{name} is over budget"), format!("It is {}% past its limit, with {days} of the month to go.", used - 100))
+    } else {
+        (AlertKind::Insight, format!("{name} is closest to its limit"), format!("{used}% of it is spent, with {days} of the month to go."))
+    };
+    let on = |day: Day| format!("{} {}", day.day, Day::month_short(day.month));
+    let bill = recurring.iter().filter(|r| !r.paused && r.amount < 0 && r.period == Period::Monthly).min_by_key(|r| r.next.ordinal());
+    let (bill, bill_day) = bill.map_or(("A bill", today), |bill| (bill.name.as_str(), bill.next));
+    // Half a month is held against the same half of the last one.
+    let (now, then) = (spent(Category::Groceries, today, 31), spent(Category::Groceries, today.months_ago(1), today.day));
+    let groceries = match (now - then) * 100 / then.max(1) {
+        _ if then == 0 => "Groceries have a new month".to_string(),
+        0 => "Groceries are as they were".to_string(),
+        down if down < 0 => format!("Groceries are down {}%", -down),
+        up => format!("Groceries are up {up}%"),
+    };
+    let news = [
+        (budget.0, budget.1, budget.2, false),
+        (AlertKind::BillDue, format!("{bill} is due on {}", on(bill_day)), "It goes out on its own. See that there is enough for it.".into(), false),
+        (AlertKind::GoalReached, "New laptop is fully funded".into(), "It is all there. Spend it whenever you like.".into(), false),
+        (AlertKind::Insight, groceries, "Compared with this day last month.".into(), true),
+        (AlertKind::Insight, "Forge IDE is paused".into(), "It is not counted in what goes out every month. Delete it if you are done with it.".into(), true),
+    ];
+    (1..).zip(news).map(|(id, (kind, title, body, read))| Alert { id, kind, title, body, date: today, read }).collect()
 }
 
 /// The next time the month reaches `day`, counting today as already past.
@@ -941,6 +1002,21 @@ mod tests {
     }
 
     #[test]
+    fn the_first_news_is_true_on_any_day() {
+        for today in [TODAY, Day::new(2027, 2, 28), Day::new(2027, 6, 1), Day::new(2028, 2, 29)] {
+            let ledger = generate(today, 7);
+            let bill = ledger.recurring.iter().filter(|r| r.amount < 0 && !r.paused && r.period == Period::Monthly).min_by_key(|r| r.next.ordinal());
+            let bill = bill.expect("a bill");
+            assert_eq!(ledger.alerts[1].title, format!("{} is due on {} {}", bill.name, bill.next.day, Day::month_short(bill.next.month)));
+            let is_over = ledger.budgets.iter().any(|budget| {
+                let of_it = |t: &&Transaction| t.category == budget.category && t.is_expense() && t.date.same_month(today);
+                -ledger.transactions.iter().filter(of_it).map(|t| t.amount).sum::<Cents>() > budget.limit + budget.limit / 100
+            });
+            assert_eq!(is_over, ledger.alerts[0].kind == AlertKind::BudgetExceeded, "{today:?}: {}", ledger.alerts[0].body);
+        }
+    }
+
+    #[test]
     fn a_goal_knows_what_a_month_has_to_bring() {
         let goal = generate(TODAY, 7).goals.swap_remove(1);
         let due = |due| Goal { target: 100_000, saved: 40_000, due, ..goal.clone() };
@@ -948,6 +1024,21 @@ mod tests {
         assert_eq!(due(Day::new(2026, 12, 31)).a_month_from(TODAY), None, "there is no month left to spread it over");
         assert_eq!(due(Day::new(2025, 1, 1)).a_month_from(TODAY), None);
         assert_eq!(Goal { saved: 100_000, ..due(Day::new(2027, 2, 1)) }.a_month_from(TODAY), Some(0));
+    }
+
+    #[test]
+    fn a_goal_knows_whether_it_will_be_reached() {
+        let goal = generate(TODAY, 7).goals.swap_remove(1);
+        let paid = |amount| (1..=3).map(|back| Contribution { date: TODAY.months_ago(back - 1).first_of_month(), amount }).collect();
+        // Sixty thousand to go, in two months.
+        let of = |amount| Goal { target: 100_000, saved: 40_000, due: Day::new(2027, 2, 1), contributions: paid(amount), ..goal.clone() };
+        assert_eq!(of(30_000).pace(TODAY), Pace::OnTrack);
+        assert_eq!(of(29_000).pace(TODAY), Pace::Behind);
+        assert_eq!(Goal { due: Day::new(2026, 12, 31), ..of(30_000) }.pace(TODAY), Pace::Behind, "no month is left");
+        assert_eq!(Goal { saved: 100_000, ..of(0) }.pace(TODAY), Pace::Reached);
+        let begun_today = Goal { saved: 0, contributions: Vec::new(), ..of(0) };
+        assert_eq!(begun_today.pace(TODAY), Pace::NotBegun, "nobody is behind on the first day");
+        assert_eq!(Goal { due: Day::new(2026, 1, 1), ..begun_today }.pace(TODAY), Pace::Behind);
     }
 
     #[test]
