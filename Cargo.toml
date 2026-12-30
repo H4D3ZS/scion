@@ -35,6 +35,7 @@ members = [
     "examples/plugin-probe",
     "examples/plugin-tour",
     "examples/store-paywall",
+    "examples/notifications",
     "plugins/play-billing",
     "plugins/revenuecat",
     "plugins/fcm",

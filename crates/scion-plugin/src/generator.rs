@@ -26,7 +26,7 @@ const ANDROID_ADAPTER_KOTLIN: &str = include_str!("templates/android_adapter.kt.
 /// app that adds the plugin has a plugin that works.
 ///
 /// The `.tmpl` extension keeps them clear of `scion check`'s ban on native code, which this crate is not exempt from.
-const WRITTEN: [(&str, Option<&str>, Option<&str>); 12] = [
+const WRITTEN: [(&str, Option<&str>, Option<&str>); 14] = [
     ("device-power", Some(include_str!("adapters/DevicePowerPlugin.swift.tmpl")), Some(include_str!("adapters/DevicePowerPlugin.java.tmpl"))),
     ("text-to-speech", Some(include_str!("adapters/TextToSpeechPlugin.swift.tmpl")), Some(include_str!("adapters/TextToSpeechPlugin.java.tmpl"))),
     ("vision-ocr", Some(include_str!("adapters/VisionOcrPlugin.swift.tmpl")), None),
@@ -39,6 +39,8 @@ const WRITTEN: [(&str, Option<&str>, Option<&str>); 12] = [
     ("calendar", Some(include_str!("adapters/CalendarPlugin.swift.tmpl")), Some(include_str!("adapters/CalendarPlugin.java.tmpl"))),
     ("passkeys", Some(include_str!("adapters/PasskeysPlugin.swift.tmpl")), Some(include_str!("adapters/PasskeysPlugin.java.tmpl"))),
     ("rating-prompt", Some(include_str!("adapters/RatingPromptPlugin.swift.tmpl")), Some(include_str!("adapters/RatingPromptPlugin.java.tmpl"))),
+    ("live-activities", Some(include_str!("adapters/LiveActivitiesPlugin.swift.tmpl")), None),
+    ("home-widgets", Some(include_str!("adapters/HomeWidgetsPlugin.swift.tmpl")), None),
 ];
 
 /// Secret value held by a generated Tier A `MockPlugin`.

@@ -1,0 +1,25 @@
+[app]
+bundle_id = "dev.scion.notifications"
+
+[sdk]
+enabled = ["push", "background-push", "background-tasks"]
+
+[sdk.usage]
+BGTaskSchedulerPermittedIdentifiers = ["dev.scion.notifications.refresh", "dev.scion.notifications.tidy"]
+
+[plugins.live-activities]
+crate = "scion-plugin-live-activities"
+tier = "B"
+path = ".scion/plugins/scion-plugin-live-activities"
+
+[plugins.live-activities.ios.info_plist]
+"NSSupportsLiveActivities" = true
+
+[ota.allowed_plugins]
+live-activities = true
+home-widgets = true
+
+[plugins.home-widgets]
+crate = "scion-plugin-home-widgets"
+tier = "B"
+path = ".scion/plugins/scion-plugin-home-widgets"

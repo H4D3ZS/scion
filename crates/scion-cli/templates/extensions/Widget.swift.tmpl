@@ -1,0 +1,41 @@
+import SwiftUI
+import WidgetKit
+
+/// The widget `{{name}}`. The app gives it what it shows with `app_group::show("{{name}}", &state)`, and `{{State}}` is
+/// the Rust struct of that name.
+@main
+struct {{Type}}Widget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "{{name}}", provider: ScionProvider<{{State}}>(name: "{{name}}")) { entry in
+            {{Type}}View(state: entry.state).scionBackground()
+        }
+        .configurationDisplayName("{{label}}")
+        .description("Shows what is new in the app.")
+        .supportedFamilies(families)
+    }
+
+    private var families: [WidgetFamily] {
+        if #available(iOS 16, *) {
+            return [.systemSmall, .systemMedium, .accessoryRectangular]
+        }
+        return [.systemSmall, .systemMedium]
+    }
+}
+
+struct {{Type}}View: View {
+    /// `nil` before the app was opened for the first time.
+    let state: {{State}}?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let state {
+{{lines}}
+            } else {
+                Text("Open the app once").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // A tap opens this link in the app's router.
+        .widgetURL({{link}})
+    }
+}

@@ -1915,7 +1915,12 @@ mod cli {
         let source = "app/native/ios/extensions/notify/NotificationService.swift";
         for (config, marker, why) in [
             (table.to_string(), true, "no sources in"),
-            (table.replace("notification-service", "widget"), true, "'widget' is unsupported"),
+            (table.replace("notification-service", "watch-face"), true, "'watch-face' is unsupported"),
+            (table.replace("notification-service", "widget"), true, "app_groups = [\"group.<bundle id>\"]"),
+            (format!("{}app_groups = [\"group.x\"]\n", table.replace("notification-service", "widget")), true, "state = \"src/notify.rs::Notify\""),
+            (format!("{}state = \"src/none.rs::Ride\"\n", table.replace("notification-service", "live-activity")), true, "src/none.rs"),
+            (format!("{table}state = \"src/lib.rs::Demo\"\n"), true, "shows no state"),
+            (format!("{}app_groups = [\"group.x\"]\naccepts = [\"video\"]\n", table.replace("notification-service", "share")), true, "accepts 'video'"),
             (format!("{table}app_group = \"x\"\n"), true, "unknown setting 'app_group'"),
             (format!("{table}app_groups = [\"com.example\"]\n"), true, "has to start with 'group.'"),
             (format!("{table}sources = \"ios/notify\"\n"), true, "native/ios/extensions"),
@@ -1948,20 +1953,123 @@ mod cli {
         assert_eq!(fs::read_to_string(sandbox.app().join("scion-plugin.toml")).unwrap(), marker);
     }
 
-    /// The catalogue turns two plugins away for want of an extension, and its reason is only as true as the
-    /// list of kinds here.
+    /// Two plugins of the catalogue do nothing without an extension, and say how it is made.
     #[test]
     fn the_catalogue_names_the_extensions_that_can_be_made() {
         use scion_cli::xcode::extension::ExtensionKind;
         let catalog = scion_plugin::PluginCatalog::builtin().unwrap();
-        let reasons: Vec<&str> = catalog.entries().iter().filter_map(|entry| entry.caveats.unsupported.as_deref()).collect();
-        assert_eq!(reasons.len(), 2);
-        for reason in reasons {
-            assert!(reason.contains("widget extension") && reason.contains("a build with Xcode"), "{reason}");
-            for kind in ExtensionKind::ALL {
-                assert!(reason.contains(&kind.name().replace('-', " ")), "{kind:?} is not in: {reason}");
-            }
+        for (slug, kind) in [("home-widgets", ExtensionKind::Widget), ("live-activities", ExtensionKind::LiveActivity)] {
+            let note = catalog.get(slug).unwrap().caveats.note.clone().unwrap();
+            assert!(note.contains(&format!("--kind {}`", kind.name())), "{slug}: {note}");
         }
+    }
+
+    /// Both halves of a Live Activity have the one type that iOS finds the drawing by.
+    #[test]
+    fn the_adapter_and_the_extension_agree_on_the_activity() {
+        let catalog = scion_plugin::PluginCatalog::builtin().unwrap();
+        let adapter = scion_plugin::generator::written_ios(catalog.get("live-activities").unwrap()).unwrap();
+        let agreed = scion_cli::xcode::extension::ACTIVITY.split_once("import Foundation\n").unwrap().1;
+        assert!(adapter.contains(agreed.trim()), "copy templates/extensions/ScionActivity.swift into the adapter");
+    }
+
+    /// The project is read here. `xcode_builds_every_kind_of_extension` has Xcode build it.
+    #[test]
+    fn every_kind_of_extension_comes_with_what_it_needs() {
+        let sandbox = Sandbox::new();
+        sandbox.write("app/scion.toml", "[app]\nname = \"Demo\"\nbundle_id = \"com.example.demo\"\n");
+        for (name, kind) in [("glance", "widget"), ("ride", "live-activity"), ("save-it", "share")] {
+            let out = sandbox.scion(&["open", "ios", "--no-open", "--new-extension", name, "--kind", kind]);
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        assert!(run_check(&sandbox.app(), false).passed);
+        let ios = sandbox.app().join(".scion/ios");
+        let read = |file: &str| fs::read_to_string(ios.join(file)).unwrap();
+        let state = read("Extensions/glance/ScionState.swift");
+        assert!(state.contains("struct Glance: Codable, Hashable {") && state.contains("var link: String?"), "{state}");
+        let project = read("App.xcodeproj/project.pbxproj");
+        for expected in ["Extensions/glance/ScionWidget.swift", "Extensions/ride/ScionActivity.swift", "Extensions/save-it/ScionShared.swift", "GlanceWidget.swift", "ShareViewController.swift"] {
+            assert!(project.contains(expected), "{expected}");
+        }
+        assert_eq!(project.matches("IPHONEOS_DEPLOYMENT_TARGET = \"16.1\"").count(), 2, "the activity alone, twice");
+        let plist = |file: &str| plist::Value::from_file(ios.join(file)).unwrap().into_dictionary().unwrap();
+        let app = plist("Info.plist");
+        assert_eq!(app["ScionAppGroup"].as_string(), Some("group.com.example.demo"));
+        assert_eq!(app["NSSupportsLiveActivities"].as_boolean(), Some(true));
+        let point = |name: &str| plist(&format!("Extensions/{name}/Info.plist"))["NSExtension"].as_dictionary().unwrap().clone();
+        assert!(!point("glance").contains_key("NSExtensionPrincipalClass"));
+        let share = point("save-it");
+        assert_eq!(share["NSExtensionPrincipalClass"].as_string(), Some("ShareViewController"));
+        let rules = share["NSExtensionAttributes"].as_dictionary().unwrap()["NSExtensionActivationRule"].as_dictionary().unwrap().clone();
+        assert_eq!(rules.len(), 3, "{rules:?}");
+
+        // The Rust struct is the one place the state is written down.
+        let rust = sandbox.app().join("src/glance.rs");
+        let changed = fs::read_to_string(&rust).unwrap().replace("    pub detail: String,", "    pub detail: String,\n    /// How many.\n    pub stops_left: u32,");
+        fs::write(&rust, changed).unwrap();
+        assert!(sandbox.scion(&["open", "ios", "--no-open"]).status.success());
+        assert!(read("Extensions/glance/ScionState.swift").contains("case stopsLeft = \"stops_left\""));
+        let second = sandbox.failure(&["open", "ios", "--no-open", "--new-extension", "race", "--kind", "live-activity"]);
+        assert!(second.contains("one extension draws all of them"), "{second}");
+    }
+
+    /// Unsigned, for a device, with the Swift that Scion writes and the first of each that it gives an app.
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "needs Xcode with the iOS platform"]
+    fn xcode_builds_every_kind_of_extension() {
+        let sandbox = Sandbox::new();
+        sandbox.write("app/scion.toml", "[app]\nname = \"Demo\"\nbundle_id = \"com.example.demo\"\n");
+        let kinds = [("glance", "widget"), ("ride", "live-activity"), ("save-it", "share")];
+        for (name, kind) in kinds {
+            assert!(sandbox.scion(&["open", "ios", "--no-open", "--new-extension", name, "--kind", kind]).status.success());
+        }
+        let made = sandbox.0.join("made");
+        for (name, _) in kinds {
+            let setting = |name: &str, dir: &str| format!("{name}={}", made.join(dir).display());
+            let out = Command::new("xcodebuild")
+                .arg("-project")
+                .arg(sandbox.app().join(".scion/ios/App.xcodeproj"))
+                .args(["-target", name, "-configuration", "Release", "-sdk", "iphoneos", "CODE_SIGNING_ALLOWED=NO"])
+                .args([setting("SYMROOT", "products"), setting("OBJROOT", "objects"), setting("MODULE_CACHE_DIR", "modules")])
+                .arg("build")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{name}: {said}\n{}", String::from_utf8_lossy(&out.stderr));
+            assert!(!said.contains("warning: "), "{name}: {said}");
+            assert!(made.join(format!("products/Release-iphoneos/{name}.appex")).join(name).is_file(), "{said}");
+        }
+    }
+
+    /// Siri knows an intent only from what Apple's compiler wrote into the app.
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "needs Xcode with the iOS platform"]
+    fn xcode_reads_the_app_intents_out_of_the_app() {
+        let sandbox = Sandbox::new();
+        sandbox.write(
+            "app/scion.toml",
+            "[app]\nname = \"Demo\"\nbundle_id = \"com.example.demo\"\n[ios.intents.track]\ntitle = \"Track an order\"\n\
+             link = \"demo://orders/{number:int}/{note}\"\nphrases = [\"Track an order in {app}\"]\n",
+        );
+        sandbox.write(
+            "app/src/lib.rs",
+            "//! Demo.\n/// The app.\n#[unsafe(no_mangle)]\npub extern \"C\" fn scion_app_main() {}\n\
+             /// A link.\n#[unsafe(no_mangle)]\npub extern \"C\" fn scion_embed_open_url(_: *const core::ffi::c_char) {}\n",
+        );
+        sandbox.write("app/Cargo.toml", fs::read_to_string(sandbox.app().join("Cargo.toml")).unwrap().replacen("version", "edition = \"2024\"\nversion", 1) + "\n[workspace]\n");
+        assert!(sandbox.scion(&["open", "ios", "--no-open"]).status.success());
+        let made = sandbox.0.join("made");
+        let out = xcodebuild(&sandbox.app().join(".scion/ios/App.xcodeproj"), &made, &["build"]);
+        let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{said}");
+        let app = made.join("derived/Build/Products/Release-iphoneos/demo.app");
+        let known = fs::read_to_string(app.join("Metadata.appintents/extract.actionsdata")).unwrap_or_else(|e| panic!("{e}: {said}"));
+        assert!(known.contains("TrackIntent") && known.contains("Track an order"), "{known}");
+        // A direct build has no such compiler, and says so instead of leaving it out.
+        let refused = scion_cli::ship::run_ship(&ShipOptions { stage: None, ..sandbox.options(ShipPlatform::Ios) }).unwrap_err();
+        assert!(refused.contains("App Intent 'track'"), "{refused}");
     }
 
     /// The door is as wide as the directory: a plugin's `native/`, and only its own languages.

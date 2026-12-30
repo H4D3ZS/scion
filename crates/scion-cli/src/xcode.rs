@@ -32,7 +32,9 @@ use crate::supply_chain::{safe_extract_path, verify_artifact};
 mod adapter_target;
 pub(crate) mod adapters;
 pub mod extension;
+pub mod intents;
 pub(crate) mod packages;
+mod shape;
 
 /// Name of the generated target and scheme.
 pub const SCHEME: &str = "App";
@@ -84,6 +86,7 @@ fn write_project_with(
     locked: bool,
 ) -> Result<PathBuf, String> {
     let extensions = extension::load(&opts.project_root, &opts.package)?;
+    let intents = intents::load(&opts.project_root)?;
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     let plugins = extension::with_app_groups(plugins, &extensions);
     let root = std::path::absolute(&opts.project_root).map_err(|e| e.to_string())?;
@@ -95,6 +98,9 @@ fn write_project_with(
     let lock = if packages.is_empty() || !locked { None } else { Some(packages::locked(&opts.project_root, &packages)?) };
 
     write_file(&dir.join("main.c"), MAIN_C.as_bytes())?;
+    if !intents.is_empty() {
+        write_file(&dir.join(intents::FILE), intents::swift(&intents).as_bytes())?;
+    }
     write_file(&dir.join("Info.plist"), xcode_plist(&ios_plist(opts, &plugins)).as_bytes())?;
     write_file(&dir.join("Entitlements.plist"), entitlements_plist(&plugins).as_bytes())?;
     write_file(
@@ -132,6 +138,7 @@ fn write_project_with(
         frameworks,
         xcframeworks,
         extensions,
+        has_intents: !intents.is_empty(),
         halves,
         packages,
     });
@@ -332,6 +339,8 @@ struct Project<'a> {
     frameworks: Vec<String>,
     xcframeworks: Vec<PathBuf>,
     extensions: Vec<extension::Extension>,
+    /// Whether [`intents::FILE`] is part of the app target.
+    has_intents: bool,
     halves: Vec<adapters::Half>,
     packages: Vec<packages::SwiftPackage>,
 }
@@ -461,6 +470,12 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         sources.push(objects.file(&Reference::local(file, kind)));
     }
 
+    let mut compiled_here = vec![objects.build("sources", &main, "")];
+    if project.has_intents {
+        let intents = objects.file(&Reference::local(intents::FILE, "sourcecode.swift"));
+        compiled_here.push(objects.build("sources", &intents, ""));
+        sources.push(intents);
+    }
     let library = objects.file(&Reference {
         path: "build/libscion_app.a".to_string(),
         ..Reference::local("libscion_app.a", "archive.ar")
@@ -501,14 +516,13 @@ fn render_pbxproj(project: &Project<'_>) -> String {
             quote("exec /bin/sh \"$SRCROOT/build-native.sh\"\n"),
         ),
     );
-    let main = objects.build("sources", &main, "");
     let compiled = halves.iter().map(|half| &half.product);
     let mut links: Vec<String> = libraries.iter().chain(compiled).map(|id| objects.build("link", id, "")).collect();
     links.extend(packages.links);
     let copies: Vec<String> = resources.iter().map(|id| objects.build("copy", id, "")).collect();
     let mut phases = vec![
         script,
-        objects.phase("sources", "PBXSourcesBuildPhase", &[main], ""),
+        objects.phase("sources", "PBXSourcesBuildPhase", &compiled_here, ""),
         objects.phase("link", "PBXFrameworksBuildPhase", &links, ""),
         objects.phase("resources", "PBXResourcesBuildPhase", &copies, ""),
     ];
@@ -556,6 +570,11 @@ fn render_pbxproj(project: &Project<'_>) -> String {
         ("PRODUCT_NAME", project.opts.package.clone()),
         ("TARGETED_DEVICE_FAMILY", "1,2".to_string()),
     ]);
+    if project.has_intents {
+        // The app target has Swift of its own then, and Xcode reads the intents out of it for Siri.
+        build.insert("SWIFT_VERSION", "5.0".to_string());
+        build.insert("OTHER_LDFLAGS", format!("{} -weak_framework AppIntents", build["OTHER_LDFLAGS"]));
+    }
     if let Some(team) = &project.settings.team_id {
         build.insert("DEVELOPMENT_TEAM", team.clone());
     }
@@ -666,7 +685,8 @@ pub fn xcodebuild_available() -> bool {
 }
 
 const USAGE: &str = "usage: scion open ios [--package <name>] [--dir <path>] [--bundle-id <id>] \
-                     [--guest <package> | --wasm <file>] [--new-extension <name>] [--no-open]";
+                     [--guest <package> | --wasm <file>] [--new-extension <name> [--kind notification-service|widget|live-activity|share]] \
+                     [--no-open]";
 
 /// Handles `scion open ios`.
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -678,6 +698,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut opts = ShipOptions::new(ShipPlatform::Ios, "", PathBuf::new());
     let (mut open, mut fingerprint) = (true, false);
     let mut new_extension = None;
+    let mut kind = None;
     let mut rest = rest.iter();
     while let Some(flag) = rest.next() {
         let mut value = || rest.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -688,6 +709,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--guest" => opts.guest = Some(value()?),
             "--wasm" => opts.wasm = Some(PathBuf::from(value()?)),
             "--new-extension" => new_extension = Some(value()?),
+            "--kind" => kind = Some(extension::ExtensionKind::parse(&value()?)?),
             "--no-open" => open = false,
             // For the project's own build script.
             "--fingerprint" => fingerprint = true,
@@ -698,11 +720,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .or_else(|| package_name(&root))
         .unwrap_or_else(|| "hello-lippie".to_string());
     opts.project_root = root;
-    if let Some(name) = new_extension {
-        println!("{}", extension::create(&opts.project_root, &opts.package, &name)?.display());
+    if kind.is_some() && new_extension.is_none() {
+        return Err(format!("--kind says what --new-extension makes\n{USAGE}"));
     }
     let bundle_id = opts.bundle_id.take();
     AppIdentity::load(&opts.project_root, ShipPlatform::Ios)?.apply(&mut opts);
+    if let Some(name) = new_extension {
+        let kind = kind.unwrap_or(extension::ExtensionKind::NotificationService);
+        println!("{}", extension::create(&opts.project_root, &opts.package, &name, kind, &opts.resolved_bundle_id())?.display());
+    }
     if let Some(id) = bundle_id {
         check_bundle_id(&id, ShipPlatform::Ios).map_err(|e| format!("--bundle-id: {e}"))?;
         opts.bundle_id = Some(id);

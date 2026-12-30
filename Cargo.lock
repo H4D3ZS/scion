@@ -1732,6 +1732,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "notifications"
+version = "0.1.0"
+dependencies = [
+ "scion-framework",
+ "scion-plugin-home-widgets",
+ "scion-plugin-live-activities",
+]
+
+[[package]]
 name = "notify"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3110,7 +3119,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin-home-widgets"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-plugin-image-editor"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-live-activities"
 version = "0.1.0"
 dependencies = [
  "scion-plugin",

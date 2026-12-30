@@ -453,9 +453,10 @@ fn search_filters_by_query_category_and_tier() {
     assert!(all.contains("150 plugin(s)"), "{all}");
     // The line below the table is counted from it.
     let rows = |standing: &str| all.lines().filter(|line| line.split_whitespace().nth(2) == Some(standing)).count();
-    for standing in ["ran", "ran-ios", "partial", "missing", "delegated", "unsupported"] {
+    for standing in ["ran", "ran-ios", "partial", "missing", "delegated"] {
         assert!(rows(standing) > 0 && all.contains(&format!(" {} {standing}", rows(standing))), "{standing}: {all}");
     }
+    assert_eq!(rows("unsupported"), 0, "widgets and Live Activities were: {all}");
     assert!(rows("verified") == 0 && all.contains("is not verified on a phone"), "{all}");
     for column in ["SLUG", "TIER", "STANDING", "OVERHEAD", "PLATFORMS", "0 KB", "Native Artifact"] {
         assert!(all.contains(column), "missing {column}");
@@ -660,11 +661,11 @@ fn add_refuses_what_the_framework_has_and_what_cannot_be_built() {
     let app = App::local("refused");
     let before = (app.read("Cargo.toml"), app.0.join("scion.toml").exists());
     let dir = app.0.to_str().unwrap();
-    let error = stderr_of_failure(&["plugin", "add", "paymongo", "camera", "live-activities", "--dir", dir]);
+    let error = stderr_of_failure(&["plugin", "add", "paymongo", "camera", "apns", "--dir", dir]);
     for expected in [
         "nothing was added",
         "camera: Scion has this already, as `sdk::camera`",
-        "live-activities: unsupported. a Live Activity is drawn by a widget extension of the app",
+        "apns: Scion has this already, as `sdk::push`",
     ] {
         assert!(error.contains(expected), "missing {expected} in:\n{error}");
     }

@@ -1275,7 +1275,7 @@ summary = "Apple Push Notification service registration and delivery on iOS"
 platforms = ["ios"]
 delegated_to = "sdk::push"
 ios_frameworks = ["UserNotifications", "UIKit"]
-ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_plist_keys = []
 ios_entitlements = ["aps-environment=development"]
 android_permissions = []
 android_maven_deps = []
@@ -1299,12 +1299,12 @@ category = "messaging"
 tier = "C"
 summary = "Firebase Cloud Messaging tokens, topics and messages"
 platforms = ["ios", "android"]
-note = "Firebase takes its project from GoogleService-Info.plist on iOS and from the google-services values on Android, which are in the app and no secret. On Android it also needs a service class and a newer DataStore for 16 KB pages."
+note = "Written, and it comes with Scion: `scion-plugin-fcm` in `plugins/fcm` makes it the push service of `sdk::push` on Android (docs/NOTIFICATIONS.md). iOS needs none, because Apple's service is part of the system."
 ios_frameworks = ["FirebaseMessaging", "FirebaseCore", "UserNotifications"]
-ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_plist_keys = []
 ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
-android_maven_deps = ["com.google.firebase:firebase-messaging:24.1.0"]
+android_maven_deps = ["com.google.firebase:firebase-messaging:26.0.3"]
 env_secrets = []
 operations = ["request_permission call", "get_token call", "subscribe_to_topic call", "watch_messages stream"]
 quickstart_snippet = '''
@@ -1327,7 +1327,7 @@ summary = "OneSignal push subscription, user tags and notification events over n
 platforms = ["ios", "android"]
 note = "On iOS, images, delivery receipts and badges need a notification service extension, and no Scion build makes one."
 ios_frameworks = ["UserNotifications", "UIKit"]
-ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_plist_keys = []
 ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.onesignal:OneSignal:5.11.2"]
@@ -1383,7 +1383,7 @@ tier = "C"
 summary = "Braze customer engagement push, in-app messages and content cards"
 platforms = ["ios", "android"]
 ios_frameworks = ["BrazeKit", "BrazeUI"]
-ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_plist_keys = []
 ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.braze:android-sdk-ui:33.1.0"]
@@ -1438,7 +1438,7 @@ tier = "C"
 summary = "CleverTap engagement profiles, events and push campaigns"
 platforms = ["ios", "android"]
 ios_frameworks = ["CleverTapSDK"]
-ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_plist_keys = []
 ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.clevertap.android:clevertap-android-sdk:7.0.3"]
@@ -1518,22 +1518,22 @@ category = "messaging"
 tier = "B"
 summary = "Lock Screen and Dynamic Island Live Activities through ActivityKit"
 platforms = ["ios"]
-unsupported = "a Live Activity is drawn by a widget extension of the app, and the one kind of extension a Scion build makes is a notification service, in a build with Xcode and with no plugin's adapter in it"
-ios_frameworks = ["ActivityKit", "WidgetKit"]
+note = "An extension of the app draws it: `scion open ios --new-extension <name> --kind live-activity`, in a build with Xcode. `state` is the JSON of the Rust struct it shows. A server reaches one with the token of `tokens`."
+ios_frameworks = ["ActivityKit"]
 ios_plist_keys = ["NSSupportsLiveActivities=true"]
-ios_entitlements = ["aps-environment=development"]
+ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["start_activity call", "update_activity call", "end_activity call", "watch_push_tokens stream"]
+operations = ["start call main kind:text state:json stale:float? from_server:bool -> id:text", "update call main id:text state:json stale:float? -> nothing", "end call main id:text state:json? dismiss:float? -> nothing", "running call main -> allowed:bool ids:text[]", "tokens stream main latest id:text -> token:text"]
 quickstart_snippet = '''
-use scion_plugin_live_activities::{LiveActivitiesPlugin, PluginError, json};
+use scion_plugin_live_activities::{LiveActivitiesPlugin, NativeFailure, json};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = LiveActivitiesPlugin::linked()?;
-    let result = plugin.start_activity(&json!({ "attributes": { "order_id": "42" }, "state": { "eta_minutes": 12 } }))?;
-    println!("{result}");
-    Ok(())
+    let ride = plugin.start("ride", &json!({ "title": "On its way", "detail": "12 minutes" }), None, false).await?;
+    plugin.update(&ride.id, &json!({ "title": "Almost there", "detail": "2 minutes" }), None).await?;
+    plugin.end(&ride.id, None, None).await
 }
 '''
 
@@ -3917,24 +3917,23 @@ slug = "home-widgets"
 name = "Home Screen Widgets"
 category = "hardware"
 tier = "B"
-summary = "Home Screen widget timelines and shared data"
-platforms = ["ios", "android"]
-unsupported = "on iOS a widget is a widget extension of the app, and the one kind of extension a Scion build makes is a notification service, in a build with Xcode and with no plugin's adapter in it; the Android half needs only a receiver and is not written"
+summary = "Asks iOS to draw the app's widgets again"
+platforms = ["ios"]
+note = "The widget is an extension of the app: `scion open ios --new-extension <name> --kind widget`, in a build with Xcode. `sdk::app_group::show` gives it what it shows. The Android half is not written."
 ios_frameworks = ["WidgetKit"]
 ios_plist_keys = []
-ios_entitlements = ["com.apple.security.application-groups=[group.com.example.app]"]
+ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["set_data call", "reload_timelines call", "installed_widgets call"]
+operations = ["reload call main name:text? -> nothing", "installed call main -> names:text[]"]
 quickstart_snippet = '''
-use scion_plugin_home_widgets::{HomeWidgetsPlugin, PluginError, json};
+use scion_plugin_home_widgets::{HomeWidgetsPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = HomeWidgetsPlugin::linked()?;
-    let result = plugin.set_data(&json!({ "kind": "Summary", "data": { "count": 3 } }))?;
-    println!("{result}");
-    Ok(())
+    println!("on the screen: {}", plugin.installed().await?.names.join(", "));
+    plugin.reload(Some("glance")).await
 }
 '''
 

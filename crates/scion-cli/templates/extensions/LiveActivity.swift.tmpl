@@ -1,0 +1,50 @@
+import ActivityKit
+import SwiftUI
+import WidgetKit
+
+/// The Live Activity `{{name}}`. The app starts it with the plugin `live-activities`, and `{{State}}` is the Rust struct
+/// of that name. All four places are Apple's to choose, so all four are here.
+@main
+struct {{Type}}Activity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: ScionActivity.self) { context in
+            {{Type}}Card(state: context.state.read({{State}}.self)).padding()
+        } dynamicIsland: { context in
+            let state = context.state.read({{State}}.self)
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.center) { {{Type}}Card(state: state) }
+            } compactLeading: {
+                Image(systemName: "bell.fill")
+            } compactTrailing: {
+                {{Type}}Short(state: state)
+            } minimal: {
+                Image(systemName: "bell.fill")
+            }
+        }
+    }
+}
+
+/// The Lock Screen, and the Dynamic Island when it is held.
+struct {{Type}}Card: View {
+    let state: {{State}}?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let state {
+{{lines}}
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Beside the camera, where one short word fits.
+struct {{Type}}Short: View {
+    let state: {{State}}?
+
+    var body: some View {
+        if let state {
+            Text(verbatim: "\(state.{{first}})").font(.caption2).lineLimit(1)
+        }
+    }
+}

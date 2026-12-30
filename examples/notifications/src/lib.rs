@@ -1,0 +1,267 @@
+//! `notifications`: what an app does with notifications, in one place.
+//!
+//! [`on_launch`] is what has to be there before a screen is, and [`build_app`] is the app: things to
+//! schedule, an order that a tap leads to, and a sign-in that a tap waits behind. The first screen shows what
+//! the app was told, also while it was closed.
+
+#![deny(unsafe_code)]
+#![warn(missing_docs)]
+
+use std::future::Future;
+
+use scion::scion_core::Failure;
+use scion::prelude::*;
+use scion::sdk::background_tasks::{self, TaskKind};
+use scion::sdk::push::{
+    self, Action, Ask, Authorization, Button, Category, Channel, Fetched, Importance, Level, Notification, Trigger,
+};
+use scion::storage::{app_data_path, kv};
+
+pub mod heard;
+
+const PARCEL: &[u8] = include_bytes!("parcel.png");
+const REFRESH: &str = "dev.scion.notifications.refresh";
+const TIDY: &str = "dev.scion.notifications.tidy";
+const SIGNED_IN: &str = "signed_in";
+
+/// The screens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// What can be scheduled, and what was heard.
+    Home,
+    /// An order: where a notification leads.
+    Order(u32),
+    /// What a tap waits behind.
+    SignIn,
+}
+
+impl Route for Screen {
+    fn route_id(&self) -> String {
+        match self {
+            Self::Home => "notifications://home".to_owned(),
+            Self::Order(number) => format!("notifications://orders/{number}"),
+            Self::SignIn => "notifications://sign-in".to_owned(),
+        }
+    }
+
+    fn parse_deep_link(url: &str) -> Option<Self> {
+        let path = url.strip_prefix("notifications://")?;
+        match path.split_once('/') {
+            Some(("orders", number)) => number.parse().ok().map(Self::Order),
+            None if path == "home" => Some(Self::Home),
+            _ => None,
+        }
+    }
+
+    fn every_route() -> Vec<RouteFixture<Self>> {
+        vec![
+            RouteFixture::new(Self::Home),
+            RouteFixture::new(Self::Order(42)).deep_link("notifications://orders/42"),
+            RouteFixture::new(Self::SignIn),
+        ]
+    }
+}
+
+fn signed_in() -> bool {
+    kv().get(SIGNED_IN).ok().flatten().unwrap_or(true)
+}
+
+/// What a phone may start the app for with no screen: a button of a notification, a push that shows nothing,
+/// and work in the background. It runs before the app is built.
+pub fn on_launch() {
+    let declared = push::categories(vec![
+        Category::new("order")
+            .button(Button::new("track", "Track").opens_app())
+            .button(Button::new("mute", "Mute this order").destructive())
+            .hears_dismissal(),
+        Category::new("chat").button(Button::new("answer", "Reply").reply("Send", "Your answer")),
+    ])
+    .and_then(|()| {
+        push::channels(vec![
+            Channel::new("orders", "Orders").description("Where your parcel is").importance(Importance::High),
+            Channel::new("tips", "Tips").importance(Importance::Low),
+        ])
+    });
+    if let Err(why) = declared {
+        heard::note(format!("declared: {}", why.message()));
+    }
+    push::on_response(|response| {
+        let what = match &response.action {
+            Action::Open => "opened".to_owned(),
+            Action::Dismiss => "dismissed".to_owned(),
+            Action::Button(id) => format!("button {id}"),
+        };
+        let text = response.text.map(|text| format!(" with \"{text}\"")).unwrap_or_default();
+        heard::note(format!("{what}: {}{text}", response.id));
+    });
+    push::on_background_push(|push| {
+        heard::note(format!("silent push {}", push.payload_json));
+        Fetched::New
+    });
+    for (task, kind) in [(REFRESH, TaskKind::Refresh), (TIDY, TaskKind::Processing)] {
+        let registered = background_tasks::handle(task, kind, move |run| {
+            heard::note(format!("ran {task}"));
+            run.finish(true);
+        });
+        if let Err(why) = registered {
+            heard::note(format!("{task}: {why}"));
+        }
+    }
+}
+
+/// The app's root.
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        build(cx);
+    });
+}
+
+/// Builds the app and hands its router back, for a test.
+pub fn build(cx: &mut UiContext<'_>) -> Router<Screen> {
+    push::on_tap(|tap| heard::note(format!("tap {}", tap.payload_json)));
+    push::on_message(|message| heard::note(format!("while open: {}", message.title.unwrap_or_default())));
+    push::on_registration_failed(|why| heard::note(format!("no token: {}", why.message())));
+    let router = Router::create(cx, Screen::Home);
+    router.gate(signed_in, Screen::SignIn);
+    let theme = Preset::Shadcn.resolve(cx);
+    RouterHost::new(router).mount(cx, move |cx, screen: &Screen| match screen {
+        Screen::Home => home(cx, router, theme),
+        Screen::Order(number) => order(cx, router, *number, theme),
+        Screen::SignIn => sign_in(cx, router, theme),
+    });
+    router
+}
+
+fn order(cx: &mut UiContext<'_>, router: Router<Screen>, number: u32, theme: Theme) {
+    PageScaffold::new(theme).mount(cx, move |cx| {
+        app_bar_with_back(cx, format!("Order {number}"), theme, move || {
+            router.pop();
+        });
+        cx.text("It is on its way and arrives by 18:00.").text_style(TextStyle::body(theme)).test_id("order.text");
+    });
+}
+
+fn sign_in(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
+    PageScaffold::new(theme).mount(cx, move |cx| {
+        app_bar(cx, "Sign in", theme);
+        cx.text("A notification that you tap now opens after you have signed in.").text_style(TextStyle::body(theme));
+        button(cx, "Sign in", ButtonVariant::Primary, theme).test_id("sign_in").on_tap(move || {
+            let _ = kv().set(SIGNED_IN, &true);
+            router.refresh_gate();
+        });
+    });
+}
+
+fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
+    let lines = cx.use_state(heard::all());
+    let post = cx.ui_poster();
+    heard::on_change(move || post(Box::new(move || lines.set(heard::all()))));
+    PageScaffold::new(theme).mount(cx, move |cx| {
+        app_bar(cx, "Notifications", theme);
+        act(cx, theme, "Allow notifications", "allow", || async {
+            Ok(match push::authorize(Ask::default()).await? {
+                Authorization::Denied => "the user said no".to_owned(),
+                answer => format!("{answer:?}"),
+            })
+        });
+        act(cx, theme, "Order update in 5 s", "order", || async {
+            let picture = app_data_path("parcel.png");
+            std::fs::write(&picture, PARCEL)?;
+            let order = Notification::new("order-42", "Your order is on its way", "Arrives by 18:00")
+                .when(Trigger::After(5))
+                .link("notifications://orders/42")
+                .category("order")
+                .channel("orders")
+                .thread("order-42")
+                .image(picture)
+                .badge(1)
+                .data("order", 42);
+            push::schedule(&order).await?;
+            Ok("scheduled".to_owned())
+        });
+        act(cx, theme, "Message in 5 s", "chat", || async {
+            let chat = Notification::new("chat-7", "Mia", "When will you be home?").when(Trigger::After(5)).category("chat");
+            push::schedule(&chat).await?;
+            Ok("scheduled".to_owned())
+        });
+        act(cx, theme, "Quiet tip, every day at 8:30", "tip", || async {
+            let tip = Notification::new("tip", "Tip of the day", "Swipe an order to mute it")
+                .when(Trigger::Daily { hour: 8, minute: 30 })
+                .level(Level::Passive)
+                .channel("tips");
+            push::schedule(&tip).await?;
+            Ok(format!("waiting: {}", push::pending().await?.join(", ")))
+        });
+        act(cx, theme, "Work in the background", "work", || async {
+            background_tasks::request(REFRESH, 15 * 60)?;
+            background_tasks::request(TIDY, 60 * 60)?;
+            Ok("requested".to_owned())
+        });
+        act(cx, theme, "Token for a server", "token", || async {
+            let token = push::device_token().await?;
+            Ok(format!("a token of {:?}", token.service))
+        });
+        button(cx, "Sign out", ButtonVariant::Secondary, theme).test_id("sign_out").on_tap(move || {
+            let _ = kv().set(SIGNED_IN, &false);
+            router.refresh_gate();
+        });
+        button(cx, "Take everything back", ButtonVariant::Secondary, theme).test_id("clear").on_tap(|| {
+            push::cancel_all();
+            push::set_badge(0);
+            heard::clear();
+        });
+        cx.reactive_text(move || {
+            let lines = lines.get();
+            if lines.is_empty() { "Nothing was heard yet.".to_owned() } else { lines.join("\n") }
+        })
+        .text_style(TextStyle::caption(theme))
+        .test_id("heard");
+    });
+}
+
+/// A button that asks the system for something and notes how it ended.
+fn act<F>(cx: &mut UiContext<'_>, theme: Theme, label: &'static str, name: &'static str, ask: fn() -> F)
+where
+    F: Future<Output = Result<String, Failure>> + 'static,
+{
+    let tapped = cx.use_state(0_u32);
+    button(cx, label, ButtonVariant::Primary, theme).test_id(name).on_tap(move || tapped.update(|n| *n += 1));
+    // The question belongs to a child of its own, and ends with the screen.
+    cx.keyed(ContainerKind::VStack, move || if tapped.get() == 0 { vec![] } else { vec![tapped.get()] }, move |cx, _: &u32| {
+        cx.spawn(async move {
+            let end = ask().await;
+            heard::note(format!("{name}: {}", end.unwrap_or_else(|failure| format!("{failure:?}"))));
+        });
+        cx.view(|_| {})
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tap waits behind the sign-in and leads to the order after it. The phones hand the link of a
+    /// notification to the router in this call.
+    #[test]
+    fn a_tapped_order_opens_after_the_sign_in() {
+        let mut rt = Runtime::new();
+        let mut router = None;
+        rt.build(|cx| {
+            router = Some(build(cx));
+        });
+        let router = router.unwrap();
+        router.gate(|| false, Screen::SignIn);
+        rt.enter(|| router.handle_deep_link("notifications://orders/42"));
+        assert_eq!(router.current(), Screen::SignIn);
+        router.gate(|| true, Screen::SignIn);
+        assert_eq!(router.current(), Screen::Order(42));
+    }
+
+    #[test]
+    fn every_screen_has_its_link() {
+        for screen in [Screen::Home, Screen::Order(7)] {
+            assert_eq!(Screen::parse_deep_link(&screen.route_id()), Some(screen));
+        }
+        assert_eq!(Screen::parse_deep_link("notifications://orders/../home"), None);
+    }
+}

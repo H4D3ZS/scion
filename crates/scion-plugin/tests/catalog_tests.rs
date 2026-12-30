@@ -365,7 +365,7 @@ fn every_entry_has_a_standing() {
             *defects.entry(defect.key()).or_default() += 1;
         }
     }
-    let expected = [("delegated", 14), ("missing", 82), ("partial", 44), ("ran", 3), ("ran-ios", 5), ("unsupported", 2)];
+    let expected = [("delegated", 14), ("missing", 82), ("partial", 46), ("ran", 3), ("ran-ios", 5)];
     assert_eq!(counts, BTreeMap::from(expected));
     assert_eq!(counts.values().sum::<usize>(), 150);
     assert_eq!(defects, BTreeMap::new(), "the 24 entries that were wrong are corrected");
@@ -384,18 +384,20 @@ fn every_entry_has_a_standing() {
     let expected = "apns audio-io background-tasks biometrics camera file-picker geolocation haptics local-notifications photo-picker \
                     qr-scanner share-sheet sqlite-local video-player";
     assert_eq!(delegated.into_iter().collect::<Vec<_>>().join(" "), expected);
-    for slug in ["live-activities", "home-widgets"] {
-        assert!(matches!(entry(slug).standing(), Standing::Unsupported { .. }) && !entry(slug).standing().can_be_added());
-    }
+    // Widgets and Live Activities were, for want of an extension to draw them.
+    assert!(catalog().entries().iter().all(|e| !matches!(e.standing(), Standing::Unsupported { .. })));
 
     // The standing is read from the entry where it can be, so it cannot be forgotten.
     let source = include_str!("../catalog.toml");
     let planted = source
         .replace("ios_entitlements = [\"aps-environment=development\"]", "ios_entitlements = [\"aps-environment=production\"]")
         .replace("env_secrets = [\"ONESIGNAL_APP_ID\"]", "env_secrets = [\"ONESIGNAL_APP_ID\", \"FIREBASE_API_KEY\"]")
-        .replace("android_min_sdk = \"26\"", "defects = [\"min-sdk\"]");
+        .replace("android_min_sdk = \"26\"", "defects = [\"min-sdk\"]")
+        .replace("slug = \"home-widgets\"\n", "slug = \"home-widgets\"\nunsupported = \"nothing draws it\"\n");
     let planted = PluginCatalog::parse(&planted).unwrap();
     let planted = |slug: &str| planted.get(slug).unwrap();
+    let standing = planted("home-widgets").standing();
+    assert!(matches!(standing, Standing::Unsupported { .. }) && !standing.can_be_added());
     assert_eq!(planted("onesignal").defects(), [Defect::PushEnvironment, Defect::FirebaseKey]);
     assert_eq!(planted("health-connect").standing(), Standing::Defective(vec![Defect::MinSdk]));
     // A defect does not hide that the framework has it, and the other way round.

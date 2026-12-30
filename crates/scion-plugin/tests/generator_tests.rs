@@ -100,7 +100,7 @@ fn a_written_adapter_comes_as_a_source_and_only_with_its_own_table() {
         slugs.sort_unstable();
         slugs.join(" ")
     };
-    assert_eq!(written(written_ios), "app-tracking apple-fm apple-mapkit calendar contacts device-power image-editor passkeys pdf-kit rating-prompt text-to-speech vision-ocr");
+    assert_eq!(written(written_ios), "app-tracking apple-fm apple-mapkit calendar contacts device-power home-widgets image-editor live-activities passkeys pdf-kit rating-prompt text-to-speech vision-ocr");
     assert_eq!(written(written_android), "calendar contacts device-power image-editor passkeys pdf-kit rating-prompt text-to-speech");
     // A half that is written is there for every phone the entry is for, and has a body for each line or says why not.
     for entry in entries().iter().filter(|entry| written_ios(entry).is_some() || written_android(entry).is_some()) {
@@ -134,7 +134,11 @@ fn a_written_adapter_comes_as_a_source_and_only_with_its_own_table() {
 fn the_examples_have_the_crates_that_the_generator_writes() {
     let written = entries().iter().filter(|entry| written_ios(entry).is_some() || written_android(entry).is_some());
     for entry in written {
-        let app = if entry.slug == "device-power" { "plugin-probe" } else { "plugin-tour" };
+        let app = match entry.slug.as_str() {
+            "device-power" => "plugin-probe",
+            "home-widgets" | "live-activities" => "notifications",
+            _ => "plugin-tour",
+        };
         let dir = workspace_root().join("examples").join(app).join(".scion/plugins").join(entry.crate_name());
         for (path, contents) in generate(entry, &ScionSource::Path("../../../../../crates".into())) {
             assert_eq!(fs::read_to_string(dir.join(&path)).unwrap_or_default(), contents, "{}: {path}", entry.slug);

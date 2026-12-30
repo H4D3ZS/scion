@@ -1,0 +1,10 @@
+[package]
+name = "scion-plugin-home-widgets"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Asks iOS to draw the app's widgets again"
+
+[dependencies]
+scion-plugin = { path = "../../../../../crates/scion-plugin" }
+serde_json = "1.0"
