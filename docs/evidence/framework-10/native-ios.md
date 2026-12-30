@@ -32,15 +32,15 @@ The last one knows plain colours. Over a picture, a gradient or a native view th
 | Menu | `UIButton.menu` over the anchor | a choice | **passed** |
 | Context menu | `UIContextMenuInteraction`, the anchor lifted in its own shape | long press, a choice | **passed** |
 | Select | `UIButton.menu`, single selection | a choice | **passed** |
-| Date, time | `UIDatePicker`, compact | see §5 | seen |
+| Date, time | `UIDatePicker`, compact | the day opens its month | seen; a day picked: not executed |
 | Calendar | `UIDatePicker`, inline | not executed | seen |
-| Segmented control | `UISegmentedControl` | see §5 | seen |
-| Stepper | `UIStepper` | see §5 | seen |
-| Search field | `UISearchTextField` | see §5 | seen |
+| Segmented control | `UISegmentedControl` | a segment | **passed** |
+| Stepper | `UIStepper` | three taps, from 2 to 5 | **passed** |
+| Search field | `UISearchTextField` | typed in, cleared with its button | **passed** |
 | Tabs: badge, search tab | `UITabBar`; with a search tab `UITabBarController`, on an iPhone from iOS 26 | a tab | **passed** |
 | Title that collapses | `UINavigationController` (§3) | dragged down and back | **passed** |
 | Toolbar in groups | `UIToolbar`. Buttons between two dividers share one piece of glass | not executed | seen: `Toolbar` |
-| Sheets in a row | `UISheetPresentationController`, one after the other | see §5 | seen |
+| Sheets in a row | `UISheetPresentationController`, one after the other | the first closed, the second came | **passed** |
 
 "Seen" is a picture in light, dark, 1.75 times and the largest type, and from right to left. The arena stays the only truth: after each
 report the control is compared with it again, so a choice the app refuses goes back.
@@ -70,7 +70,34 @@ title's controller. `source_a_controller_that_is_there_for_its_bar_has_empty_pag
   window hears it now.
 - The content of a sheet that waits for another one lay on the page meanwhile.
 - A search field had black text in the dark. The skeleton had light greys there.
+- A sheet or dialog that was asked for while the app started never came, and the app's signal was turned off. There is no window yet then. The
+  host waits for it now, two seconds and a half at most.
+- A button's title stayed on one line although the layout had made room for two, and was cut in its middle.
+- A carousel turned by its own width. It stops at its cards now, one for each swipe (`paging.rs`).
 - In a right-to-left app the next screen came from the right, and the way back was at the left edge.
 
-## 5. What was not seen
+## 5. System behaviour
 
+| What | Outcome |
+|---|---|
+| A drag takes the keyboard down | **passed** |
+| The page makes room for the keyboard on the keyboard's own curve | written. Only frames move with it, so a batch with anything else in it appears at once. How it looks in motion: not executed |
+| Reduce Motion: a pressed button fades and does not shrink | written, not executed |
+| Bold Text: every weight a step heavier, read once at launch | host-tested. On screen: not executed |
+| Back gesture and page transitions from right to left | host-tested for the transitions. The gesture: not executed |
+| Pointer of a trackpad on buttons and cards | written, not executed: it needs an iPad |
+| Increase Contrast; shortcuts and focus of a hardware keyboard | not built |
+| Symbols: rendering modes, scales, effects | not built. A symbol has the weight and size of the text beside it, as before |
+
+## 6. The rows of [apple.md](../framework-09/native-ui/apple.md) §3
+
+Those that were open, on the Simulator: row 1 (bars over black) and row 4 (the sheet of a dark app) **passed**. Row 6 (Reduce Transparency) and row 7
+(a saved password, a code from a message): **not executed**. Row 10 (the largest type): the controls here **passed** but for one, a select whose
+choice has more letters than the line; the labs are the business of their own record.
+
+## 7. What this does not show
+
+- iOS 15 to 18: every newer class or method is looked up before it is used, and no older runtime is installed here. **Not executed**.
+- An iPad: the popover of an action sheet and its arrow, two columns, the pointer. **Not executed**.
+- VoiceOver itself. The trees have each control's name, traits and value as UIKit gives them.
+- The speed of anything.
