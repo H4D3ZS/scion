@@ -61,6 +61,17 @@ pub const LOOKS: [Look; 11] = [
 /// How long a screen may keep the program from saying anything.
 const SILENCE: Duration = Duration::from_secs(45);
 
+/// UIKit takes a text size for one window from iOS 17 on, and that is what this macOS has.
+const OLDEST_MACOS: u32 = 14;
+
+/// Why the looks cannot be shown on macOS `version`. One that cannot be read is believed.
+fn too_old(version: &str) -> Option<String> {
+    let major = version.split('.').next()?.parse::<u32>().ok()?;
+    (major < OLDEST_MACOS).then(|| {
+        format!("`scion verify --native` needs macOS {OLDEST_MACOS} or later, and this is {version}: UIKit takes no text size for a window there")
+    })
+}
+
 /// What to look at.
 #[derive(Clone, Debug, Default)]
 pub struct NativeOptions {
@@ -156,6 +167,9 @@ struct Told {
 /// When this is no Mac with the target, the app cannot be built, or its program says nothing at all.
 pub fn verify_native(root: &Path, options: &NativeOptions) -> Result<NativeReport, String> {
     mac_host::check_target()?;
+    if let Some(why) = too_old(&mac_host::macos_version()) {
+        return Err(why);
+    }
     if options.write_baseline && options.baseline.is_none() {
         return Err("--write-baseline needs --baseline <dir>, the directory to write to".to_string());
     }
@@ -463,5 +477,18 @@ fn judge(app: &str, looks: &[Look], told: &Told, out: &Path, options: &NativeOpt
         measuring,
         baseline: comparison,
         not_judged,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::too_old;
+
+    #[test]
+    fn a_macos_without_text_sizes_is_refused_by_name() {
+        assert!(too_old("13.6.1").is_some_and(|why| why.contains("macOS 14") && why.contains("13.6.1")));
+        for fits in ["14.0", "26.2", ""] {
+            assert_eq!(too_old(fits), None, "{fits}");
+        }
     }
 }

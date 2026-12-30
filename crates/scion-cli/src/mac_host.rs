@@ -81,12 +81,18 @@ impl Window {
     }
 }
 
+/// The version of macOS this runs on, such as `26.2`, and nothing where it cannot be asked.
+#[must_use]
+pub fn macos_version() -> String {
+    let version = Command::new("sw_vers").arg("-productVersion").output();
+    version.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).unwrap_or_default()
+}
+
 /// This Mac as a device, when it is one.
 #[must_use]
 pub fn device() -> Option<DeviceInfo> {
     cfg!(target_os = "macos").then(|| {
-        let version = Command::new("sw_vers").arg("-productVersion").output();
-        let version = version.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).unwrap_or_default();
+        let version = macos_version();
         DeviceInfo {
             platform: "ios".to_string(),
             id: DEVICE.to_string(),

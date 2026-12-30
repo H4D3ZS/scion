@@ -416,12 +416,13 @@ pub(crate) fn forget(node: u64) {
     });
 }
 
-/// Forgets every node, before another tree is mounted that uses their numbers again. The pictures stay.
+/// Whether a picture is still on its way.
 #[cfg(scion_capture)]
 pub(crate) fn is_loading() -> bool {
     PIPELINE.with(|pipeline| !pipeline.borrow().pending.is_empty())
 }
 
+/// Forgets every node, before another tree is mounted that uses their numbers again. The pictures stay.
 pub(crate) fn forget_all() {
     PIPELINE.with(|cell| {
         let mut pipeline = cell.borrow_mut();
