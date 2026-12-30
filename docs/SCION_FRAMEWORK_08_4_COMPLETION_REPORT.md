@@ -1736,7 +1736,7 @@ branch under 20,000 bytes, and a commit that changes all 49 knowledge entries ma
 been right all along; no earlier commit had asked that much of it. The record now gives the newest five entries
 in full, the others by title and marked so, and says how many commits it does not list, where it used to report
 the 40 it showed as all there were. The gate was stopped after 27 of 63 steps. **`537bb3a` is therefore not a
-candidate**, and neither are the five that were tried after it:
+candidate**, and neither are the six that were tried after it:
 
 | Commit | Steps that ended | Outcome |
 |---|---|---|
@@ -1746,6 +1746,7 @@ candidate**, and neither are the five that were tried after it:
 | `c7f752a` | 0 | *not executed*: `full-gate.sh` had no executable bit in a fresh checkout |
 | `62ee308` | 3 | *inconclusive*: the gate's Cargo shim took a test's missing storage guard for a full disk and stopped the run |
 | `45f562c` | 67 of 67 | ***passed***: 2,622 of 2,622 workspace tests, 3,282 in all steps, 1,601 seconds. No candidate all the same: the third reading below had found two ways to a masked secret by then |
+| `9f9cac9` | 67 of 67 | ***passed***, 1,285 seconds. No candidate either: a test of the finished program found a way around the check of patches |
 
 **The second review** ([`c4-acceptance.md`](evidence/framework-09/acceptance/c4-acceptance.md), read at `4865d74` by
 somebody who had built none of it) confirms F1, F3, F5, F7, F8 and F12, and most of F2, F4 and F6. It found ten things,
@@ -1770,6 +1771,18 @@ and under that name a patch could uncover a masked value; and a key joined to a 
 whole. It also found that the new masking hid most of some source files, that the restore guide failed for the main
 checkout, and that the backup missed what git had been told not to look at. All of it is fixed, with tests that failed on
 what was read. The table above describes the code after that.
+
+**Then somebody tried to break it.** A tester who had built none of it used the finished program (`9f9cac9`) with secrets
+made up for it, for twenty minutes. Of 39 patches written by hand and 87,000 random ones, one kind made a masked line
+readable: a stray carriage return at its end changes what the line is when a patch rewrites the file. `search` also
+showed private keys in ten forms, four of them everyday ones (put together by PHP, Java or a shell, or encoded in Base64 once more), and
+secrets under names it did not know, such as `apiKey`, `secretKey` and `JWT_KEY`. Now a line that a patch does not touch
+stays the same to the byte, which also ends a fault of its own: every patch of a file with Windows line ends had
+rewritten all of them. A key is known by the shape of its lines wherever it stands, a name by its last words however they
+are joined, and files that are made to hold credentials (`.netrc`, `.npmrc`, `.pgpass`, `*.tfvars` and others) are not
+shown. The tester's own scripts, run again, get past none of it; 159,000 random files with 70,000 patches, with stray
+carriage returns among them, neither. **What it cannot do:** the rule goes by name and shape. A password under a name
+that says nothing is shown, and a secret does not belong in a working tree.
 
 **Found on the way:** every run of the two labs' tests left a few hundred folders in the system's temporary
 directory, 3,331 of them in one day on this machine. They remove their own now, also when a test fails, and so do two
@@ -1992,9 +2005,10 @@ effort are reported **separately**, never combined into one figure.
 
 ## 8. Remaining production blockers
 
-**Production readiness: NO-GO** (30 December 2026). `45f562c` is the first published commit that passed the whole gate, and
-a reading of it found two ways to a masked secret; the next one that passes, with both closed, is candidate C4. A green
-gate does not change the verdict: the gate compiles, lints and tests on this Mac and runs nothing on a phone.
+**Production readiness: NO-GO** (30 December 2026). `45f562c` and `9f9cac9` are the first published commits that
+passed the whole gate, and a reading and a test found ways to a masked secret in them; the next one that passes, with those
+closed, is candidate C4. A green gate does not change the verdict: the gate compiles, lints and tests on this Mac and runs
+nothing on a phone.
 
 ### 8.1 What stands between C4 and a release
 
