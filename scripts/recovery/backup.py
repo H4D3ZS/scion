@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Backs up what exists only on this machine, seals it, and proves that it can be restored. Python 3.9, git and tar only.
 
-  backup.py create  [--repo DIR] [--out DIR] [--extra FILE]        a folder scion-backup-<UTC time>/ with a MANIFEST.json
+  backup.py create  [--repo DIR] [--out DIR] [--extra FILE] [--without WORKTREE]...
+                                                                   a folder scion-backup-<UTC time>/ with a MANIFEST.json
   backup.py seal    FOLDER [--passphrase-file FILE]                an encrypted disk image of it, checked from the inside
   backup.py verify  FOLDER [--into DIR] [--report FILE]            restores the repository from FOLDER alone and compares
 
@@ -9,11 +10,14 @@ create   Every branch, tag and worktree head, pushed or not, as one git bundle; 
          files of every worktree; the gate's state (logs, rounds, session evidence); and what --extra lists: one path per
          line, relative to the home folder. Private folders are named there and never in this script. The repository is only
          read, except for refs/backup/worktree/*, which keep the heads of detached worktrees reachable for the bundle.
+         A worktree that git cannot read, or whose folder is gone, stops it: its uncommitted work would be missing and
+         nobody would know. --without says that you know. Ignored files, such as an .env, are listed and not saved.
 seal     AES-256, by macOS itself, so that a fresh Mac opens it without installing anything. It asks for the passphrase twice,
          or reads it from the file, and passes it on standard input: it is on no command line and in no log. Whoever loses
          it loses the backup.
 verify   Hashes every file against the manifest, fetches the bundle into an empty repository, compares every ref, checks the
-         object graph, puts the uncommitted work back into fresh worktrees and compares their status. Exits 1 on any difference.
+         object graph, puts the uncommitted work back into fresh worktrees and compares it byte for byte. Exits 1 on any
+         difference, and names what was never in the backup.
 
 A backup can hold old credentials and private notes. Seal it before it leaves the machine. Deleting one revokes nothing.
 """
@@ -64,27 +68,56 @@ def worktrees(repo):
     return rows
 
 
-def pack(target, base, names):
-    """`names` under `base` as a tar, without what a build makes again. False when none of them exists."""
-    names = [n for n in names if (base / n).exists() or (base / n).is_symlink()]
+def pack(target, base, names, follow=False):
+    """`names` under `base` as a tar. With `follow` a name that is a link is saved as what it leads to. False when none exists."""
+    names = [n for n in names if (base / n).exists() or (base / n).is_symlink() and not follow]
     if not names:
         return False
+    if target.exists():
+        sys.exit(f"{target} exists: two things would be saved under one name")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(target, "w") as tar:
         for name in names:
-            tar.add(base / name, arcname=name)
+            tar.add((base / name).resolve() if follow else base / name, arcname=name)
     return True
+
+
+def uncommitted(tree):
+    """The rows of `git status` in a worktree, or why there is no answer. No answer is not a clean worktree."""
+    path = pathlib.Path(tree["worktree"])
+    if not path.is_dir():
+        return None, "its folder is not there"
+    done = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, errors="replace")
+    if done.returncode:
+        return None, f"git status: exit {done.returncode}: {done.stderr.strip()[-200:]}"
+    head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if head != tree["HEAD"]:
+        return None, "git answers there with another commit than the repository has for it"
+    return done.stdout.splitlines(), None
 
 
 def create(args):
     repo = pathlib.Path(args.repo).resolve()
     git(repo, "rev-parse", "--git-dir")
     now = datetime.datetime.now(datetime.timezone.utc)
+    trees = worktrees(repo)
+    unknown = set(args.without) - {t["name"] for t in trees}
+    if unknown:
+        sys.exit(f"no such worktree: {', '.join(sorted(unknown))}")
+    unread = []
+    for tree in trees:  # Before anything is written.
+        tree["status"], why = uncommitted(tree)
+        if why and tree["name"] not in args.without:
+            unread.append(f"  {tree['name']} ({tree['worktree']}): {why}")
+        tree["not_saved"] = why if tree["name"] in args.without and why else None
+    if unread:
+        sys.exit("No backup was made. The uncommitted work of these worktrees cannot be read, so it would be missing:\n" + "\n".join(unread)
+                 + "\nRepair them, or name each with --without if you know that nothing is lost.")
+
+    os.umask(0o077)  # It is readable by its owner alone until it is sealed.
     out = pathlib.Path(args.out).expanduser() / f"scion-backup-{now:%Y-%m-%dT%H%MZ}"
     out.mkdir(parents=True)
     (out / "repo").mkdir()
-
-    trees = worktrees(repo)
     for tree in trees:
         git(repo, "update-ref", f"refs/backup/worktree/{tree['name']}", tree["HEAD"])
     # The refs first: a commit made while this runs is then missing from the list, not from the bundle.
@@ -97,9 +130,11 @@ def create(args):
 
     for tree in trees:
         path = pathlib.Path(tree["worktree"])
-        status = git(path, "status", "--porcelain", "--untracked-files=all", check=False) if path.is_dir() else ""
-        tree["status"] = status.splitlines()
-        if not status:
+        if tree["status"] is not None:
+            # Whole folders at once, and never what a build makes: thousands of files that nobody misses.
+            ignored = git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z").split("\0")
+            tree["ignored_and_not_saved"] = sorted(n for n in ignored if n and not {"target", "node_modules", "__pycache__"} & set(pathlib.PurePath(n).parts))
+        if not tree["status"]:
             continue
         at = out / "uncommitted" / tree["name"]
         at.mkdir(parents=True)
@@ -109,18 +144,16 @@ def create(args):
         pack(at / "untracked.tar", path, untracked)
     (out / "repo/worktrees.json").write_text(json.dumps(trees, indent=1) + "\n")
 
-    if GATE_HOME.is_dir():
-        real = GATE_HOME.resolve()
-        pack(out / "gate/gate-home.tar", real, sorted(p.name for p in real.iterdir() if p.name not in LEFT_OUT))
     missing = []
+    real = GATE_HOME.resolve()
+    if not (GATE_HOME.is_dir() and pack(out / "gate/gate-home.tar", real, sorted(p.name for p in real.iterdir() if p.name not in LEFT_OUT))):
+        missing.append(f"the gate's state, {GATE_HOME}")
     if args.extra:
-        for line in pathlib.Path(args.extra).expanduser().read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            name = line.strip("./").replace("/", "_") or "extra"
-            if not pack(out / "extra" / f"{name}.tar", HOME, [line]):
-                missing.append(line)
+        wanted = [line.strip() for line in pathlib.Path(args.extra).expanduser().read_text().splitlines()]
+        for number, line in enumerate((line for line in wanted if line and not line.startswith("#")), 1):
+            name = "".join(c if c.isalnum() or c in "-." else "_" for c in line).strip("._") or "extra"
+            if not pack(out / "extra" / f"{number:02}-{name}.tar", HOME, [line], follow=True):
+                missing.append(f"~/{line}")
 
     facts = out / "machine/facts.txt"
     facts.parent.mkdir()
@@ -155,7 +188,8 @@ def create(args):
         "worktrees": len(trees),
         "worktrees_with_uncommitted_work": [t["name"] for t in trees if t["status"]],
         "commits_on_no_remote": int(unpushed),
-        "missing_extra_paths": missing,
+        "not_in_it": missing + [f"the uncommitted work of {t['name']}: {t['not_saved']}" for t in trees if t["not_saved"]]
+        + [f"ignored files of {t['name']}: {', '.join(t['ignored_and_not_saved'][:20])}" for t in trees if t.get("ignored_and_not_saved")],
         "sensitive": "May hold old credentials and private notes. Keep it encrypted. Deleting it revokes nothing.",
         "files": {str(p.relative_to(out)): {"bytes": p.stat().st_size, "sha256": sha256(p)} for p in files},
     }
@@ -163,8 +197,8 @@ def create(args):
     size = sum(f["bytes"] for f in manifest["files"].values())
     print(f"created {out}: {len(files)} files, {size / 2**30:.2f} GiB, {manifest['refs']} refs, {manifest['worktrees']} worktrees "
           f"({len(manifest['worktrees_with_uncommitted_work'])} with uncommitted work), {unpushed} commits on no remote")
-    for path in missing:
-        print(f"  not there, so not in it: ~/{path}")
+    for what in manifest["not_in_it"]:
+        print(f"  not in it: {what}")
     return 0
 
 
@@ -206,6 +240,7 @@ def seal(args):
         finally:
             subprocess.run(["hdiutil", "detach", "-quiet", mount], capture_output=True)
     print("a wrong passphrase was refused; " + ("the sealed image restores" if code == 0 else "THE SEALED IMAGE DOES NOT RESTORE"))
+    print(f"{folder} is still there and is not encrypted: delete it once the image is safe in another place")
     return code
 
 
@@ -235,6 +270,7 @@ def verify(args):
         except (tarfile.TarError, OSError) as error:
             faults.append(f"unreadable: {name}: {error}")
     report["archives"] = f"{len(tars)} read to the end"
+    report["not_in_the_backup"] = manifest["not_in_it"]
 
     work = pathlib.Path(args.into).expanduser() if args.into else pathlib.Path(tempfile.mkdtemp(prefix="scion-restore-"))
     work.mkdir(parents=True, exist_ok=True)
@@ -272,13 +308,14 @@ def verify(args):
             if (saved / "untracked.tar").is_file():
                 with tarfile.open(saved / "untracked.tar") as tar:
                     tar.extractall(at)
-            # What was staged comes back unstaged; the content is what counts.
+            # What was staged comes back unstaged; the content is what counts. The untracked files are the tar's own bytes.
             names = lambda rows: sorted(row[3:].split(" -> ")[-1] for row in rows)
             status = git(at, "status", "--porcelain", "--untracked-files=all").splitlines()
-            if names(status) == names(tree["status"]):
+            again = subprocess.run(["git", "-C", str(at), "diff", "HEAD", "--binary"], capture_output=True).stdout
+            if names(status) == names(tree["status"]) and again == (saved / "changes.diff").read_bytes():
                 put_back += 1
             else:
-                faults.append(f"{tree['name']}: {len(status)} changed files came back of {len(tree['status'])}")
+                faults.append(f"{tree['name']}: what came back is not what was there: {len(status)} changed files of {len(tree['status'])}")
         report["uncommitted_work"] = f"{put_back} of {len(manifest['worktrees_with_uncommitted_work'])} worktrees put back"
     finally:
         if not args.into:
@@ -299,6 +336,7 @@ def main():
     one.add_argument("--repo", default=".")
     one.add_argument("--out", default=str(HOME))
     one.add_argument("--extra", help="a file with one path per line, relative to the home folder")
+    one.add_argument("--without", action="append", default=[], metavar="WORKTREE", help="a worktree that cannot be read and has nothing to save")
     two = commands.add_parser("seal")
     two.add_argument("folder")
     two.add_argument("--passphrase-file")

@@ -3,7 +3,7 @@
 
 The seal needs macOS and is tested there. Everything happens in a temporary folder.
 """
-import json, os, pathlib, platform, shutil, subprocess, sys, tempfile, unittest
+import json, os, pathlib, platform, shutil, subprocess, sys, tarfile, tempfile, unittest
 
 SCRIPT = pathlib.Path(__file__).with_name("backup.py")
 sys.path.insert(0, str(SCRIPT.parent))
@@ -49,7 +49,7 @@ class Backup(unittest.TestCase):
 
     def make(self):
         said = self.backup("create", "--repo", self.repo, "--out", self.home / "out", "--extra", self.home / "extra.txt")
-        self.assertIn("not there, so not in it: ~/not-there", said)
+        self.assertIn("not in it: ~/not-there", said)
         return next((self.home / "out").iterdir())
 
     def test_everything_comes_back(self):
@@ -66,6 +66,48 @@ class Backup(unittest.TestCase):
         self.assertEqual((into / "worktrees/side/new/picture.bin").read_bytes(), bytes(range(256)))
         self.assertEqual((into / "worktrees/side/side.txt").read_text(), "a commit on no branch\n")
 
+    def test_a_worktree_that_git_cannot_read_stops_the_backup(self):
+        """A renamed checkout broke the link of every worktree once. An unreadable one looked like one with nothing to save."""
+        link = self.side / ".git"
+        kept = link.read_text()
+        link.write_text("gitdir: /nowhere/.git/worktrees/side\n")
+        said = self.backup("create", "--repo", self.repo, "--out", self.home / "out", want=1)
+        self.assertIn("No backup was made", said)
+        self.assertIn("side", said)
+        self.assertFalse((self.home / "out").exists())
+        link.write_text(kept)
+        self.side.rename(self.home / "elsewhere")
+        self.assertIn("its folder is not there", self.backup("create", "--repo", self.repo, "--out", self.home / "out", want=1))
+        # Somebody who knows says so, and the restore says it again.
+        self.backup("create", "--repo", self.repo, "--out", self.home / "out", "--without", "side")
+        report = json.loads(self.backup("verify", next((self.home / "out").iterdir())))
+        self.assertTrue(any("the uncommitted work of side: its folder is not there" in what for what in report["not_in_the_backup"]), report)
+
+    def test_what_is_not_saved_is_said(self):
+        (self.repo / ".gitignore").write_text(".env\ntarget/\n")
+        (self.repo / ".env").write_text("LOCAL=1\n")
+        (self.repo / "target").mkdir()
+        (self.repo / "target/x.o").write_text("built\n")
+        (self.home / "linked").symlink_to(self.home / "private")
+        (self.home / "a_b").mkdir()
+        (self.home / "a_b/one").write_text("one\n")
+        (self.home / "a").mkdir()
+        (self.home / "a/b").mkdir()
+        (self.home / "a/b/two").write_text("two\n")
+        (self.home / "extra.txt").write_text("linked\na/b\na_b\nnot-there\n")
+        folder = self.make()
+        report = json.loads(self.backup("verify", folder))
+        told = "\n".join(report["not_in_the_backup"])
+        self.assertIn("~/not-there", told)
+        self.assertIn(".env", told)
+        self.assertNotIn("target", told)
+        inside = {}
+        for tar in (folder / "extra").iterdir():
+            with tarfile.open(tar) as archive:
+                inside[tar.name] = archive.getnames()
+        self.assertEqual(inside, {"01-linked.tar": ["linked", "linked/note.md"], "02-a_b.tar": ["a/b", "a/b/two"], "03-a_b.tar": ["a_b", "a_b/one"]})
+        self.assertEqual(folder.stat().st_mode & 0o077, 0, "others can read it")
+
     def test_a_key_is_left_out(self):
         folder = self.make()
         for file in folder.rglob("*"):
@@ -78,8 +120,8 @@ class Backup(unittest.TestCase):
         log.write_bytes(kept.replace(b"passed", b"failed"))
         self.assertIn("changed: gate/gate-home.tar", self.backup("verify", folder, want=1))
         log.write_bytes(kept)
-        (folder / "extra/private.tar").unlink()
-        self.assertIn("missing: extra/private.tar", self.backup("verify", folder, want=1))
+        (folder / "extra/01-private.tar").unlink()
+        self.assertIn("missing: extra/01-private.tar", self.backup("verify", folder, want=1))
 
     def test_a_ref_that_the_bundle_lacks_is_found(self):
         folder = self.make()

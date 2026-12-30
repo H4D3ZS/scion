@@ -26,9 +26,12 @@ cd /Volumes/scion-backup-<time>
 | `repo/dot-git.tar` | the raw `.git`, with reflogs, should the bundle ever fall short | |
 | `uncommitted/<worktree>/` | `changes.diff` and `untracked.tar` | step 3 |
 | `gate/gate-home.tar` | logs, rounds, session evidence and scripts of the gate's state directory | step 5 |
-| `extra/*.tar` | private folders that were named when the backup was made; paths are relative to the home folder | step 5 |
+| `extra/<number>-<name>.tar` | private folders that were named when the backup was made; paths are relative to the home folder | step 5 |
 | `machine/facts.txt` | toolchain and SDK versions of the old machine | |
 | `backup.py` | the script that made it, and checks it | step 4 |
+
+**What is not in it** stands in `MANIFEST.json` under `not_in_it`, and step 4 prints it again: files that git ignores, such
+as an `.env`, are listed there by name and were not saved, and so is every folder that was asked for and was not there.
 
 ## 2. The repository
 
@@ -37,11 +40,15 @@ First set the machine up: [`SETUP.md`](SETUP.md), steps 1 to 3. Then bring the u
 ```sh
 cd ~/scion                                             # your clone from GitHub
 B=/Volumes/scion-backup-<time>/repo/scion-all.bundle
-git fetch "$B" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' 'refs/backup/*:refs/backup/*' --update-head-ok
+git switch --detach                                    # git does not fetch into a branch that is checked out
+git fetch "$B" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' 'refs/backup/*:refs/backup/*'
+git switch feat/scion-stability-04
 git log --oneline -1 history/scion-stability-04        # the detailed history is back
 ```
 
-A branch that is checked out and is behind stops the fetch: `git switch --detach` first, and switch back afterwards.
+A branch that has moved on at GitHub since the backup is *rejected* as non-fast-forward and stays as GitHub has it; the
+others arrive all the same. Do not add `--update-head-ok` or a `+`: the first moves a branch under the files of your
+checkout, the second takes newer commits away.
 
 - `history/scion-stability-04` is the detailed development line. It was published as one commit, so most commit hashes in
   the reports are found only there.
@@ -81,13 +88,26 @@ Then the machine itself: `scripts/setup/acceptance.py` ([`FRESH_MACHINE_ACCEPTAN
 ```sh
 mkdir -p ~/.scion-gate && tar -xf /Volumes/scion-backup-<time>/gate/gate-home.tar -C ~/.scion-gate
 for t in /Volumes/scion-backup-<time>/extra/*.tar; do tar -tf "$t" | head -3; done      # look before you unpack
-tar -xf /Volumes/scion-backup-<time>/extra/<one>.tar -C ~
+tar -xf /Volumes/scion-backup-<time>/extra/<number>-<name>.tar -C ~
 scripts/gate/setup.sh                                                                    # a storage guard of the new machine
 ```
 
 The Android virtual device is made again by `scripts/setup/bootstrap.sh --emulator`.
 
-## 6. Credentials
+## 6. Making the next backup
+
+```sh
+scripts/recovery/backup.py create --out ~/scion-recovery --extra <a file with one path per line>
+scripts/recovery/backup.py seal ~/scion-recovery/scion-backup-<time>
+```
+
+`create` stops when it cannot read the uncommitted work of a worktree, for instance because its folder was renamed or its
+disk is not mounted: a backup without it would look whole. Repair the worktree (`git worktree repair <path>`), or name it
+with `--without` if you know that nothing is lost; the manifest then says so. `seal` makes the encrypted image and checks
+it from the inside. **The folder that `create` made stays and is not encrypted: delete it once the image is safe in
+another place.**
+
+## 7. Credentials
 
 - **Keys are not in the backup on purpose** where the script knows them. Put them back from where you keep them.
 - **The backup can still hold old credentials,** in logs and private notes. Treat it as a secret for as long as it exists.
