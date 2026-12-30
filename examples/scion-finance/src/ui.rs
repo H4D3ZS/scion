@@ -136,8 +136,9 @@ pub fn category_badge(cx: &mut UiContext<'_>, category: Category, size: f32, the
 }
 
 /// The width a name keeps beside an amount. Where large type leaves less, the amount goes to the next line. Pressed to
-/// nothing, the name would have a letter in each line, or none.
-pub const NAME_WIDTH: f32 = 120.0;
+/// nothing, the name would have a letter in each line, or none. At the usual size an amount of five figures still fits
+/// beside it on the narrowest phone.
+pub const NAME_WIDTH: f32 = 96.0;
 
 /// One line of a transactions list: who, what, when, how much.
 ///
@@ -191,9 +192,13 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
 /// told when the filter changes them.
 pub type Rows = Signal<Rc<Vec<Transaction>>>;
 
-/// Whether the type is so large that a row of a list has no room for an amount beside the name.
+/// Whether an amount of five figures leaves a name less than [`NAME_WIDTH`] in a row of a list. A recycled row cannot wrap
+/// by itself: its height is given before it is laid out.
 fn stacks_amounts(viewport: Viewport) -> bool {
-    viewport.font_scale > 1.6
+    // The margins of the screen and of the row, the badge, and the gaps on both sides of the name.
+    let beside_the_badge = viewport.width - 120.0;
+    let amount = 100.0 * viewport.font_scale;
+    beside_the_badge - amount < NAME_WIDTH
 }
 
 /// How high a [`transaction_cell`] is. A recycled list has to know before a row is laid out, and a row grows with the

@@ -44,17 +44,12 @@ The first five are steps of the acceptance gate. The third and the fourth were i
 ## The harness the example apps share
 
 `scion-gallery`, `scion-finance` and `scion-travel` audit their screens with one file,
-`tests/common/mod.rs`: overflow, 44 pt targets, accessibility names, text contrast and system symbols.
-Git holds two copies of it. Finance's `tests/common` is a symlink to the gallery's, but Travel has its
-own file. In some checkouts Travel's copy is a hard link to the gallery's, which Git does not record,
-so in a fresh clone an edit to one does not reach the other. Until the harness moves to one place,
-change both files in the same commit and check that they match:
+`tests/common/mod.rs`: overflow, 44 pt targets, accessibility names, text contrast, system symbols, and
+that no text is pressed to nothing. The gallery has the file, and `tests/common` of the other two is a
+symlink to it. Travel had a copy until 30 December 2026, which missed the last check for half a day.
 
-```sh
-cmp examples/scion-gallery/tests/common/mod.rs examples/scion-travel/tests/common/mod.rs
-```
-
-The plan for one source is in
+A checkout without symlinks (`core.symlinks=false`) cannot build those tests. That, and the plan for a
+crate of its own, is in
 [doc-claims.md](evidence/framework-08/audit/doc-claims.md#3-the-shared-test-harness).
 
 ## The acceptance gate

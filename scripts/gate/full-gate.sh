@@ -103,8 +103,9 @@ done
 step $S check --strict --require-tools
 step $S verify --summary
 # Added 2026-12-30: every screen both reference apps declare. No gate had opened them, and eleven screens had faults.
-step $S verify --dir examples/scion-finance --summary
-step $S verify --dir examples/scion-travel --summary
+# `--all-screens`: without it an app that declares no screen passes on its first one alone.
+step $S verify --dir examples/scion-finance --all-screens --summary
+step $S verify --dir examples/scion-travel --all-screens --summary
 step $S sdk verify
 step $S knowledge validate
 step $S docs --write

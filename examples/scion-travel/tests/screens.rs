@@ -56,9 +56,10 @@ fn opened(route: &Route, vp: Viewport) -> (Harness, App) {
 /// wide, which meets WCAG 2.2 AA target size (2.5.8, 24x24) while missing Apple's 44pt guidance,
 /// and the journey form is the only screen in this application where that is true.
 fn calendar_cell_on_a_narrow_phone(problem: &str) -> bool {
+    let height = problem.split("small target 39.0x").nth(1).and_then(|rest| rest.split(|c: char| !c.is_ascii_digit() && c != '.').next());
     problem.contains("@ 320pt")
         && problem.contains("justify:seven days of 44 pt")
-        && problem.contains("small target 39.0x")
+        && height.and_then(|height| height.parse::<f32>().ok()).is_some_and(|height| height >= 44.0)
 }
 
 #[test]
