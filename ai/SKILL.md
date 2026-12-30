@@ -1211,12 +1211,12 @@ Deploy to physical iOS hardware and macOS Simulators from a Mac, without Xcode's
   device/theme/font-scale scenarios each (`run_verify_with_builder` from a harness does the same). `routes`
   says which were requested, observed, verified, failed or unsupported; `--screen <id>` takes one, and
   `--all-screens` fails an app that lists none. Findings have a tier:
-  **floor** blocks (`zero_area`, `horizontal_overflow`, `text_truncation`, `sibling_overlap`,
+  **floor** blocks (`zero_area`, `horizontal_overflow`, `text_truncation`, `value_cut`, `sibling_overlap`,
   `interactive_overlap`, `missing_a11y_label`, `low_contrast`, `release_links_interpreter`,
   `route_not_shown`, `blank_screen`, `deep_link_misroutes`, `deep_link_passes_gate`),
   **reflex** blocks unless the node carries a `.tag("justify:<reason>")`
   (`touch_target_too_small`, `placeholder_copy`, `duplicated_boilerplate`), **finish** never
-  blocks (`redundant_a11y_hint`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
+  blocks (`redundant_a11y_hint`, `word_broken`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
 - From an agent, the same gates are MCP tools: `scion mcp --root <project>` exposes
   `scion_check`, `scion_verify`, `scion_imports`, a read-only `search` and an atomic
   `patch_apply` (unified diff) confined to the project root. The live-runtime tools
@@ -1267,6 +1267,7 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | verify `horizontal_overflow` | Drop fixed widths; use `.width(Dimension::Percent(100.0))`, `.flex_grow(1.0)` with `.min_width(Dimension::Px(0.0))`, or `.wrap()` on rows. `button(..)` is 100% wide: in a row, give it `.width(Dimension::Auto)`. |
 | verify `touch_target_too_small` | `.min_height(theme.min_hit)` (and `.min_width` for icon buttons). A `switch` takes touches around it, inside its container only: give the row 44pt and centre it. |
 | verify `text_truncation` | Never fix a text node's height; let it measure (Dynamic Type is audited up to 3.1x). |
+| verify `value_cut` / `word_broken` | An amount without its end is another amount. Give it, or the word, a line of its own at large type: `.flex_wrap(true)` on the row, and `.width(..)` with `.flex_grow(1.0)` on the text, computed from `cx.viewport().font_scale` (the tree is built again when that changes). A figure in a chart stops growing with `.max_scale(..)`. |
 | verify `sibling_overlap` / `interactive_overlap` | Remove fixed sizes or negative margins in `Row`/`Column`; overlap only inside `Stack` (ZStack). |
 | verify `zero_area` | Look for a 100% wide sibling, such as `button(..)`, and give it `.width(Dimension::Auto)`. Give empty decorative views a size or remove them. A text that is empty on purpose needs `.a11y_hidden(true)`. |
 | verify `missing_a11y_label` | `.a11y_label("Close")` on icon-only controls. |

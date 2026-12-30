@@ -240,6 +240,45 @@ const NOT_FROM_A_SCENE: &[(ViolationKind, &str)] = &[(
     "reads the symbols of a built binary, not a tree: `ship_tests.rs` and `hot_release_audit.rs`",
 )];
 
+/// "$2.\u{2026}" stood on the first screen of a reference app at large type, and the audit passed: the text was inside its frame.
+#[test]
+fn an_amount_may_not_be_cut_and_a_name_may() {
+    let scene = |text: &'static str, width: f32| {
+        move |rt: &mut Runtime| {
+            rt.build(|cx| {
+                cx.screen(|cx| {
+                    cx.text(text).max_lines(1).width(width).tag("text");
+                });
+            });
+        }
+    };
+    for value in ["$12,650.00", "-$1,234.5k", "$710 of $740", "98.6%", "12:45:30"] {
+        assert_eq!(flagged("value_cut", scene(value, 40.0)), ["text"], "{value}");
+    }
+    assert_eq!(flagged("value_cut", scene("$12", 300.0)), [] as [&str; 0]);
+    for name in ["Harbour Insurance", "Entertainment \u{b7} 28 Dec", "Odeon 7"] {
+        assert_eq!(flagged("value_cut", scene(name, 40.0)), [] as [&str; 0], "{name} is itself with an ellipsis, too");
+    }
+}
+
+/// "Entertai", and "nment" below it.
+#[test]
+fn a_word_is_broken_where_the_screen_had_room_for_it() {
+    let scene = |rt: &mut Runtime| {
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.text("Entertainment").font_size(14.0).width(60.0).tag("a narrow column");
+                cx.text("Entertainment").font_size(14.0).width(60.0).max_lines(1).tag("one line, with an ellipsis");
+                cx.text("In two or three lines").font_size(14.0).width(280.0).tag("between words");
+                cx.text("Donaudampfschifffahrtselektrizitaetenhauptbetriebswerk").tag("no screen has room");
+                cx.text("ada.lovelace@example.com").font_size(14.0).width(60.0).tag("an address");
+                cx.text("\u{4ea4}\u{6613}\u{8bb0}\u{5f55}\u{4ea4}\u{6613}\u{8bb0}\u{5f55}").font_size(14.0).width(60.0).tag("a script without spaces");
+            });
+        });
+    };
+    assert_eq!(flagged("word_broken", scene), ["a narrow column"]);
+}
+
 #[test]
 fn every_kind_has_a_test() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");

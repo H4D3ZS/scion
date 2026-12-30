@@ -2244,6 +2244,9 @@ fn verify_fix(kind: ViolationKind) -> &'static str {
             "Set `.min_height(theme.min_hit)`, and `.min_width` for icon buttons."
         }
         ViolationKind::TextTruncation => "Never fix a text node's height; let it measure.",
+        ViolationKind::ValueCut | ViolationKind::WordBroken => {
+            "Give the text a line of its own where the type is large: `.flex_wrap(true)` on the row, and a `.width(..)` with `.flex_grow(1.0)` on the text, computed from `cx.viewport().font_scale`. The tree is built again when that changes. A figure in a chart can stop growing with `.max_scale(..)`."
+        }
         ViolationKind::SiblingOverlap | ViolationKind::InteractiveOverlap => {
             "Remove fixed sizes and negative margins; overlap only inside `Stack`."
         }

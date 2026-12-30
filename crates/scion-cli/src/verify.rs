@@ -86,6 +86,11 @@ violation_kinds! {
     RedundantA11yHint = "redundant_a11y_hint", Finish;
     /// A text that needs more height than it has.
     TextTruncation = "text_truncation", Floor;
+    /// An amount cut to fewer lines than it needs. A name with an ellipsis is still that name; "$2.…" is no amount.
+    ValueCut = "value_cut", Floor;
+    /// A word broken inside, on a screen that is wide enough for it. Reported and not blocking yet: when it was added, on
+    /// 30 December 2026, both reference apps had hundreds, most of them at twice the usual type size.
+    WordBroken = "word_broken", Finish;
     /// A text too close to the colour behind it.
     LowContrast = "low_contrast", Floor;
     /// Copy nobody wrote for this screen.
@@ -1618,6 +1623,54 @@ fn audit_runtime_tree(
                     }
                 }
 
+        // 4a. A text can stay inside its frame and be no use there: an amount without its end, or a word in two lines.
+        if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
+            && let Some(ref text) = node.text
+            && frame.width > 0.0
+        {
+            let traits = TextTraits::parse(node.text_style.font_family.as_deref());
+            let size = node.resolved_font_size(&vp) * traits.effective_font_scale(vp.font_scale);
+            let whole = TextTraits { max_lines: 0, ..traits };
+            let snap_eps = 0.5 / vp.scale_factor.max(1.0);
+            let mut measure = |text: &str, traits, room| measurer.measure_with_traits(text, size, node.text_style.weight, traits, room);
+            let room = frame.width + snap_eps;
+            if !traits.rich && traits.max_lines > 0 && is_value(text) {
+                if measure(text, whole, Some(room)).1 > measure(text, traits, Some(room)).1 + 0.5 {
+                    out.push(AuditViolation::new(
+                        scenario,
+                        ViolationKind::ValueCut,
+                        node_id_to_u64(id),
+                        node.tag.clone(),
+                        format!(
+                            "{:?} '{text}' is cut at font_scale={:.1}x: it needs {:.0}pt in one line and has {:.0}pt",
+                            node.kind,
+                            vp.font_scale,
+                            measure(text, whole, None).0,
+                            frame.width
+                        ),
+                    ));
+                }
+            } else if !traits.rich && traits.max_lines != 1 {
+                let screen = vp.usable_width() - SCREEN_MARGINS;
+                let broken = text.split_whitespace().filter(|word| breaks_nowhere(word)).find_map(|word| {
+                    let wide = measure(word, whole, None).0;
+                    (wide > room && wide <= screen).then_some((word, wide))
+                });
+                if let Some((word, wide)) = broken {
+                    out.push(AuditViolation::new(
+                        scenario,
+                        ViolationKind::WordBroken,
+                        node_id_to_u64(id),
+                        node.tag.clone(),
+                        format!(
+                            "{:?} '{text}' breaks inside `{word}` at font_scale={:.1}x: the word needs {wide:.0}pt and has {:.0}pt",
+                            node.kind, vp.font_scale, frame.width
+                        ),
+                    ));
+                }
+            }
+        }
+
         // 4b. Floor: text contrast against the nearest opaque background (WCAG AA: 4.5:1, or
         // 3:1 for large text), the way a reviewer with a contrast checker reads the screen.
         if let (Some(text), Some(Some(contrast))) = (&node.text, contrast_of(rt, id, node, &vp))
@@ -1823,6 +1876,21 @@ const PLACEHOLDER_TELLS: [&str; 8] = [
     "oops! something went wrong",
     "sample text",
 ];
+
+/// What the margins of a screen take from a word at least.
+const SCREEN_MARGINS: f32 = 32.0;
+
+/// Whether `text` is an amount, a count or a time, and not a sentence with a number in it.
+fn is_value(text: &str) -> bool {
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    digits > 0 && digits >= text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
+/// Whether a line can only break around `word`. Not so for an address, a compound, and the scripts that are written without
+/// spaces, from Thai on.
+fn breaks_nowhere(word: &str) -> bool {
+    word.chars().count() > 1 && word.chars().all(|c| c < '\u{0E00}' && !matches!(c, '-' | '/' | '@' | '_' | '\u{AD}'))
+}
 
 fn placeholder_tell(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
