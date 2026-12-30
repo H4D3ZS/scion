@@ -3100,6 +3100,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin-fcm"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+ "scion-platform",
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-plugin-image-editor"
 version = "0.1.0"
 dependencies = [

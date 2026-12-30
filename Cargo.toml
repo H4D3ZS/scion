@@ -37,6 +37,7 @@ members = [
     "examples/store-paywall",
     "plugins/play-billing",
     "plugins/revenuecat",
+    "plugins/fcm",
     "plugins/push-server",
     "plugins/store",
     "plugins/store-contract",

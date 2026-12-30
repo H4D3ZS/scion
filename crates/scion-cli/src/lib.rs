@@ -48,6 +48,7 @@ pub mod links;
 mod lockfile;
 pub mod doctor;
 pub mod fingerprint;
+mod google_services;
 pub mod gradle;
 pub mod grow;
 pub mod handoff;

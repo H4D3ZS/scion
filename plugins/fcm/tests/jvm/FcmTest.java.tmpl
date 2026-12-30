@@ -1,0 +1,60 @@
+// The adapter and the service over the real classes of Firebase Messaging 26.0.3, on a desktop JVM. `../jvm.rs` fetches
+// the library, compiles and runs it. Google is not asked for anything.
+
+package dev.scion.runner;
+
+import android.os.Bundle;
+import com.google.android.gms.tasks.Tasks;
+import com.google.firebase.messaging.RemoteMessage;
+import dev.scion.plugin.fcm.FcmPlugin;
+import dev.scion.plugin.fcm.ScionMessagingService;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class FcmTest {
+    private static void check(String what, Object want, Object got) {
+        if (!want.equals(got)) throw new AssertionError(what + ": wanted " + want + ", got " + got);
+        System.out.println("passed " + what);
+    }
+
+    private static RemoteMessage message(String... pairs) {
+        Bundle bundle = new Bundle();
+        for (int i = 0; i < pairs.length; i += 2) bundle.putString(pairs[i], pairs[i + 1]);
+        return new RemoteMessage(bundle);
+    }
+
+    private static List<String> call(FcmPlugin plugin, String method, String args) {
+        List<String> said = new ArrayList<>();
+        ((ScionPlugin) plugin).run(method, new ScionPlugin.Call(1, args, (id, text) -> said.add(text)));
+        return said;
+    }
+
+    public static void main(String[] ignored) throws Exception {
+        ScionMessagingService service = new ScionMessagingService();
+        // What Google puts beside the data of an app goes no further.
+        service.onMessageReceived(message("google.message_id", "0:1", "from", "123", "google.sent_time", "5", "link", "app://orders/42", "nid", "n-7"));
+        check("a silent push", "[message {\"link\":\"app://orders/42\",\"nid\":\"n-7\"} |  | ]", ScionNotificationReceiver.HEARD.toString());
+        ScionNotificationReceiver.HEARD.clear();
+        service.onMessageReceived(message("google.message_id", "0:2", "gcm.n.e", "1", "gcm.n.title", "On its way", "gcm.n.body", "By 18:00", "link", "app://orders/42"));
+        check("one with a text", "[message {\"link\":\"app://orders/42\"} | On its way | By 18:00]", ScionNotificationReceiver.HEARD.toString());
+        ScionNotificationReceiver.HEARD.clear();
+
+        // The library lets the phone sleep when the method returns, so it returns when the app is done.
+        ScionNotificationReceiver.answers = false;
+        Thread library = new Thread(() -> service.onMessageReceived(message("a", "b")));
+        library.start();
+        library.join(200);
+        check("it waits for the app", true, library.isAlive());
+        ScionNotificationReceiver.waits.run();
+        library.join(5000);
+        check("and no longer", false, library.isAlive());
+        ScionNotificationReceiver.HEARD.clear();
+        service.onRegistered("fid-1");
+        service.onDeletedMessages();
+        check("the id and what was lost", "[token fid-1 null, message {\"scion_messages_lost\":true} |  | ]", ScionNotificationReceiver.HEARD.toString());
+
+        FcmPlugin none = new FcmPlugin(() -> { throw new IllegalStateException("Default FirebaseApp is not initialized"); });
+        String said = call(none, "register", "{}").get(0);
+        check("an app without a project", true, said.startsWith("{\"blocked\":") && said.contains("google_services"));
+    }
+}

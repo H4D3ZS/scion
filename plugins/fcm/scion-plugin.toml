@@ -1,0 +1,18 @@
+# Firebase Cloud Messaging. Written by hand: an Android app names this crate as it is (docs/NOTIFICATIONS.md).
+
+[plugin]
+name = "scion-plugin-fcm"
+version = "0.1.0"
+native = ["android"]
+
+[android]
+permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
+# The second is only newer than what the first asks for: before 1.2 its native library is not laid out for 16 KB pages.
+maven = ["com.google.firebase:firebase-messaging:26.0.3", "androidx.datastore:datastore-preferences:1.2.1"]
+# Nothing registers before the app asks. The id of the installation takes the place of the deprecated token.
+activities = [
+    '<service android:name="dev.scion.plugin.fcm.ScionMessagingService" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter></service>',
+    '<meta-data android:name="firebase_messaging_installation_id_enabled" android:value="true" />',
+    '<meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />',
+    '<meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="scion_default" />',
+]

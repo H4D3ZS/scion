@@ -1,0 +1,16 @@
+[package]
+name = "scion-plugin-fcm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Firebase Cloud Messaging as the push service of `sdk::push` on Android."
+
+[dependencies]
+scion-platform = { workspace = true, features = ["sdk-push"] }
+scion-plugin.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+scion-core.workspace = true

@@ -211,6 +211,7 @@ fn write_host(dir: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[S
     // The resources of a splash the app no longer has must not stay.
     let _ = fs::remove_dir_all(&res);
     crate::app_icon::write_android_resources(&res, &crate::app_icon::source(opts)?, opts.splash)?;
+    crate::google_services::write(&opts.project_root, &opts.resolved_bundle_id(), &res)?;
 
     copy_runner(&dir.join("libs/scion-runner.jar"), &crate::android_package::runner_aar(&opts.project_root)?)?;
     for (plugin, aar) in plugin_aars(&plugins)? {

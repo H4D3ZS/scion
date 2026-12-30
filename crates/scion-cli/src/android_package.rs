@@ -201,6 +201,7 @@ pub fn build_debug_apk(opts: &ShipOptions, abi: &str, features: Option<&str>) ->
         .map_err(|e| format!("failed to write {}: {e}", manifest.display()))?;
     let res = staging.path().join("res");
     app_icon::write_android_resources(&res, &icon, opts.splash)?;
+    crate::google_services::write(&opts.project_root, &opts.resolved_bundle_id(), &res)?;
     let adapter_dexes = if shell.is_some() { Vec::new() } else { adapters.dex(&sdk, &opts.project_root, staging.path())? };
     for note in &adapters.notes {
         eprintln!("[scion android] {note}");

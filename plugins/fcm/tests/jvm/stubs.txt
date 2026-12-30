@@ -1,0 +1,61 @@
+// The few Android classes that run in the test. Everything else comes from android.jar, whose methods throw.
+=== android/content/Context.java
+package android.content;
+public abstract class Context {
+    public Context getApplicationContext() { return this; }
+    public String getPackageName() { return "app"; }
+}
+=== android/content/ContextWrapper.java
+package android.content;
+public class ContextWrapper extends Context { public ContextWrapper(Context base) {} }
+=== android/app/Service.java
+package android.app;
+public abstract class Service extends android.content.ContextWrapper { public Service() { super(null); } }
+=== android/os/Binder.java
+package android.os;
+public class Binder implements IBinder {}
+=== android/os/IBinder.java
+package android.os;
+public interface IBinder {}
+=== android/os/Bundle.java
+package android.os;
+import java.util.LinkedHashMap;
+import java.util.Set;
+public class Bundle {
+    private final LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+    public Bundle() {}
+    public Bundle(Bundle other) { map.putAll(other.map); }
+    public void putString(String key, String value) { map.put(key, value); }
+    public Object get(String key) { return map.get(key); }
+    public String getString(String key) { return (String) map.get(key); }
+    public String getString(String key, String none) { return map.containsKey(key) ? (String) map.get(key) : none; }
+    public boolean containsKey(String key) { return map.containsKey(key); }
+    public void remove(String key) { map.remove(key); }
+    public Set<String> keySet() { return map.keySet(); }
+}
+=== android/text/TextUtils.java
+package android.text;
+public class TextUtils { public static boolean isEmpty(CharSequence text) { return text == null || text.length() == 0; } }
+=== android/util/Log.java
+package android.util;
+public class Log {
+    public static boolean isLoggable(String tag, int level) { return false; }
+    public static int d(String tag, String text) { return 0; }
+    public static int w(String tag, String text) { return 0; }
+    public static int e(String tag, String text) { return 0; }
+    public static int e(String tag, String text, Throwable error) { throw new AssertionError(tag + ": " + text, error); }
+}
+=== dev/scion/runner/ScionNotificationReceiver.java
+package dev.scion.runner;
+import android.content.Context;
+/** Stands for the runner's, which gives this to Rust. */
+public final class ScionNotificationReceiver {
+    public static final java.util.ArrayList<String> HEARD = new java.util.ArrayList<>();
+    public static Runnable waits;
+    public static boolean answers = true;
+    public static void message(Context context, String payload, String title, String body, Runnable done) {
+        HEARD.add("message " + payload + " | " + title + " | " + body);
+        if (answers) new Thread(done).start(); else waits = done;
+    }
+    public static void token(Context context, String token, String failure) { HEARD.add("token " + token + " " + failure); }
+}

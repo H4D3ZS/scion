@@ -2873,6 +2873,7 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
 
     let res = staging.path().join("res");
     crate::app_icon::write_android_resources(&res, &icon, opts.splash)?;
+    crate::google_services::write(&opts.project_root, &opts.resolved_bundle_id(), &res)?;
 
     fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("failed to create {}: {e}", opts.out_dir.display()))?;
