@@ -694,7 +694,7 @@ impl AndroidAppState {
             return Ok(false);
         }
         self.runtime.set_viewport(next);
-        // The colors were chosen while the tree was built.
+        // The colors were chosen while the tree was built, and so were sizes computed from the text size.
         if self.runtime.needs_restyle() {
             scion_layout::lifecycle::request_rebuild();
         }

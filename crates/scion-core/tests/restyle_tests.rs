@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use scion_core::{
-    Appearance, Bloc, ContainerKind, Effect, Insets, LaunchReason, NodeId, Runtime, Selector, Signal, StateSnapshot,
+    Appearance, Bloc, ContainerKind, Dimension, Effect, Insets, LaunchReason, NodeId, Runtime, Selector, Signal, StateSnapshot,
     Store, StoreId, StoreObserver, UiContext, Viewport, after_ms, frame_loop,
 };
 
@@ -279,6 +279,37 @@ fn an_app_with_its_own_appearance_is_not_built_again_for_the_systems() {
     let mut next = rt.successor();
     next.set_appearance(Appearance::System);
     assert!(next.viewport().dark_mode);
+}
+
+/// A row whose height was computed from the text size kept it when somebody changed that with the screen open: the text grew,
+/// and the row cut it off.
+#[test]
+fn a_new_text_size_builds_the_tree_again_over_its_state() {
+    let build = |rt: &mut Runtime| {
+        rt.build(|cx| {
+            let height = 44.0 * cx.viewport().font_scale;
+            let name = cx.use_state(String::new());
+            (name, cx.view(|_| {}).height(height).id())
+        })
+    };
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport { font_scale: 1.5, ..rt.viewport() });
+    assert!(!rt.needs_restyle(), "there is no tree yet");
+    let (name, row) = build(&mut rt);
+    assert_eq!(rt.get_node(row).unwrap().layout.height, Dimension::Px(66.0));
+    rt.flush_mutations();
+    name.set("Ada".into());
+
+    rt.set_viewport(Viewport { font_scale: 2.0, ..rt.viewport() });
+    assert!(rt.needs_restyle());
+    let mut next = rt.successor();
+    let (kept, row) = build(&mut next);
+    assert!(next.adopt_mounted_from(&rt), "in the views that are there");
+    assert_eq!((kept, kept.get_untracked().as_str()), (name, "Ada"));
+    assert_eq!(next.get_node(row).unwrap().layout.height, Dimension::Px(88.0));
+    // Once, and not for what a phone reports all the time.
+    next.set_viewport(Viewport { keyboard_height: 336.0, width: 320.0, ..next.viewport() });
+    assert!(!next.needs_restyle());
 }
 
 #[test]

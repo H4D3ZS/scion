@@ -1032,15 +1032,16 @@ impl Runtime {
         self.set_viewport(self.host_viewport());
     }
 
-    /// Whether the appearance switched since this tree was built. Its colors were chosen while it was
-    /// built, so the host builds it again, over [`Self::successor`].
+    /// Whether the appearance or the text size switched since this tree was built. Its colors, and sizes
+    /// computed from the text size, were chosen while it was built, so the host builds it again, over
+    /// [`Self::successor`].
     #[must_use]
     pub const fn needs_restyle(&self) -> bool {
         self.needs_restyle
     }
 
-    /// Whether the app's builder runs because the appearance switched, over the state the app already
-    /// has ([`Self::successor`]). What it would read from disk is older. [`Self::restore_state`] does
+    /// Whether the app's builder runs because the appearance or the text size switched, over the state the
+    /// app already has ([`Self::successor`]). What it would read from disk is older. [`Self::restore_state`] does
     /// nothing then; anything else that puts back what was saved asks this first.
     #[must_use]
     pub const fn is_restyling(&self) -> bool {
@@ -1057,7 +1058,8 @@ impl Runtime {
         if self.viewport != viewport {
             let font_rescaled = self.viewport.font_scale != viewport.font_scale;
             let redensified = self.viewport.scale_factor != viewport.scale_factor;
-            self.needs_restyle |= self.root.is_some() && self.viewport.dark_mode != viewport.dark_mode;
+            // The builder chose colors by the one and computes sizes from the other, and it ran once.
+            self.needs_restyle |= self.root.is_some() && (font_rescaled || self.viewport.dark_mode != viewport.dark_mode);
             self.viewport = viewport;
             self.layout_dirty = true;
             let mut store = self.signals.borrow_mut();
@@ -2774,9 +2776,9 @@ pub struct UiContext<'a> {
 
 impl<'a> UiContext<'a> {
     /// The [`Viewport`] while this is built. It is read once: a size or padding computed from it stays
-    /// when the window changes. What has to follow the keyboard, a rotation or the text size reads
+    /// when the window changes. What has to follow the keyboard or a rotation reads
     /// [`NodePatch::viewport`] in a `.reactive(..)` closure, or uses `.on_compact(..)` and the fluid
-    /// values. Light and dark need neither: the tree is built again when they switch
+    /// values. The text size and light and dark need neither: the tree is built again when they switch
     /// ([`Runtime::successor`]).
     #[inline]
     pub fn viewport(&self) -> Viewport {

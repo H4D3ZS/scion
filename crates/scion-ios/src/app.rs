@@ -562,6 +562,14 @@ impl IosAppState {
         let mut vp = self.runtime.host_viewport();
         vp.font_scale = font_scale;
         self.runtime.set_viewport(vp);
+        self.rebuild_if_restyled();
+    }
+
+    /// Asks for a new tree when the colors and sizes this one was built with are not the right ones any more.
+    fn rebuild_if_restyled(&self) {
+        if self.runtime.needs_restyle() {
+            scion_layout::lifecycle::request_rebuild();
+        }
     }
 
     /// An application lifecycle event; `true` when the runtime wants a flush.
@@ -612,10 +620,7 @@ impl IosAppState {
         }
         if next != self.runtime.host_viewport() {
             self.runtime.set_viewport(next);
-            // The colors were chosen while the tree was built.
-            if self.runtime.needs_restyle() {
-                scion_layout::lifecycle::request_rebuild();
-            }
+            self.rebuild_if_restyled();
             self.flush_all(false);
         }
     }
