@@ -94,6 +94,56 @@ fn no_release_has_the_fake_store() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// `scion new` puts screens into `crates/features/`, and TOML can be written in many ways. Cargo reads all of them.
+#[test]
+fn the_fake_store_is_found_wherever_and_however_it_is_written() {
+    let on = "scion-plugin-store = { version = \"0.1\", features = [\"fake-store\"] }";
+    let plain = "scion-plugin-store = \"0.1\"";
+    for (dir, tables, of_all, count) in [
+        ("crates/home", format!("[dependencies]\n{on}"), "", 1),
+        ("crates/features/home", format!("[dependencies]\n{on}"), "", 1),
+        ("crates/features/home", "[dependencies]\nscion-plugin-store = { version = '0.1', features = ['fake-store'] }".to_owned(), "", 1),
+        ("crates/features/home", "[dependencies.scion-plugin-store]\nversion = \"0.1\"\nfeatures = [\n    \"fake-store\",\n]".to_owned(), "", 1),
+        ("crates/features/home", format!("[target.'cfg(unix)'.dependencies]\n{on}"), "", 1),
+        ("crates/features/home", format!("[dependencies]\n{plain}\n\n[features]\ndemo = [\"scion-plugin-store/fake-store\"]"), "", 1),
+        ("crates/features/home", "[dependencies]\nshop = { package = \"scion-plugin-store\", version = \"0.1\" }\n\n[features]\ndemo = [\"shop/fake-store\"]".to_owned(), "", 1),
+        ("crates/features/home", "[dependencies]\nscion-plugin-store.workspace = true".to_owned(), on, 1),
+        ("crates/features/home", format!("[dependencies]\n{plain} # not \"fake-store\"\n\n[dev-dependencies]\n{on}"), "", 0),
+        ("crates/features/home", "[features]\nfake-store = []".to_owned(), "", 0),
+    ] {
+        let root = std::env::temp_dir().join(format!("scion_store_fakes_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join(dir).join("src")).unwrap();
+        fs::write(root.join("Cargo.toml"), format!("[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\nmembers = [\"{dir}\"]\n\n[workspace.dependencies]\n{of_all}\n")).unwrap();
+        for lib in [root.join("src/lib.rs"), root.join(dir).join("src/lib.rs")] {
+            fs::write(lib, "//! A part of an app.\n").unwrap();
+        }
+        fs::write(root.join(dir).join("Cargo.toml"), format!("[package]\nname = \"home\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n{tables}\n")).unwrap();
+        let report = run_check(&root, false);
+        let found: Vec<_> = report.diagnostics.iter().filter(|d| d.code == "SCION031").collect();
+        assert_eq!(found.len(), count, "{dir}\n{tables}\n{found:?}");
+        assert!(found.iter().all(|d| d.severity == Severity::Error && d.file.contains("Cargo.toml:")), "{found:?}");
+        // What the receipt says is what was found.
+        let said = &report.receipt.checks.iter().find(|gate| gate.name == "static_rules").unwrap().detail;
+        assert!(said.contains(if count == 0 { "none of 2 package(s) puts the fake store" } else { "the fake store is in a release, 1 time(s)" }), "{said}");
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// Nobody looked, so nobody says that there is none.
+#[test]
+fn a_workspace_that_cargo_cannot_read_is_not_called_clean() {
+    let root = app("unreadable");
+    add(&root, &["store"]);
+    let path = root.join("Cargo.toml");
+    fs::write(&path, fs::read_to_string(&path).unwrap() + "\n[workspace]\nmembers = [\"crates/gone\"]\n").unwrap();
+    let report = run_check(&root, false);
+    let said = &report.receipt.checks.iter().find(|gate| gate.name == "static_rules").unwrap().detail;
+    assert!(said.contains("was not looked at") && findings(&root).iter().any(|(severity, _, message)| *severity == Severity::Warning && message.contains("nobody looked")), "{said}");
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn the_doctor_names_what_is_missing_and_what_it_cannot_see() {
     let store = |root: &Path| -> Vec<(String, bool, String)> {
