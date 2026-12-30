@@ -247,6 +247,8 @@ struct AndroidAppState {
     pan_samples: Vec<scion_core::PanSample>,
     /// Scroll offsets (node, x, y in points) reported since the last vsync.
     scroll_samples: Vec<(scion_core::NodeId, f32, f32)>,
+    /// What fingers did to views that zoom since the last frame.
+    zoom_inputs: Vec<scion_core::ZoomInput>,
     /// UI-thread waker, re-registered on the fresh runtime after a live rebuild.
     waker: Option<Arc<dyn MainThreadWaker>>,
     /// The appearance last reported to the host, so the system bars are told only when it moves.
@@ -464,9 +466,12 @@ fn drain_motion_requests(state: &mut AndroidAppState) {
             MotionRequest::LayoutTransition { node, spring } => {
                 state.packer.register_layout_transition(node, spring);
             }
+            MotionRequest::NoLayoutTransition { node } => state.packer.drop_layout_transition(node),
+            MotionRequest::Nudge { node, dx, dy } => state.motion_engine.nudge(node, dx, dy),
             // Registering queues a recognizer for Java to attach; the samples it reports back are
             // what actually drives the engine, in `drain_gesture_motion`.
             MotionRequest::PanMotion { node, config } => state.packer.register_pan_motion(node, config),
+            MotionRequest::ZoomMotion { node, config } => state.packer.register_zoom_motion(node, config),
             MotionRequest::ScrollMotion { node, binding } => {
                 state.packer.register_scroll_motion(node, binding);
             }
@@ -504,6 +509,12 @@ fn drain_motion_requests(state: &mut AndroidAppState) {
     for (node, pre, post, spring) in state.packer.take_pending_flips() {
         let inverted = state.motion_engine.flip_from_pose(node, pre, post);
         state.motion_engine.start_flip(node, inverted, spring);
+        let after = state.runtime.get_node(node).and_then(|node| node.frame);
+        if let Some(after) = after.filter(|_| (pre.2, pre.3) != (post.2, post.3)) {
+            let before = state.runtime.frame_before(node).unwrap_or(after);
+            let items = scion_core::shape_items(&state.runtime, node, |id| state.packer.has_layout_transition(id));
+            state.motion_engine.keep_shapes(node, before, after, &items);
+        }
     }
 }
 
@@ -527,18 +538,29 @@ fn attach_gesture_bindings<'local>(
         probe::jni_call();
         match bind {
             crate::pack::GestureBind::Pan(node) => {
-                let axis = match state.packer.pan_motion(node).map(|cfg| cfg.axis) {
-                    Some(scion_core::PanMotionAxis::X) => 0,
-                    Some(scion_core::PanMotionAxis::Y) => 1,
-                    Some(scion_core::PanMotionAxis::Both) => 2,
-                    // Unbound between the request and this frame (the node was destroyed).
-                    None => continue,
+                // Unbound between the request and this frame (the node was destroyed).
+                let Some(config) = state.packer.pan_motion(node) else { continue };
+                let axis = match config.axis {
+                    scion_core::PanMotionAxis::X => 0,
+                    scion_core::PanMotionAxis::Y => 1,
+                    scion_core::PanMotionAxis::Both => 2,
                 };
+                let lifted = config.start == scion_core::PanStart::LongPress;
                 env.call_method(
                     &mounter,
                     jni_str!("bindPanMotion"),
-                    jni_sig!("(JI)V"),
-                    &[JValue::Long(scion_core::node_id_to_u64(node) as jlong), JValue::Int(axis)],
+                    jni_sig!("(JIZ)V"),
+                    &[JValue::Long(scion_core::node_id_to_u64(node) as jlong), JValue::Int(axis), JValue::Bool(lifted)],
+                )?;
+            }
+            crate::pack::GestureBind::Zoom(node) => {
+                let Some(config) = state.packer.zoom_motion(node) else { continue };
+                let (turns, double_tap) = (!config.angles.is_empty(), config.double_tap.is_some());
+                env.call_method(
+                    &mounter,
+                    jni_str!("bindZoomMotion"),
+                    jni_sig!("(JZZ)V"),
+                    &[JValue::Long(scion_core::node_id_to_u64(node) as jlong), JValue::Bool(turns), JValue::Bool(double_tap)],
                 )?;
             }
             crate::pack::GestureBind::Scroll(node) => {
@@ -577,6 +599,17 @@ fn drain_gesture_motion(state: &mut AndroidAppState) -> bool {
         told |= state.runtime.dispatch_pan(&sample);
     }
     state.pan_samples = pans;
+
+    let mut zooms = std::mem::take(&mut state.zoom_inputs);
+    for input in zooms.drain(..) {
+        let node = input.node();
+        let (Some(config), Some(size)) = (state.packer.zoom_motion(node), state.packer.node_size(node)) else {
+            continue;
+        };
+        state.motion_engine.take_back(node, |_| None);
+        state.motion_engine.apply_zoom_input(input, config, size);
+    }
+    state.zoom_inputs = zooms;
 
     let mut scrolls = std::mem::take(&mut state.scroll_samples);
     for (node, x, y) in scrolls.drain(..) {
@@ -790,6 +823,7 @@ impl<'local> scion_core::ingress::IngressSink<Env<'local>> for AndroidAppState {
             self.scroll_samples.push((sample.node, sample.x, sample.y));
         }
         self.pan_samples.extend(pending.drain_pan_samples());
+        self.zoom_inputs.extend(pending.drain_zoom_inputs());
         if flush {
             flush_state(env, self)?;
         }
@@ -910,6 +944,7 @@ fn flush_state_inner<'local>(env: &mut Env<'local>, state: &mut AndroidAppState)
                 state.packer.reset_motion_for_rebuild();
                 state.pan_samples.clear();
                 state.scroll_samples.clear();
+                state.zoom_inputs.clear();
                 let batch = state.packer.pack_frame(&teardown);
                 push_batch_to_java(env, &mounter_local, &batch)?;
                 state.runtime = fresh;
@@ -1263,6 +1298,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
                 motion_frames: Vec::new(),
                 pan_samples: Vec::new(),
                 scroll_samples: Vec::new(),
+                zoom_inputs: Vec::new(),
                 waker: Some(waker),
             }));
         });
@@ -1523,6 +1559,48 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchPanMotion<'
         })?;
         if ran.is_none() {
             leave("a pan sample", |ingress| ingress.push_pan_sample(sample));
+        }
+        Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Reports what the fingers on a node with `.on_zoom_motion(..)` did since the last report, as [`scion_core::ZoomSample`] has it.
+/// A `phase` of 4 is a double tap at `(x, y)`. Buffered for the next frame, as a drag is.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchZoomMotion<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    node: jlong,
+    phase: jint,
+    x: jfloat,
+    y: jfloat,
+    dx: jfloat,
+    dy: jfloat,
+    scale_by: jfloat,
+    turn_by: jfloat,
+    vx: jfloat,
+    vy: jfloat,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchZoomMotion", || Ok(()), || {
+        let node = scion_core::node_id_from_u64(node as u64);
+        let moved = |phase| scion_core::ZoomInput::Moved(scion_core::ZoomSample { node, phase, x, y, dx, dy, scale_by, turn_by, vx, vy });
+        let input = match phase {
+            0 => moved(scion_core::PanPhase::Began),
+            1 => moved(scion_core::PanPhase::Changed),
+            2 => moved(scion_core::PanPhase::Ended),
+            4 => scion_core::ZoomInput::DoubleTap { node, x, y },
+            _ => moved(scion_core::PanPhase::Cancelled),
+        };
+        let ran = with_state(env, |state, _| {
+            state.zoom_inputs.push(input);
+            Ok(())
+        })?;
+        if ran.is_none() {
+            leave("a zoom", |ingress| ingress.push_zoom_input(input));
         }
         Ok(())
         })
@@ -2370,6 +2448,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFrameDemand<'caller
             // Samples that arrived after this frame's drain must not sit until the next touch.
             || !state.pan_samples.is_empty()
             || !state.scroll_samples.is_empty()
+            || !state.zoom_inputs.is_empty()
             // What a callback left during a frame is delivered on the next one.
             || cell.pending();
         #[cfg(feature = "ota")]

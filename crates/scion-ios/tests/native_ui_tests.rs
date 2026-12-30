@@ -186,6 +186,7 @@ fn a_mounter_starts_without_what_the_last_one_left() {
         "images::forget_all()",
         "async_text::forget_all()",
         "drain_pan_samples()",
+        "drain_zoom_inputs()",
         "drain_scroll_samples()",
         "scion_layout::motion::drain()",
         "scion_core::drain_requests()",

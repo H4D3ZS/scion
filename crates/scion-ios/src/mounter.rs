@@ -13,6 +13,7 @@ mod dialogs;
 mod edges;
 mod entry;
 mod feedback;
+mod gestures;
 mod glass;
 mod hero;
 mod menus;
@@ -612,6 +613,10 @@ pub struct IosMounter {
     pan_motion: HashMap<NodeId, PanMotion>,
     /// `.on_pan_motion` configs consulted when draining pan samples (axes/bounds/snap/release).
     pan_configs: HashMap<NodeId, scion_core::PanMotionConfig>,
+    /// `.on_pan_motion(..)` nodes whose drag starts with a long press: their recognizer.
+    lifts: HashMap<NodeId, gestures::Attached>,
+    /// `.on_zoom_motion(..)` nodes: their recognizers, and what they may do.
+    zooms: HashMap<NodeId, gestures::Zoom>,
     /// `.on_scroll_motion` bindings consulted when draining scroll samples (target/axis/maps).
     scroll_bindings: HashMap<NodeId, scion_core::ScrollMotionBinding>,
     /// Nodes built with [`TAG_CLIP`].
@@ -880,6 +885,8 @@ impl IosMounter {
             flips: FlipTracker::default(),
             pending_flips: Vec::new(),
             pan_motion: HashMap::new(),
+            lifts: HashMap::new(),
+            zooms: HashMap::new(),
             pan_configs: HashMap::new(),
             scroll_bindings: HashMap::new(),
             clipped: HashSet::new(),
@@ -1561,16 +1568,36 @@ impl IosMounter {
         self.flips.register(node, spring, self.frames.local_frame(node));
     }
 
+    /// Whether `node` was asked to animate the moves of its layout.
+    pub(crate) fn has_layout_transition(&self, node: NodeId) -> bool {
+        self.flips.springs().contains_key(&node)
+    }
+
+    /// Moves of the layout show at once on `node` from now on, and so does the one that was just applied.
+    pub(crate) fn drop_layout_transition(&mut self, node: NodeId) {
+        self.flips.remove(node);
+        self.pending_flips.retain(|(moved, ..)| *moved != node);
+    }
+
     /// Attaches a native pan recognizer to `node`'s view (idempotent) and stores its config. The
     /// recognizer target holds only the node id and pushes samples to the deferred queue.
     pub(crate) fn attach_pan_motion(&mut self, node: NodeId, config: scion_core::PanMotionConfig) {
+        let start = config.start;
         self.pan_configs.insert(node, config);
-        if self.pan_motion.contains_key(&node) {
-            return;
-        }
         let Some(view) = self.views.get(&node).cloned() else {
             return;
         };
+        if start == scion_core::PanStart::LongPress {
+            if let Some(entry) = self.pan_motion.remove(&node) {
+                detach_pan(entry);
+            }
+            self.lifts.entry(node).or_insert_with(|| gestures::attach_lift(&view, node, self.mtm));
+            return;
+        }
+        self.lifts.remove(&node);
+        if self.pan_motion.contains_key(&node) {
+            return;
+        }
         let target = crate::mounter::motion::ScionPanMotionTarget::new(scion_core::node_id_to_u64(node), self.mtm);
         // SAFETY: `target` is retained in `self.pan_motion` for the recognizer's lifetime and
         // implements `handlePanMotion:`.
@@ -1584,6 +1611,21 @@ impl IosMounter {
         view.setUserInteractionEnabled(true);
         view.addGestureRecognizer(&pan);
         self.pan_motion.insert(node, (target, pan));
+    }
+
+    /// Lets two fingers zoom `node`, or changes how far.
+    pub(crate) fn attach_zoom_motion(&mut self, node: NodeId, config: scion_core::ZoomMotionConfig) {
+        if let Some(known) = self.zooms.get_mut(&node).filter(|known| known.hears_the_same(&config)) {
+            known.keep(config);
+        } else if let Some(view) = self.views.get(&node) {
+            // The old recognizers go before the new ones come.
+            self.zooms.remove(&node);
+            self.zooms.insert(node, gestures::attach_zoom(view, node, config, self.mtm));
+        }
+    }
+
+    pub(crate) fn zoom_config(&self, node: NodeId) -> Option<&scion_core::ZoomMotionConfig> {
+        self.zooms.get(&node).map(|zoom| &zoom.config)
     }
 
     /// Registers a scroll-motion binding on scroll container `node` and arms its delegate so
@@ -1732,6 +1774,8 @@ impl IosMounter {
         if let Some(entry) = self.long_presses.remove(&id) {
             detach_long_press(entry);
         }
+        self.lifts.remove(&id);
+        self.zooms.remove(&id);
         self.release_targets(id);
         self.pan_configs.remove(&id);
         self.scroll_bindings.remove(&id);
@@ -1821,6 +1865,8 @@ impl IosMounter {
         for (_, entry) in self.pan_motion.drain() {
             detach_pan(entry);
         }
+        self.lifts.clear();
+        self.zooms.clear();
         self.pan_configs.clear();
         self.scroll_bindings.clear();
     }
@@ -1831,6 +1877,7 @@ impl IosMounter {
         self.exit_registry.clear();
         self.flips.clear();
         self.pan_configs.clear();
+        self.zooms.values_mut().for_each(gestures::Zoom::forget);
         for (node, _) in self.scroll_bindings.drain() {
             if let Some(delegate) = self.scroll_delegates.get(&node) {
                 delegate.set_motion_node(0);
@@ -1851,6 +1898,9 @@ impl IosMounter {
                 detach_pan(entry);
             }
         }
+        let pans = &self.pan_configs;
+        self.lifts.retain(|node, _| pans.contains_key(node));
+        self.zooms.retain(|_, zoom| zoom.is_asked_for());
     }
 
     fn attach_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
@@ -2791,6 +2841,7 @@ fn forget_previous_mount() {
     crate::images::forget_all();
     async_text::forget_all();
     drop(motion::drain_pan_samples());
+    drop(motion::drain_zoom_inputs());
     drop(motion::drain_scroll_samples());
     drop(scion_layout::motion::drain());
     drop(scion_core::drain_requests());

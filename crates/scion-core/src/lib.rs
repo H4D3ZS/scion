@@ -96,7 +96,7 @@ pub use crate::motion::{
     Driver, Ease, Extrapolate,
     FrameRateHint, GhostId, MotionBatch, MotionClock, MotionColor, MotionEngine, MotionFrame, MotionLink,
     MotionPriority, MotionRequest, MotionTransform, PanMotionAxis, PanMotionConfig, PanPhase,
-    PanSample, Play, PlayId, PlayTarget, PlayTrack, Preset, PresetTrack,
+    PanSample, PanStart, ShapeItem, shape_items, ZoomInput, ZoomMotionConfig, ZoomSample, Play, PlayId, PlayTarget, PlayTrack, Preset, PresetTrack,
     ReduceMotionPolicy, ReleasePhysics, RepeatCount, ResolvedPreset, ScrollMotionBinding,
     ScrollStop, SpringConfig, Timeline, TimelineStep, Timing, TrackId, DECELERATION_FAST, DECELERATION_NORMAL,
     MAX_FRAME_DT_SECS,

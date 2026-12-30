@@ -141,6 +141,10 @@ pub struct Runtime {
     pending_structural_ops: Vec<MutationOp>,
     next_handler_id: HandlerId,
     layout_dirty: bool,
+    /// The frames that the last layout pass changed, as they were.
+    frames_before: crate::id::NodeMap<Frame>,
+    /// Whether the next frame that is synchronized belongs to another pass than the ones before it.
+    is_new_pass: bool,
     /// Typeface of text that names none, as a font family or traits list.
     default_font: Option<String>,
     font_generation: u32,
@@ -234,6 +238,8 @@ impl Runtime {
             pending_structural_ops: Vec::new(),
             next_handler_id: 0,
             layout_dirty: true,
+            frames_before: crate::id::NodeMap::default(),
+            is_new_pass: false,
             default_font: None,
             font_generation: 0,
             focus: FocusManager::new(),
@@ -1250,6 +1256,13 @@ impl Runtime {
     #[inline]
     pub fn clear_layout_dirty(&mut self) {
         self.layout_dirty = false;
+        self.is_new_pass = true;
+    }
+
+    /// Where a node was before the last layout pass that moved anything; `None` for one that pass left where it was.
+    #[must_use]
+    pub fn frame_before(&self, id: NodeId) -> Option<Frame> {
+        self.frames_before.get(&id).copied()
     }
 
     /// Queues a native navigation or list-recycling [`MutationOp`] (such as `PushRoute`,
@@ -1343,7 +1356,12 @@ impl Runtime {
             return false;
         };
         let changed = node.frame != Some(frame);
-        node.frame = Some(frame);
+        if std::mem::take(&mut self.is_new_pass) {
+            self.frames_before.clear();
+        }
+        if let Some(before) = node.frame.replace(frame).filter(|_| changed) {
+            self.frames_before.insert(id, before);
+        }
         if let Some(snapshot) = self.mounted.get_mut(&id) {
             snapshot.frame = Some(frame);
         }
@@ -3703,7 +3721,11 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
-    /// Enables or disables flex line wrapping (`FlexWrap::Wrap`).
+    /// Lets a row wrap (`true`), or keeps it in one line whatever happens to its words (`false`).
+    ///
+    /// Most rows need neither. A row that says nothing stays in one line as long as every word in it has room for itself,
+    /// and wraps where one would break. `true` also sends a long text to a line of its own that could have taken two lines
+    /// beside its neighbour. `false` is for a row that is one line by its nature, such as the tabs of a bar.
     pub fn flex_wrap(self, wrap: bool) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.layout.flex_wrap = wrap;

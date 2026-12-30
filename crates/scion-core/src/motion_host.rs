@@ -23,9 +23,10 @@ use crate::exit::ExitPool;
 use crate::id::{NodeId, NodeMap};
 use crate::motion::{
     GhostId, MotionClock, MotionEngine, MotionFrame, MotionRequest, PanMotionConfig, PanSample, PlayId, Preset,
-    ScrollMotionBinding, SpringConfig,
+    ScrollMotionBinding, SpringConfig, ZoomInput, ZoomMotionConfig,
 };
-use crate::mutation::MutationOp;
+use crate::mutation::{MutationOp, WidgetKind};
+use crate::node::Frame;
 use crate::runtime::Runtime;
 
 /// A node rectangle in the coordinate space the host's ops use.
@@ -42,16 +43,22 @@ pub struct MotionHost {
     layout_transitions: NodeMap<SpringConfig>,
     /// Drag configs from `.on_pan_motion(..)`.
     pans: NodeMap<PanMotionConfig>,
+    /// Zoom configs from `.on_zoom_motion(..)`.
+    zooms: NodeMap<ZoomMotionConfig>,
     /// Scroll-linked bindings from `.on_scroll_motion(..)`, keyed by the scroll container.
     scrolls: NodeMap<ScrollMotionBinding>,
     /// The last rectangle seen for each node, for FLIP inversion and preset resolution.
     rects: NodeMap<Rect>,
+    /// What each node is: text and pictures keep their shape in a box that grows.
+    kinds: NodeMap<WidgetKind>,
     /// Each attached node's parent: a move is measured against the ancestors animating with it.
     parents: NodeMap<NodeId>,
     /// Nodes whose view was created by the ops observed since the last drain.
     created: Vec<NodeId>,
     /// Recognizer samples reported since the last [`Self::step`].
     pan_samples: Vec<PanSample>,
+    /// What fingers did to views that zoom since the last [`Self::step`].
+    zoom_inputs: Vec<ZoomInput>,
     /// Scroll offsets `(node, x, y)` reported since the last [`Self::step`].
     scroll_samples: Vec<(NodeId, f32, f32)>,
     /// Reused copy of a step's frames, so a running animation allocates nothing per frame.
@@ -72,6 +79,8 @@ pub struct MotionHost {
 pub enum GestureBind {
     /// Attach a drag recognizer to this node.
     Pan(NodeId),
+    /// Attach recognizers for a pinch, a turn, a double tap and the drag of what is zoomed in.
+    Zoom(NodeId),
     /// Watch this scroll container's offset.
     Scroll(NodeId),
 }
@@ -97,7 +106,7 @@ impl MotionHost {
     /// Whether nothing is animating, so the host can stop asking for frames.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.engine.is_idle() && self.pan_samples.is_empty() && self.scroll_samples.is_empty()
+        self.engine.is_idle() && self.pan_samples.is_empty() && self.zoom_inputs.is_empty() && self.scroll_samples.is_empty()
     }
 
     /// Mirrors the OS / browser reduced-motion preference into the engine.
@@ -108,6 +117,11 @@ impl MotionHost {
     /// Records one pan recognizer sample, applied on the next [`Self::step`].
     pub fn push_pan_sample(&mut self, sample: PanSample) {
         self.pan_samples.push(sample);
+    }
+
+    /// Records what fingers did to a view that zooms, applied on the next [`Self::step`].
+    pub fn push_zoom_input(&mut self, input: ZoomInput) {
+        self.zoom_inputs.push(input);
     }
 
     /// Records a scroll container's offset (points), applied on the next [`Self::step`].
@@ -146,11 +160,14 @@ impl MotionHost {
         self.exits.clear();
         self.layout_transitions.clear();
         self.pans.clear();
+        self.zooms.clear();
         self.scrolls.clear();
         self.rects.clear();
+        self.kinds.clear();
         self.parents.clear();
         self.created.clear();
         self.pan_samples.clear();
+        self.zoom_inputs.clear();
         self.scroll_samples.clear();
         self.pending_binds.clear();
         self.pool.clear();
@@ -170,11 +187,14 @@ impl MotionHost {
         self.exits.clear();
         self.layout_transitions.clear();
         self.pans.clear();
+        self.zooms.clear();
         self.scrolls.clear();
         self.rects.clear();
+        self.kinds.clear();
         self.parents.clear();
         self.created.clear();
         self.pan_samples.clear();
+        self.zoom_inputs.clear();
         self.scroll_samples.clear();
         self.pending_binds.clear();
         ops
@@ -213,8 +233,9 @@ impl MotionHost {
         // Where the nodes these ops move were.
         let mut before: NodeMap<Rect> = NodeMap::default();
         ops.retain(|op| match op {
-            MutationOp::CreateView { id, .. } => {
+            MutationOp::CreateView { id, kind } => {
                 self.created.push(*id);
+                self.kinds.insert(*id, *kind);
                 true
             }
             MutationOp::SetFrame { id, x, y, width, height, .. } => {
@@ -242,13 +263,15 @@ impl MotionHost {
                 let exit = self.exits.remove(id);
                 let (w, h) = self.rects.get(id).map_or((0.0, 0.0), |r| (r.2, r.3));
                 self.rects.remove(id);
+                self.kinds.remove(id);
                 self.parents.remove(id);
                 self.layout_transitions.remove(id);
                 // Recognizers die with the view; a recycled id must not inherit a drag.
                 self.pans.remove(id);
+                self.zooms.remove(id);
                 self.scrolls.remove(id);
                 self.pending_binds.retain(
-                    |bind| !matches!(bind, GestureBind::Pan(n) | GestureBind::Scroll(n) if n == id),
+                    |bind| !matches!(bind, GestureBind::Pan(n) | GestureBind::Zoom(n) | GestureBind::Scroll(n) if n == id),
                 );
                 match exit {
                     Some(preset) => {
@@ -278,6 +301,9 @@ impl MotionHost {
     /// animating too: content riding along inside a moving card does not move twice.
     fn start_layout_transitions(&mut self, before: &NodeMap<Rect>) {
         let shifted = |a: f32, b: f32| (a - b).abs() > 0.01;
+        let frame = |(x, y, width, height): Rect| Frame { x, y, width, height };
+        // Made when the first box changes its size.
+        let mut children: Option<NodeMap<Vec<NodeId>>> = None;
         for (node, spring) in &self.layout_transitions {
             let Some(mut post) = self.rects.get(node).copied() else {
                 continue;
@@ -305,6 +331,22 @@ impl MotionHost {
                 // transform and spring back to identity.
                 let inverted = self.engine.flip_from_pose(*node, pre, post);
                 self.engine.start_flip(*node, inverted, *spring);
+                if !(shifted(pre.2, post.2) || shifted(pre.3, post.3)) {
+                    continue;
+                }
+                let children = children.get_or_insert_with(|| {
+                    let mut children: NodeMap<Vec<NodeId>> = NodeMap::default();
+                    for (child, parent) in &self.parents {
+                        children.entry(*parent).or_default().push(*child);
+                    }
+                    children
+                });
+                let Some(after) = self.rects.get(node).copied().filter(|_| children.contains_key(node)) else { continue };
+                let items = crate::motion::shape_items_of(*node, children, |id| {
+                    let now = self.rects.get(&id).copied().filter(|_| !self.layout_transitions.contains_key(&id))?;
+                    Some((*self.kinds.get(&id)?, frame(before.get(&id).copied().unwrap_or(now)), frame(now)))
+                });
+                self.engine.keep_shapes(*node, frame(before.get(node).copied().unwrap_or(after)), frame(after), &items);
             }
         }
     }
@@ -331,13 +373,25 @@ impl MotionHost {
                 MotionRequest::LayoutTransition { node, spring } => {
                     self.layout_transitions.insert(node, spring);
                 }
+                MotionRequest::NoLayoutTransition { node } => {
+                    // The move of this frame has started already.
+                    if self.layout_transitions.remove(&node).is_some() {
+                        self.engine.land_flip(node);
+                    }
+                }
+                MotionRequest::Nudge { node, dx, dy } => self.engine.nudge(node, dx, dy),
                 MotionRequest::PanMotion { node, config } => {
                     // The builder re-enqueues this every rebuild; only report a bind when the
                     // recognizer the host must attach actually changed.
-                    let changed = self.pans.get(&node).map(|prev| prev.axis) != Some(config.axis);
+                    let changed = self.pans.get(&node).is_none_or(|prev| (prev.axis, prev.start) != (config.axis, config.start));
                     self.pans.insert(node, config);
                     if changed {
                         self.pending_binds.push(GestureBind::Pan(node));
+                    }
+                }
+                MotionRequest::ZoomMotion { node, config } => {
+                    if self.zooms.insert(node, config).is_none() {
+                        self.pending_binds.push(GestureBind::Zoom(node));
                     }
                 }
                 MotionRequest::ScrollMotion { node, binding } => {
@@ -413,6 +467,14 @@ impl MotionHost {
             };
             self.engine.take_back(sample.node, |_| None);
             self.engine.apply_pan_sample(sample, config);
+        }
+        for input in self.zoom_inputs.drain(..) {
+            let node = input.node();
+            let (Some(config), Some(rect)) = (self.zooms.get(&node), self.rects.get(&node)) else {
+                continue;
+            };
+            self.engine.take_back(node, |_| None);
+            self.engine.apply_zoom_input(input, config, (rect.2, rect.3));
         }
         for (node, x, y) in self.scroll_samples.drain(..) {
             let Some(binding) = self.scrolls.get(&node) else {

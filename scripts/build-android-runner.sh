@@ -48,6 +48,7 @@ SOURCES_SHA256="$(runner_sources_sha256)"
     "$RUNNER_DIR/src/dev/scion/runner/ScionDevtools.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionFrameProbe.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionVelocity.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionZoom.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionText.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionTouchRoom.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionSurface.java" \

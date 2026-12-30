@@ -3064,14 +3064,39 @@ public final class ScionViewMounter {
      * forwards them. It never moves the view, never decides whether a flick opened something, and
      * holds no physics: the engine writes the resulting translation back through
      * {@link #applyMotion}. {@code axis} is 0 (X), 1 (Y) or 2 (both), and is used only to decide
-     * which direction claims the gesture from a scrolling ancestor.
+     * which direction claims the gesture from a scrolling ancestor. With {@code lifted} the drag
+     * starts when a finger has rested on the view, and until then a move is the ancestor's.
      */
-    void bindPanMotion(final long id, final int axis) {
+    void bindPanMotion(final long id, final int axis, final boolean lifted) {
         View view = views.get(id);
         if (view == null) {
             return;
         }
-        view.setOnTouchListener(new MotionPanTracker(id, axis));
+        view.setOnTouchListener(new MotionPanTracker(id, axis, lifted));
+    }
+
+    /** Draws {@code view} over the views beside it, also on its way back over them. */
+    private static void raise(View view) {
+        if (view.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) view.getParent();
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                parent.getChildAt(i).setTranslationZ(0f);
+            }
+        }
+        view.setTranslationZ(1f);
+    }
+
+    /** Attaches the recognizer of a node with {@code .on_zoom_motion(..)}. */
+    void bindZoomMotion(final long id, final boolean turns, final boolean doubleTap) {
+        View view = views.get(id);
+        if (view == null) {
+            return;
+        }
+        view.setOnTouchListener(new ScionZoom(view, turns, doubleTap, density,
+                (phase, x, y, dx, dy, scaleBy, turnBy, vx, vy) -> {
+                    pace(view, 250);
+                    activity.dispatchZoomMotion(id, phase, x, y, dx, dy, scaleBy, turnBy, vx, vy);
+                }));
     }
 
     /**
@@ -3098,13 +3123,17 @@ public final class ScionViewMounter {
         private final int axis;
         private final int slop;
         private final ScionVelocity velocity = new ScionVelocity();
+        /** Whether only a finger that rested on the view drags it. */
+        private final boolean lifted;
+        private Runnable lift;
         private float downX;
         private float downY;
         private boolean dragging;
 
-        MotionPanTracker(long id, int axis) {
+        MotionPanTracker(long id, int axis, boolean lifted) {
             this.id = id;
             this.axis = axis;
+            this.lifted = lifted;
             this.slop = ViewConfiguration.get(activity).getScaledTouchSlop();
         }
 
@@ -3113,12 +3142,43 @@ public final class ScionViewMounter {
                     id, phase, dxPx / density, dyPx / density, vxPx / density, vyPx / density);
         }
 
+        /** Neither a tap nor the page's any more. */
+        private void take(View v) {
+            dragging = true;
+            long now = android.os.SystemClock.uptimeMillis();
+            MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
+            v.onTouchEvent(cancel);
+            cancel.recycle();
+            if (v.getParent() != null) {
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            // Began carries no translation: the engine reads it as "catch this view".
+            report(0, 0f, 0f, 0f, 0f);
+        }
+
+        private void dropLift(View v) {
+            if (lift != null) {
+                v.removeCallbacks(lift);
+                lift = null;
+            }
+        }
+
         @Override
         public boolean onTouch(View v, MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     downX = e.getRawX();
                     downY = e.getRawY();
+                    dropLift(v);
+                    if (lifted) {
+                        lift = () -> {
+                            lift = null;
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            raise(v);
+                            take(v);
+                        };
+                        v.postDelayed(lift, ViewConfiguration.getLongPressTimeout());
+                    }
                     dragging = false;
                     velocity.reset();
                     velocity.addMovement(e, false);
@@ -3131,6 +3191,13 @@ public final class ScionViewMounter {
                     float dx = e.getRawX() - downX;
                     float dy = e.getRawY() - downY;
                     if (!dragging) {
+                        if (lifted) {
+                            if (Math.hypot(dx, dy) > slop) {
+                                dropLift(v);
+                            }
+                            v.onTouchEvent(e);
+                            return true;
+                        }
                         boolean past =
                                 axis == 0
                                         ? Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)
@@ -3141,17 +3208,7 @@ public final class ScionViewMounter {
                             v.onTouchEvent(e);
                             return true;
                         }
-                        dragging = true;
-                        // A drag is neither a tap nor a long press.
-                        MotionEvent cancel = MotionEvent.obtain(e);
-                        cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        v.onTouchEvent(cancel);
-                        cancel.recycle();
-                        if (v.getParent() != null) {
-                            v.getParent().requestDisallowInterceptTouchEvent(true);
-                        }
-                        // Began carries no translation: the engine reads it as "catch this view".
-                        report(0, 0f, 0f, 0f, 0f);
+                        take(v);
                     }
                     pace(v, 250);
                     report(1, dx, dy, 0f, 0f);
@@ -3160,6 +3217,7 @@ public final class ScionViewMounter {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     boolean cancelled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                    dropLift(v);
                     if (!cancelled) {
                         velocity.addMovement(e, false);
                     }

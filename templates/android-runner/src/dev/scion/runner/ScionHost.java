@@ -841,6 +841,13 @@ public final class ScionHost extends ContextWrapper {
         ensureVsync();
     }
 
+    /** Reports what the fingers on a node that zooms did. See {@link ScionZoom}. */
+    void dispatchZoomMotion(
+            long id, int phase, float x, float y, float dx, float dy, float scaleBy, float turnBy, float vx, float vy) {
+        nativeDispatchZoomMotion(id, phase, x, y, dx, dy, scaleBy, turnBy, vx, vy);
+        ensureVsync();
+    }
+
     /** Reports a scroll-linked container's offset (points) for the Rust motion engine. */
     void dispatchScrollMotion(long id, float x, float y) {
         nativeDispatchScrollMotion(id, x, y);
@@ -1932,6 +1939,9 @@ public final class ScionHost extends ContextWrapper {
 
     public native void nativeDispatchPanMotion(
             long nodeId, int phase, float tx, float ty, float vx, float vy);
+
+    public native void nativeDispatchZoomMotion(
+            long nodeId, int phase, float x, float y, float dx, float dy, float scaleBy, float turnBy, float vx, float vy);
 
     public native void nativeDispatchScrollMotion(long nodeId, float x, float y);
 

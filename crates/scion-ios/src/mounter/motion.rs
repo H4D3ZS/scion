@@ -933,6 +933,7 @@ pub(crate) struct ScrollSample {
 
 thread_local! {
     static PAN_SAMPLES: RefCell<Vec<PanSample>> = const { RefCell::new(Vec::new()) };
+    static ZOOM_INPUTS: RefCell<Vec<scion_core::ZoomInput>> = const { RefCell::new(Vec::new()) };
     static SCROLL_SAMPLES: RefCell<Vec<ScrollSample>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -944,6 +945,16 @@ pub(crate) fn push_pan_sample(sample: PanSample) {
 /// Takes the pan samples queued since the last tick (called by the app on the display link).
 pub(crate) fn drain_pan_samples() -> Vec<PanSample> {
     PAN_SAMPLES.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+pub(crate) fn push_zoom_input(input: scion_core::ZoomInput) {
+    ZOOM_INPUTS.with(|q| q.borrow_mut().push(input));
+    crate::app::wake_motion();
+}
+
+/// Takes what fingers did to views that zoom since the last tick.
+pub(crate) fn drain_zoom_inputs() -> Vec<scion_core::ZoomInput> {
+    ZOOM_INPUTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
 /// Called when the app leaves the screen; see [`scion_core::motion::keep_drag_edges`].
@@ -963,7 +974,9 @@ pub(crate) fn drain_scroll_samples() -> Vec<ScrollSample> {
 
 /// Whether a sample is waiting for a frame, which the display link must then run.
 pub(crate) fn has_gesture_samples() -> bool {
-    PAN_SAMPLES.with(|q| !q.borrow().is_empty()) || SCROLL_SAMPLES.with(|q| !q.borrow().is_empty())
+    PAN_SAMPLES.with(|q| !q.borrow().is_empty())
+        || ZOOM_INPUTS.with(|q| !q.borrow().is_empty())
+        || SCROLL_SAMPLES.with(|q| !q.borrow().is_empty())
 }
 
 /// Ivars of [`ScionPanMotionTarget`]: just the target node id (a `u64`, never a pointer).

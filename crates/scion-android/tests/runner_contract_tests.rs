@@ -473,8 +473,15 @@ fn the_android_pan_recognizer_only_reports_samples() {
     }
 
     // Rust decides which views are draggable or scroll-linked; Java only attaches what it is told.
-    assert!(mounter.contains("void bindPanMotion(final long id, final int axis)"));
+    assert!(mounter.contains("void bindPanMotion(final long id, final int axis, final boolean lifted)"));
     assert!(mounter.contains("void bindScrollMotion(final long id)"));
+    assert!(mounter.contains("void bindZoomMotion(final long id, final boolean turns, final boolean doubleTap)"));
+    // The other recognizer keeps to the same.
+    let zoom = java("ScionZoom");
+    assert!(zoom.contains("/ density") && zoom.contains("ScionVelocity"));
+    for banned in ["Animator", "setTranslation", "setScale", "setRotation", "animate()", "Interpolator"] {
+        assert!(!zoom.contains(banned), "it only says what the fingers did: {banned}");
+    }
     // A destroyed view cannot keep reporting.
     assert!(mounter.contains("view.setOnTouchListener(null)"), "destroyView must drop the recognizer");
 
@@ -482,6 +489,7 @@ fn the_android_pan_recognizer_only_reports_samples() {
     let activity = java("ScionHost");
     for fragment in [
         "nativeDispatchPanMotion(id, phase, tx, ty, vx, vy);",
+        "nativeDispatchZoomMotion(id, phase, x, y, dx, dy, scaleBy, turnBy, vx, vy);",
         "nativeDispatchScrollMotion(id, x, y);",
     ] {
         assert!(activity.contains(fragment), "ScionHost never forwards: {fragment}");
@@ -646,8 +654,8 @@ fn a_draggable_view_still_gets_its_taps() {
         "private final class MotionPanTracker",
         "\n    }\n",
     );
-    // Down, movement below the slop, and the end of a touch that never became a drag.
-    assert_eq!(tracker.matches("v.onTouchEvent(e);").count(), 3);
+    // Down, movement below the slop, movement before a view was lifted, and the end of a touch that never became a drag.
+    assert_eq!(tracker.matches("v.onTouchEvent(e);").count(), 4);
     let cancel = tracker
         .find("v.onTouchEvent(cancel);")
         .expect("a drag cancels the press");

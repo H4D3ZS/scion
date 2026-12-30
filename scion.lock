@@ -4,6 +4,6 @@ sdk_version = "0.1.0"
 
 [runners]
 ios_shell_sha256 = "215721360fd2721f73b52f498605b200a89db71553feb26d333c816d1173b516"
-android_aar_sha256 = "b55e333522c6077bba8639f8a3b8aa3ca92e1e538f54c7d53768985d8f3a6d85"
-android_dex_sha256 = "af48e4ce3594bc00cb9b1a50e7dcedcbf7fff33b1c166d7b9366a440b9ad8c89"
-android_sources_sha256 = "e07ee4d4f6dcb97ea42a0fa75a770dffea0057216216574145d4eb8b304bfa05"
+android_aar_sha256 = "95ad85cb5921601ce1fc77de001a834453e42c87ea5c752ea487f4fa98bd5ebb"
+android_dex_sha256 = "76f843b5ba13fa945a233b32cb180a50ddc85e6d90cf27340ce321b688e25654"
+android_sources_sha256 = "a8d77cfaf9a983dcee9137bd234c190f34f2eeb688398836e4b2ecb451e6aee9"

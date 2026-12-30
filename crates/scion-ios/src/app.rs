@@ -158,6 +158,7 @@ impl IosAppState {
         let teardown = self.exits.begin(&self.runtime, &fresh, exits, transitions, &mut self.motion_engine);
         self.mounter.clear_motion_state();
         drop(crate::mounter::motion::drain_pan_samples());
+        drop(crate::mounter::motion::drain_zoom_inputs());
         drop(crate::mounter::motion::drain_scroll_samples());
         self.mounter.apply_ops(&teardown, &self.runtime);
         // Events the old views raised name handlers whose ids the new tree reissues.
@@ -456,8 +457,11 @@ impl IosAppState {
                 scion_core::MotionRequest::LayoutTransition { node, spring } => {
                     self.mounter.register_layout_transition(node, spring);
                 }
+                scion_core::MotionRequest::NoLayoutTransition { node } => self.mounter.drop_layout_transition(node),
+                scion_core::MotionRequest::Nudge { node, dx, dy } => self.motion_engine.nudge(node, dx, dy),
                 // Attach the native pan recognizer / arm the scroll delegate.
                 scion_core::MotionRequest::PanMotion { node, config } => self.mounter.attach_pan_motion(node, config),
+                scion_core::MotionRequest::ZoomMotion { node, config } => self.mounter.attach_zoom_motion(node, config),
                 scion_core::MotionRequest::ScrollMotion { node, binding } => self.mounter.register_scroll_motion(node, binding),
                 scion_core::MotionRequest::Play(play) => {
                     for node in play.nodes() {
@@ -486,8 +490,21 @@ impl IosAppState {
             }
         }
         // Launch FLIP play-backs: spring every inverted channel back to identity.
+        let mut resized = false;
         for (node, inv, spring) in self.mounter.take_pending_flips() {
             self.motion_engine.start_flip(node, inv, spring);
+            let Some(after) = self.runtime.get_node(node).and_then(|node| node.frame) else { continue };
+            let before = self.runtime.frame_before(node).unwrap_or(after);
+            if (before.width, before.height) != (after.width, after.height) {
+                let items = scion_core::shape_items(&self.runtime, node, |id| self.mounter.has_layout_transition(id));
+                self.motion_engine.keep_shapes(node, before, after, &items);
+                resized = true;
+            }
+        }
+        if resized {
+            // The box shows its old size already, and what is in it has to go with that before anything is drawn.
+            let placed = self.motion_engine.step(0.0).clone();
+            self.mounter.apply_motion_batch(&placed);
         }
     }
 
@@ -515,6 +532,16 @@ impl IosAppState {
             self.motion_engine.take_back(node, |id| mounter.halt_platform_motion(id));
             self.motion_engine.apply_pan_sample(sample, &cfg);
             told |= self.runtime.dispatch_pan(&sample);
+        }
+
+        for input in crate::mounter::motion::drain_zoom_inputs() {
+            let node = input.node();
+            let (Some(config), Some(size)) = (self.mounter.zoom_config(node), self.mounter.node_size(node)) else {
+                continue;
+            };
+            let mounter = &self.mounter;
+            self.motion_engine.take_back(node, |id| mounter.halt_platform_motion(id));
+            self.motion_engine.apply_zoom_input(input, config, size);
         }
 
         for s in crate::mounter::motion::drain_scroll_samples() {

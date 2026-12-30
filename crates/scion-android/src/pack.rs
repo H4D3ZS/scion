@@ -1791,6 +1791,8 @@ impl FrameResolver {
 pub enum GestureBind {
     /// Attach a drag recognizer to this node's view.
     Pan(NodeId),
+    /// Attach the recognizer of a pinch, a turn, a double tap and the drag of what is zoomed in.
+    Zoom(NodeId),
     /// Watch this scroll container's offset.
     Scroll(NodeId),
 }
@@ -1839,6 +1841,8 @@ pub struct AndroidFramePacker {
     pending_flips: Vec<PendingFlip>,
     /// Pan drivers registered by `.on_pan_motion(..)`, read when a drag sample arrives.
     pan_motions: HashMap<NodeId, scion_core::PanMotionConfig>,
+    /// What `.on_zoom_motion(..)` registered, read when fingers move on the view.
+    zoom_motions: HashMap<NodeId, scion_core::ZoomMotionConfig>,
     /// Scroll-linked bindings registered by `.on_scroll_motion(..)`, read when the offset moves.
     scroll_motions: HashMap<NodeId, scion_core::ScrollMotionBinding>,
     /// Recognizers Java still has to attach, drained once per frame by the host.
@@ -1894,13 +1898,25 @@ impl AndroidFramePacker {
         self.layout_transitions.insert(node, spring);
     }
 
+    /// Whether `node` was asked to animate the moves of its layout.
+    #[must_use]
+    pub fn has_layout_transition(&self, node: NodeId) -> bool {
+        self.layout_transitions.contains_key(&node)
+    }
+
+    /// Moves of the layout show at once on `node` from now on, and so does the one that was just packed.
+    pub fn drop_layout_transition(&mut self, node: NodeId) {
+        self.layout_transitions.remove(&node);
+        self.pending_flips.retain(|(moved, ..)| *moved != node);
+    }
+
     /// Registers a velocity-preserving pan driver for `node`.
     pub fn register_pan_motion(&mut self, node: NodeId, config: scion_core::PanMotionConfig) {
         // The builder re-enqueues this on every rebuild. Only report a bind when the recognizer
         // Java must attach actually changed, so a steady UI costs no JNI calls per frame.
-        let axis_changed = self.pan_motions.get(&node).map(|prev| prev.axis) != Some(config.axis);
+        let is_other = self.pan_motions.get(&node).is_none_or(|prev| (prev.axis, prev.start) != (config.axis, config.start));
         self.pan_motions.insert(node, config);
-        if axis_changed {
+        if is_other {
             self.pending_gesture_binds.push(GestureBind::Pan(node));
         }
     }
@@ -1909,6 +1925,19 @@ impl AndroidFramePacker {
     #[must_use]
     pub fn pan_motion(&self, node: NodeId) -> Option<&scion_core::PanMotionConfig> {
         self.pan_motions.get(&node)
+    }
+
+    /// Lets two fingers zoom `node`.
+    pub fn register_zoom_motion(&mut self, node: NodeId, config: scion_core::ZoomMotionConfig) {
+        if self.zoom_motions.insert(node, config).is_none() {
+            self.pending_gesture_binds.push(GestureBind::Zoom(node));
+        }
+    }
+
+    /// How `node` may be zoomed, if it can be.
+    #[must_use]
+    pub fn zoom_motion(&self, node: NodeId) -> Option<&scion_core::ZoomMotionConfig> {
+        self.zoom_motions.get(&node)
     }
 
     /// Links scroll container `node`'s offset to derived channel animations.
@@ -1938,6 +1967,7 @@ impl AndroidFramePacker {
         self.exits.clear();
         self.layout_transitions.clear();
         self.pan_motions.clear();
+        self.zoom_motions.clear();
         self.scroll_motions.clear();
         self.pending_ghost_exits.clear();
         self.pending_flips.clear();
@@ -2103,9 +2133,10 @@ impl AndroidFramePacker {
                     // A destroyed node's recognizers go with its view: a recycled NodeId must not
                     // inherit a drag, and a queued bind for a view that no longer exists is dropped.
                     self.pan_motions.remove(id);
+                    self.zoom_motions.remove(id);
                     self.scroll_motions.remove(id);
                     self.pending_gesture_binds
-                        .retain(|bind| !matches!(bind, GestureBind::Pan(n) | GestureBind::Scroll(n) if n == id));
+                        .retain(|bind| !matches!(bind, GestureBind::Pan(n) | GestureBind::Zoom(n) | GestureBind::Scroll(n) if n == id));
                     self.web_policies.set(*id, None);
                     if let Some(preset) = exit {
                         // The view outlives the node: hold it mounted, play the exit on it, and

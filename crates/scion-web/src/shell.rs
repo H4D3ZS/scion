@@ -1381,6 +1381,8 @@ async function bootScionWeb() {{
       const el = views.get(idFromPair(hi, lo));
       if (!el) continue;
       if (kind === 0) bindPanMotion(el, hi, lo);
+      // The page itself is what two fingers zoom in a browser.
+      else if (kind === 2) warnUnsupported({{ op: "ZoomMotion" }});
       else bindScrollMotion(el, hi, lo);
     }}
   }};

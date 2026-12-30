@@ -420,7 +420,7 @@ pub fn decode_motion_input(bytes: &[u8]) -> Result<MotionInput, MotionWireError>
 ///
 /// ```text
 /// u32 magic "SCMB"   u32 count
-/// count × { u32 kind ; i32 node_hi ; i32 node_lo }   // kind: 0 pan, 1 scroll
+/// count × { u32 kind ; i32 node_hi ; i32 node_lo }   // kind: 0 pan, 1 scroll, 2 zoom
 /// ```
 pub fn encode_gesture_binds(binds: &[crate::motion_host::GestureBind], out: &mut Vec<u8>) {
     use crate::motion_host::GestureBind;
@@ -432,6 +432,7 @@ pub fn encode_gesture_binds(binds: &[crate::motion_host::GestureBind], out: &mut
         let (kind, node) = match bind {
             GestureBind::Pan(node) => (0u32, *node),
             GestureBind::Scroll(node) => (1u32, *node),
+            GestureBind::Zoom(node) => (2u32, *node),
         };
         let (hi, lo) = node_id_to_i32_pair(node);
         out.extend_from_slice(&kind.to_le_bytes());
@@ -475,6 +476,7 @@ pub fn decode_gesture_binds(
         let node = node_id_from_i32_pair(read_i32(bytes, at + 4), read_i32(bytes, at + 8));
         binds.push(match read_u32(bytes, at) {
             0 => GestureBind::Pan(node),
+            2 => GestureBind::Zoom(node),
             _ => GestureBind::Scroll(node),
         });
         at += BIND_BYTES;
@@ -695,10 +697,10 @@ mod input_tests {
 
     #[test]
     fn a_bind_list_round_trips() {
-        let binds = vec![GestureBind::Pan(node(4)), GestureBind::Scroll(node(5))];
+        let binds = vec![GestureBind::Pan(node(4)), GestureBind::Scroll(node(5)), GestureBind::Zoom(node(6))];
         let mut bytes = Vec::new();
         encode_gesture_binds(&binds, &mut bytes);
-        assert_eq!(bytes.len(), BIND_HEADER_BYTES + 2 * BIND_BYTES);
+        assert_eq!(bytes.len(), BIND_HEADER_BYTES + 3 * BIND_BYTES);
         assert_eq!(decode_gesture_binds(&bytes).unwrap(), binds);
     }
 

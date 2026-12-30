@@ -34,9 +34,9 @@ pub use scion_layout::motion::{MotionCommand, MotionKind, MotionTransform, Sprin
 pub use scion_core::motion::{
     flip_delta, pan_release, Channel, Curve, Decay, DerivedMotion, Driver, Ease, Extrapolate,
     FrameRateHint, MotionBatch, MotionClock, MotionColor, MotionEngine, MotionFrame, MotionLink, MotionPriority,
-    MotionRequest, PanMotionAxis, PanMotionConfig, Play, PlayId, PlayTarget, PlayTrack, Preset,
+    MotionRequest, PanMotionAxis, PanMotionConfig, PanStart, Play, PlayId, PlayTarget, PlayTrack, Preset,
     PresetTrack, ReduceMotionPolicy, ReleasePhysics, RepeatCount, ResolvedPreset,
-    ScrollMotionBinding, ScrollStop, SpringConfig, Timeline, TimelineStep, Timing, TrackId,
+    ScrollMotionBinding, ScrollStop, SpringConfig, Timeline, TimelineStep, Timing, TrackId, ZoomMotionConfig,
 };
 pub use crate::motion_compose::{
     Keyframe, Motion, NodeMotion, PlayHandle, animate, parallel, sequence, stagger,
@@ -184,8 +184,16 @@ pub trait MotionModifiers<'a> {
     fn layout_transition(self, spring: SpringConfig) -> Self;
 
     /// Makes this node draggable with a velocity-preserving release (spring snap or momentum
-    /// decay). The host attaches a native pan recognizer; see [`PanMotionConfig`].
+    /// decay). The host attaches a native pan recognizer; see [`PanMotionConfig`]. With
+    /// [`after_long_press`](PanMotionConfig::after_long_press) a finger has to rest on it first, so that the page it is in
+    /// still scrolls.
     fn on_pan_motion(self, config: PanMotionConfig) -> Self;
+
+    /// Lets two fingers zoom this node, and turn it if the config says so, with a double tap that goes closer and back.
+    /// Zoomed in, one finger moves it, and until then a finger is the page's. Give it the size of its place and clip that
+    /// place: `scion_ui`'s `zoomable_image` does both. The drag is part of it, so do not add
+    /// [`on_pan_motion`](Self::on_pan_motion). iOS and Android; in a browser the page itself is what two fingers zoom.
+    fn on_zoom_motion(self, config: ZoomMotionConfig) -> Self;
 
     /// Links this scroll container's offset to derived channel animations on a target node
     /// (collapsing header, parallax hero, fade-in bar); see [`ScrollMotionBinding`]. Call it once for
@@ -230,6 +238,11 @@ impl<'a> MotionModifiers<'a> for NodeBuilder<'a> {
 
     fn on_pan_motion(self, config: PanMotionConfig) -> Self {
         scion_core::request_motion(MotionRequest::PanMotion { node: self.id(), config });
+        self
+    }
+
+    fn on_zoom_motion(self, config: ZoomMotionConfig) -> Self {
+        scion_core::request_motion(MotionRequest::ZoomMotion { node: self.id(), config });
         self
     }
 

@@ -32,7 +32,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
-use crate::{EventPayload, HandlerId, LifecycleEvent, NodeId, PanSample, Viewport};
+use crate::{EventPayload, HandlerId, LifecycleEvent, NodeId, PanSample, Viewport, ZoomInput};
 
 thread_local! {
     /// The native mutation a host is applying now, for the diagnostics of what comes back in.
@@ -75,6 +75,7 @@ pub struct Ingress {
     lifecycle: Vec<LifecycleEvent>,
     scroll_samples: Vec<ScrollSample>,
     pan_samples: Vec<PanSample>,
+    zoom_inputs: Vec<ZoomInput>,
     keyboard_height: Option<f32>,
     font_scale: Option<f32>,
     reduce_motion: Option<bool>,
@@ -97,6 +98,7 @@ impl Ingress {
             lifecycle: Vec::new(),
             scroll_samples: Vec::new(),
             pan_samples: Vec::new(),
+            zoom_inputs: Vec::new(),
             keyboard_height: None,
             font_scale: None,
             reduce_motion: None,
@@ -130,6 +132,11 @@ impl Ingress {
     /// A pan recognizer sample, after every sample before it.
     pub fn push_pan_sample(&mut self, sample: PanSample) {
         self.pan_samples.push(sample);
+    }
+
+    /// What fingers did to a view that zooms, after everything before it.
+    pub fn push_zoom_input(&mut self, input: ZoomInput) {
+        self.zoom_inputs.push(input);
     }
 
     /// The whole viewport, as a host that reads it in one callback has it; the latest wins.
@@ -174,6 +181,7 @@ impl Ingress {
             && self.lifecycle.is_empty()
             && self.scroll_samples.is_empty()
             && self.pan_samples.is_empty()
+            && self.zoom_inputs.is_empty()
             && self.keyboard_height.is_none()
             && self.font_scale.is_none()
             && self.reduce_motion.is_none()
@@ -189,6 +197,7 @@ impl Ingress {
         self.events.clear();
         self.scroll_samples.clear();
         self.pan_samples.clear();
+        self.zoom_inputs.clear();
     }
 
     /// Forgets everything and keeps the buffers for the next frame.
@@ -197,6 +206,7 @@ impl Ingress {
         self.lifecycle.clear();
         self.scroll_samples.clear();
         self.pan_samples.clear();
+        self.zoom_inputs.clear();
         self.keyboard_height = None;
         self.font_scale = None;
         self.reduce_motion = None;
@@ -219,6 +229,11 @@ impl Ingress {
     /// The scroll samples, oldest first.
     pub fn drain_scroll_samples(&mut self) -> impl Iterator<Item = ScrollSample> + '_ {
         self.scroll_samples.drain(..)
+    }
+
+    /// What fingers did to views that zoom, oldest first.
+    pub fn drain_zoom_inputs(&mut self) -> impl Iterator<Item = ZoomInput> + '_ {
+        self.zoom_inputs.drain(..)
     }
 
     /// The pan samples, oldest first.

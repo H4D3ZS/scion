@@ -37,9 +37,14 @@ pub enum Extrapolate {
 mod link;
 mod owner;
 mod play;
+mod shape;
+mod zoom;
 
 pub use link::{follow, MotionLink};
 pub use play::{Ease, Play, PlayId, PlayTarget, PlayTrack, Timeline, TimelineStep, REDUCED_FADE_SECS};
+pub use shape::{ShapeItem, shape_items};
+pub(crate) use shape::shape_items_of;
+pub use zoom::{ZoomInput, ZoomMotionConfig, ZoomSample};
 
 /// A WebKit-style unit cubic-bézier timing curve `(x1, y1, x2, y2)` with anchors at `(0,0)`/`(1,1)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1197,6 +1202,8 @@ pub struct MotionEngine {
     lent: NodeMap<()>,
     /// What moves because something else does, in the order it was asked for.
     links: Vec<link::Live>,
+    /// The boxes on their way to another size, whose content keeps its shape.
+    shapes: Vec<shape::Shape>,
 }
 
 /// How a track ended.
@@ -1237,6 +1244,7 @@ impl MotionEngine {
             declared: NodeMap::default(),
             lent: NodeMap::default(),
             links: Vec::new(),
+            shapes: Vec::new(),
         }
     }
 
@@ -1262,6 +1270,7 @@ impl MotionEngine {
         self.declared.clear();
         self.lent.clear();
         self.links.clear();
+        self.shapes.clear();
         self.batch.clear();
     }
 
@@ -1317,6 +1326,7 @@ impl MotionEngine {
             && !self.exit_stopped
             && self.ended.is_empty()
             && !self.links_waiting()
+            && self.shapes.is_empty()
     }
 
     /// The refresh range the frame clock should request this step.
@@ -1650,6 +1660,7 @@ impl MotionEngine {
         self.lent.clear();
         // The new tree asks for its own, and what left keeps only the exit it plays.
         self.links.clear();
+        self.shapes.clear();
         self.immediates.retain_mut(|(node, _, _)| {
             let renamed = rename(*node);
             *node = renamed.unwrap_or(*node);
@@ -1722,6 +1733,7 @@ impl MotionEngine {
         self.declared.remove(&node);
         self.lent.remove(&node);
         self.links.retain(|live| !live.names(node));
+        self.forget_shape(node);
         stopped
     }
 
@@ -1826,6 +1838,18 @@ impl MotionEngine {
         }
     }
 
+    /// Puts a view that is on its way to a new place there, on the next step. What a finger holds stays in the hand.
+    pub(crate) fn land_flip(&mut self, node: NodeId) {
+        for (channel, identity) in
+            [(Channel::TranslateX, 0.0), (Channel::TranslateY, 0.0), (Channel::ScaleX, 1.0), (Channel::ScaleY, 1.0)]
+        {
+            if !self.is_held(node, channel) && self.driving(node, channel).is_some() {
+                let to = self.resting(node, channel).unwrap_or(identity);
+                self.set_channel_immediate(node, channel, to);
+            }
+        }
+    }
+
     /// The live value of a scalar track, if still active.
     #[must_use]
     pub fn value_of(&self, id: TrackId) -> Option<f32> {
@@ -1842,7 +1866,7 @@ impl MotionEngine {
     pub fn step(&mut self, dt_secs: f32) -> &MotionBatch {
         self.batch.clear();
         self.exit_stopped = false;
-        if self.active_count == 0 && self.immediates.is_empty() && !self.links_waiting() {
+        if self.active_count == 0 && self.immediates.is_empty() && !self.links_waiting() && self.shapes.is_empty() {
             return &self.batch;
         }
         let dt = dt_secs.max(0.0);
@@ -1876,6 +1900,7 @@ impl MotionEngine {
         }
         // After everything that moves by itself, so what follows is not a frame behind.
         self.move_links();
+        self.move_shapes();
         for frame in &self.batch.frames {
             self.poses.insert(frame.node, *frame);
         }
@@ -2187,6 +2212,17 @@ impl Default for ReleasePhysics {
     }
 }
 
+/// What makes a finger on a view a drag of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PanStart {
+    /// It moved further than a finger trembles.
+    #[default]
+    Move,
+    /// It rested on the view for as long as a long press takes, and the view then comes along. Until that a move scrolls the
+    /// page, which is how a row can be dragged in a list that scrolls. The system's tick for picking something up is played.
+    LongPress,
+}
+
 /// Configures a velocity-preserving pan: which axes to drag, optional rubber-band bounds and snap
 /// detents per axis, and the release physics fed into [`pan_release`].
 #[derive(Clone, Debug, PartialEq)]
@@ -2203,13 +2239,15 @@ pub struct PanMotionConfig {
     pub snap_y: Vec<f32>,
     /// Release physics.
     pub release: ReleasePhysics,
+    /// What starts the drag.
+    pub start: PanStart,
 }
 
 impl PanMotionConfig {
     /// A free pan on `axis` with snappy spring-back to the origin.
     #[must_use]
     pub fn new(axis: PanMotionAxis) -> Self {
-        Self { axis, bounds_x: None, bounds_y: None, snap_x: Vec::new(), snap_y: Vec::new(), release: ReleasePhysics::default() }
+        Self { axis, bounds_x: None, bounds_y: None, snap_x: Vec::new(), snap_y: Vec::new(), release: ReleasePhysics::default(), start: PanStart::Move }
     }
 
     /// Sets the X rubber-band bounds.
@@ -2244,6 +2282,13 @@ impl PanMotionConfig {
     #[must_use]
     pub fn release(mut self, release: ReleasePhysics) -> Self {
         self.release = release;
+        self
+    }
+
+    /// Starts the drag with a long press.
+    #[must_use]
+    pub fn after_long_press(mut self) -> Self {
+        self.start = PanStart::LongPress;
         self
     }
 }
@@ -2539,6 +2584,19 @@ impl MotionEngine {
         }
     }
 
+    /// Moves what a finger holds by `dx` and `dy` more than the finger did. Does nothing to a node that nobody holds.
+    pub fn nudge(&mut self, node: NodeId, dx: f32, dy: f32) {
+        for (channel, by) in [(Channel::TranslateX, dx), (Channel::TranslateY, dy)] {
+            let Some(held) = self.held.iter_mut().find(|h| h.node == node && h.channel == channel) else { continue };
+            if by == 0.0 || !by.is_finite() {
+                continue;
+            }
+            held.origin += by;
+            let shown = rubber_band(held.origin + held.moved, held.bounds);
+            self.set_channel_immediate(node, channel, shown);
+        }
+    }
+
     /// Applies one pan recognizer report against `config`, driving the axes the config enables.
     ///
     /// This is the single authority for interactive pan physics: iOS and Android both report raw
@@ -2628,12 +2686,34 @@ pub enum MotionRequest {
         /// Spring used for the play-back.
         spring: SpringConfig,
     },
+    /// Moves of the layout show at once on `node` from now on, and so does one of the frame that brings this.
+    NoLayoutTransition {
+        /// The node.
+        node: NodeId,
+    },
+    /// Move what a finger holds on by so much, because the page scrolled under the finger that holds it. See
+    /// [`MotionEngine::nudge`].
+    Nudge {
+        /// The node in the hand.
+        node: NodeId,
+        /// Points to the right.
+        dx: f32,
+        /// Points down.
+        dy: f32,
+    },
     /// Attach a velocity-preserving pan driver to `node` (the host wires the gesture recognizer).
     PanMotion {
         /// The node that becomes draggable.
         node: NodeId,
         /// Pan configuration (axes, bounds, snap, release physics).
         config: PanMotionConfig,
+    },
+    /// Let two fingers zoom and turn `node` (the host wires the recognizers).
+    ZoomMotion {
+        /// The node.
+        node: NodeId,
+        /// How far, and what brings it to rest.
+        config: ZoomMotionConfig,
     },
     /// Link a scroll container `node`'s offset to derived channel animations on a target node.
     ScrollMotion {
