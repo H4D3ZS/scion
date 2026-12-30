@@ -23,6 +23,7 @@ path = "src/main.rs"
 scion-core = { workspace = true, features = ["serde", "devtools"] }
 scion-layout.workspace = true
 scion-plugin.workspace = true
+scion-store-contract.workspace = true
 # `scion verify` opens the routes an app declares.
 scion-router.workspace = true
 # `scion bench --platform host` runs the scion-ui scenarios in-process.

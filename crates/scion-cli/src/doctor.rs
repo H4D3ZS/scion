@@ -58,6 +58,7 @@ pub fn run_doctor_in(project_root: &Path) -> DoctorReport {
     let mut checks = run_toolchain_checks();
     checks.extend(run_build_health_checks(project_root));
     checks.extend(run_store_checks(project_root));
+    checks.extend(crate::commerce::doctor(project_root));
     let all_ok = checks.iter().all(|c| c.ok || c.optional);
     DoctorReport {
         all_ok,

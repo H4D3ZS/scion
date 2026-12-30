@@ -333,6 +333,10 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION030",
         summary: "No source file has more lines than `file_lines` in `[workspace.metadata.scion.limits]` allows, if it is set",
     },
+    LintDef {
+        code: "SCION031",
+        summary: "Every line of `[store.products]` in `scion.toml` means something, an app that sells registers the plugins of both stores, and no release has the fake store",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "java", "m", "mm"];
@@ -423,6 +427,7 @@ fn check_project(
         detail += &format!("; NOT READ: {}", each.join(", "));
     }
     receipt.not_read = std::mem::take(&mut scan.not_read);
+    detail += &format!("; {}", crate::commerce::check(project_root, &mut diagnostics));
     let rules = GateCheck::ran("static_rules", errors_before(&diagnostics) == 0, detail);
     receipt.checks.push(rules.unless_unread(&scan.unread, &mut diagnostics));
 

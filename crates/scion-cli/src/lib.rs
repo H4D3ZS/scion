@@ -23,6 +23,7 @@ pub mod build_lock;
 pub mod bundletool;
 pub mod cache;
 pub mod check;
+mod commerce;
 pub mod compact;
 pub mod compose;
 pub mod context_index;

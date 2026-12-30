@@ -1,0 +1,212 @@
+//! What an app sells, seen from the tools: `scion plugin add store`, SCION031 of `scion check`, and what
+//! `scion doctor` says is missing before anybody can buy.
+//!
+//! The lines of `[store.products]` are read by the crate that the app and its server read them with, so that no tool
+//! accepts what the app refuses.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use scion_store_contract::ProductKind;
+use scion_store_contract::catalog::Catalog;
+
+use crate::check::{CheckDiagnostic, Severity};
+use crate::doctor::DoctorCheck;
+use crate::plugin::table_header;
+use crate::scion_toml::ScionToml;
+
+/// The crate an app calls. Its feature of the next name puts the fake store into an optimized build.
+pub(crate) const STORE: &str = "scion-plugin-store";
+const FAKE_STORE: &str = "fake-store";
+/// What a developer asks for.
+pub(crate) const STORE_SLUG: &str = "store";
+pub(crate) const NO_CHECKOUT: &str = "`store` comes with Scion, and this app has Scion from a registry or from git. Depend on a checkout of it by its path";
+/// The two plugins with a native half that `scion plugin add store` registers.
+pub(crate) const HALVES: [&str; 2] = ["storekit2", "play-billing"];
+
+/// What `scion plugin add store` writes for an app that sells nothing yet.
+pub(crate) const FIRST_PRODUCTS: &str = "\
+[store.products]
+# What you sell, by the ids of App Store Connect and Play Console. The second word is what it opens, or what is counted.
+# pro_monthly = \"subscription pro P1M\"
+# lifetime = \"unlock pro\"
+# coins_100 = \"consumable coins 100\"
+";
+
+/// One `scion.toml` of a project that sells something.
+struct Shop {
+    /// Relative to the project.
+    file: String,
+    toml: ScionToml,
+    catalog: Result<Catalog, String>,
+}
+
+/// The directories of the project that can have a `scion.toml`: its root, and what is directly in `apps`, `examples` and
+/// `crates`.
+fn places(root: &Path) -> Vec<PathBuf> {
+    let mut places = vec![root.to_path_buf()];
+    for group in ["apps", "examples", "crates"] {
+        let entries = fs::read_dir(root.join(group)).into_iter().flatten().flatten();
+        let mut found: Vec<PathBuf> = entries.map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+        found.sort();
+        places.extend(found);
+    }
+    places
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+fn shops(root: &Path) -> Vec<Shop> {
+    let shop = |dir: PathBuf| {
+        let path = dir.join("scion.toml");
+        let text = fs::read_to_string(&path).ok()?;
+        let toml = ScionToml::parse(&text);
+        // Also a table without a line in it: somebody means to sell.
+        let sells = text.lines().any(|line| matches!(table_header(line), Some("store" | "store.products")));
+        sells.then(|| Shop { file: relative(root, &path), toml, catalog: Catalog::read(&text).map_err(|e| e.to_string()) })
+    };
+    places(root).into_iter().filter_map(shop).collect()
+}
+
+/// The lines of a `Cargo.toml` that turn the fake store on for more than its tests, as `(line, text)`.
+fn fake_store_lines(manifest: &str) -> Vec<(usize, String)> {
+    let mut table = String::new();
+    let mut found = Vec::new();
+    for (number, line) in manifest.lines().enumerate() {
+        if let Some(header) = table_header(line) {
+            header.clone_into(&mut table);
+            continue;
+        }
+        let code = line.split('#').next().unwrap_or_default();
+        // A test may have it. Everything else ends up in the app.
+        if !code.contains(&format!("\"{FAKE_STORE}\"")) && !code.contains(&format!("{STORE}/{FAKE_STORE}")) && !code.contains(&format!("{STORE}?/{FAKE_STORE}")) {
+            continue;
+        }
+        let names_it = code.contains(STORE) || table.contains(STORE);
+        if names_it && !table.contains("dev-dependencies") {
+            found.push((number + 1, code.trim().to_owned()));
+        }
+    }
+    found
+}
+
+/// SCION031: every line of `[store.products]` means something, the app has the native halves of what it sells, and no
+/// app turns the fake store on in a release.
+pub(crate) fn check(root: &Path, diagnostics: &mut Vec<CheckDiagnostic>) -> String {
+    let mut add = |severity, file: String, message: String| {
+        diagnostics.push(CheckDiagnostic { severity, code: "SCION031".to_owned(), file, message });
+    };
+    for dir in places(root) {
+        let path = dir.join("Cargo.toml");
+        for (line, text) in fs::read_to_string(&path).ok().as_deref().map(fake_store_lines).unwrap_or_default() {
+            let message = format!(
+                "`{text}` puts the fake store into a release, where everything is free. A debug build has it without the \
+                 feature; a test that is built with --release turns it on under [dev-dependencies]"
+            );
+            add(Severity::Error, format!("{}:{line}", relative(root, &path)), message);
+        }
+    }
+    let shops = shops(root);
+    let mut products = 0;
+    for shop in &shops {
+        match &shop.catalog {
+            Ok(catalog) => products += catalog.lines().len(),
+            Err(why) => {
+                add(Severity::Error, shop.file.clone(), why.clone());
+                continue;
+            }
+        }
+        for half in HALVES.iter().filter(|half| shop.toml.get(&format!("plugins.{half}.crate")).is_none()) {
+            let phone = if *half == "storekit2" { "iOS" } else { "Android" };
+            let message = format!("the app sells something and does not register `{half}`, so every purchase is blocked on {phone}; run `scion plugin add store`");
+            add(Severity::Warning, shop.file.clone(), message);
+        }
+    }
+    format!("{products} product(s) of {} app(s), and no fake store in a release (SCION031)", shops.len())
+}
+
+/// What is still missing before somebody can buy, as far as a computer can tell, and what only a person can do.
+pub(crate) fn doctor(root: &Path) -> Vec<DoctorCheck> {
+    let Some(shop) = shops(root).into_iter().find(|shop| shop.file == "scion.toml") else { return Vec::new() };
+    let line = |name: &str, ok, detail: String, fix: Option<&str>| DoctorCheck { name: format!("store:{name}"), ok, optional: true, detail, fix: fix.map(str::to_owned) };
+    let catalog = match &shop.catalog {
+        Ok(catalog) => catalog,
+        Err(why) => return vec![line("products", false, why.clone(), Some("correct the line in scion.toml"))],
+    };
+    let mut checks = Vec::new();
+    let lines = catalog.lines();
+    checks.push(if lines.is_empty() {
+        line("products", false, "[store.products] has no product".to_owned(), Some("add one, such as: pro_monthly = \"subscription pro P1M\""))
+    } else {
+        let ids: Vec<&str> = lines.iter().map(|line| line.id.as_str()).collect();
+        line("products", true, format!("{} in scion.toml: {}", lines.len(), ids.join(", ")), None)
+    });
+    for half in HALVES {
+        let has = shop.toml.get(&format!("plugins.{half}.crate")).is_some();
+        let detail = if has { "registered" } else { "not registered: its store is blocked in this app" };
+        checks.push(line(half, has, detail.to_owned(), (!has).then_some("scion plugin add store")));
+    }
+    let has_id = shop.toml.get("app.bundle_id").is_some();
+    checks.push(line(
+        "bundle_id",
+        has_id,
+        if has_id { "set: both stores know an app by it" } else { "[app] bundle_id is not set, and products belong to one" }.to_owned(),
+        (!has_id).then_some("set bundle_id under [app] in scion.toml"),
+    ));
+    let apple: BTreeSet<&str> = lines.iter().map(|line| line.apple.as_str()).collect();
+    let play: BTreeSet<&str> = lines.iter().map(|line| line.play.as_str()).collect();
+    let list = |ids: BTreeSet<&str>| ids.into_iter().collect::<Vec<_>>().join(", ");
+    // A tool cannot see these without the account of the owner, so it says that and does not guess.
+    checks.push(line(
+        "app-store-connect",
+        false,
+        format!("cannot be seen from here. It needs the Paid Apps agreement signed, the App ID with In-App Purchase, and the products {}", list(apple)),
+        Some("docs/COMMERCE.md, \"Before the first sale\""),
+    ));
+    checks.push(line(
+        "play-console",
+        false,
+        format!("cannot be seen from here. It needs a payments profile, one uploaded build with the billing library, and the products {}", list(play)),
+        Some("docs/COMMERCE.md, \"Before the first sale\""),
+    ));
+    if lines.iter().any(|line| line.kind == ProductKind::Consumable) {
+        checks.push(line(
+            "consumables",
+            true,
+            "the phone never hears of a refund of a consumable that was finished. A server does: scion-store-server".to_owned(),
+            None,
+        ));
+    }
+    checks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fake_store_is_found_however_it_is_written() {
+        for (manifest, lines) in [
+            ("[dependencies]\nscion-plugin-store = { version = \"0.1\", features = [\"fake-store\"] }\n", 1),
+            ("[dependencies.scion-plugin-store]\nfeatures = [\"fake-store\"]\n", 1),
+            ("[features]\ndemo = [\"scion-plugin-store/fake-store\"]\n", 1),
+            ("[target.'cfg(unix)'.dependencies]\nscion-plugin-store = { version = \"0.1\", features = [\"fake-store\"] }\n", 1),
+            ("[workspace.dependencies]\nscion-plugin-store = { version = \"0.1\", features = [\"fake-store\"] }\n", 1),
+            ("[dev-dependencies]\nscion-plugin-store = { version = \"0.1\", features = [\"fake-store\"] }\n", 0),
+            ("[dependencies]\nscion-plugin-store = \"0.1\" # not \"fake-store\"\n", 0),
+            ("[features]\nfake-store = []\n", 0),
+        ] {
+            assert_eq!(fake_store_lines(manifest).len(), lines, "{manifest}");
+        }
+    }
+
+    #[test]
+    fn the_first_products_are_ones_the_app_reads() {
+        let real: String = FIRST_PRODUCTS.lines().map(|line| line.strip_prefix("# ").filter(|line| line.contains('=')).unwrap_or(line)).fold(String::new(), |all, line| all + line + "\n");
+        assert_eq!(Catalog::read(&real).unwrap().lines().len(), 3);
+        assert_eq!(Catalog::read(FIRST_PRODUCTS).unwrap().lines().len(), 0);
+    }
+}

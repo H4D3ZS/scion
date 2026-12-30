@@ -1006,6 +1006,7 @@ const USAGE: &str = "usage: scion plugin <command>
     search [query] [--category <cat>] [--tier a|b|c] [--json]
     info <slug>
     add <slug>... [--dir <app>] [--force] [--kotlin]
+        `add store` is purchases and subscriptions over the App Store and Google Play (docs/COMMERCE.md)
     new <name> [--dir <app>] [--methods a,b] [--streams c] [--category <cat>] [--ios-frameworks X,Y] [--kotlin]
         Scaffold a native plugin (Rust API, a Swift adapter and a Java one, with one table of methods)
     lock [--dir <app>] [--package <name>]
@@ -1539,6 +1540,18 @@ pub fn add_plugins(
 
     discover_plugins(&root)?;
 
+    // `store` is a crate over the plugins of the two stores, and no entry of the catalogue.
+    let sells = slugs.contains(&crate::commerce::STORE_SLUG);
+    let slugs: Vec<&str> = slugs.iter().flat_map(|slug| if *slug == crate::commerce::STORE_SLUG { crate::commerce::HALVES.to_vec() } else { vec![*slug] }).collect();
+    if sells {
+        let store = first_party(&root, &cargo, "store").ok_or(crate::commerce::NO_CHECKOUT)?;
+        let line = format!("{} = {{ path = \"{}\" }}", crate::commerce::STORE, relative_path(&root, &store));
+        cargo = insert_key(&cargo, "dependencies", crate::commerce::STORE, &line);
+        if !scion.lines().any(|line| table_header(line) == Some("store.products")) {
+            append_section(&mut scion, crate::commerce::FIRST_PRODUCTS);
+        }
+    }
+
     let mut entries: Vec<&PluginEntry> = Vec::new();
     for slug in slugs {
         let entry = lookup(slug)?;
@@ -1557,7 +1570,7 @@ pub fn add_plugins(
     // that was generated before the catalogue said so, is theirs and is kept.
     let mut refused: Vec<String> = Vec::new();
     for entry in entries {
-        let (dir, origin) = match find_hand_crafted(&root, entry) {
+        let (dir, origin) = match find_hand_crafted(&root, entry).or_else(|| first_party(&root, &cargo, &entry.slug)) {
             Some(dir) => (dir, PluginOrigin::HandCrafted),
             None => {
                 let own = root.join(GENERATED_PLUGINS_DIR).join(entry.crate_name());
@@ -1630,6 +1643,13 @@ pub fn add_plugins(
     // Fail now, rather than in `scion ship`, if the result does not load.
     discover_plugins(&root)?;
     Ok(added)
+}
+
+/// The crate of the plugin `slug` that comes with Scion, in the checkout the app has Scion from.
+fn first_party(root: &Path, cargo: &str, slug: &str) -> Option<PathBuf> {
+    let ScionSource::Path(crates) = scion_source(root, cargo, root).ok()? else { return None };
+    let dir = root.join(crates).join("../plugins").join(slug);
+    dir.join("Cargo.toml").is_file().then(|| dir.canonicalize().ok()).flatten()
 }
 
 /// Finds a hand-maintained crate for `entry` in the app's or its workspace's `plugins/` directory.

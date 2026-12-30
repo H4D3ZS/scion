@@ -124,7 +124,9 @@ fn a_layer_that_does_not_exist_is_reported() {
 
 #[test]
 fn answers_stay_small() {
-    assert!(ask(repo(), None).unwrap().to_string().len() < 1_800);
+    // 1,800 for the 37 crates of 30 December 2026, and the names of the eight that came with purchases.
+    let size = ask(repo(), None).unwrap().to_string().len();
+    assert!(size < 1_970, "all layers: {size} bytes");
     for (name, limit) in [("scion-core", 800), ("scion-ui", 800), ("scion-travel", 800), ("scion-cli", 800)] {
         let size = ask(repo(), Some(name)).unwrap().to_string().len();
         assert!(size < limit, "{name}: {size} bytes");

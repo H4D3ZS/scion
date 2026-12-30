@@ -270,12 +270,13 @@ pub fn framework_layer_of(package: &str, dir: &str) -> Option<FrameworkLayer> {
     Some(match package {
         "scion-core" => FrameworkLayer::Core,
         "scion-layout" | "scion-router" | "scion-platform" | "scion-net" | "scion-ai" | "scion-plugin"
-        | "scion-wasm-abi" | "scion-ota" => FrameworkLayer::Service,
+        | "scion-wasm-abi" | "scion-ota" | "scion-store-contract" | "scion-plugin-storekit2" | "scion-plugin-play-billing" => FrameworkLayer::Service,
         "scion-ios" | "scion-android" | "scion-web" => FrameworkLayer::Host,
         "scion-ui" => FrameworkLayer::Ui,
         "scion-framework" => FrameworkLayer::Facade,
-        "scion-agent-protocol" | "scion-agent-cockpit" => FrameworkLayer::Product,
-        "scion-cli" | "scion-codesign" | "scion-ios-deploy" => FrameworkLayer::Tool,
+        "scion-agent-protocol" | "scion-agent-cockpit" | "scion-plugin-store" | "scion-plugin-revenuecat" | "scion-plugin-stripe" => FrameworkLayer::Product,
+        // The last is a server's, and no app may link it.
+        "scion-cli" | "scion-codesign" | "scion-ios-deploy" | "scion-store-server" => FrameworkLayer::Tool,
         _ => return None,
     })
 }

@@ -220,7 +220,7 @@ const NATIVE_TARGET: &str = "It is a separate native target, which Scion does no
 
 /// The stores' rules, which decide between the two rows below. An app that takes the wrong one is
 /// rejected. Sources: `docs/evidence/framework-09/commerce`.
-const DIGITAL_GOODS: &str = "**Store rule: what is used inside the app (a feature, content, credits, a digital subscription) \
+const DIGITAL_GOODS: &str = "`scion plugin add store` has both stores and a paywall behind one API: `docs/COMMERCE.md`. **Store rule: what is used inside the app (a feature, content, credits, a digital subscription) \
      must be sold this way** (App Store guideline 3.1.1; Google Play's payments policy), and not by card. Goods and services used \
      outside the app must not. Offer a way to restore purchases on iOS. Some countries allow a link to another way to pay: read \
      the store's current rules.";
