@@ -76,6 +76,19 @@ event of the app's own was deleted, and deleted again: **failed** (`not_found`).
 that was changed by itself, every Java half, and any phone. `scripts/android-plugins.sh` plants the first and the third on an emulator and
 compares every row.
 
+### Not executed on iOS, for the next time the Simulator is here
+
+Since 1 January 2027, 04:40, no Simulator is installed on this Mac: only one platform's is at a time, and it is Android's turn. These had not been run
+by then. Nothing is known to be wrong with them, and nothing is claimed.
+
+| What | State | What it takes |
+|---|---|---|
+| `contacts`: `delete_contact` where one person has cards in several accounts, so that only one of them goes | not executed | a second account with contacts on the Simulator, and the two cards linked |
+| `calendar`: `delete_event` on one date of a series that was changed by itself | not executed | a series of the device's own calendar, with one date moved. The one that ran was a subscribed calendar |
+| `app-tracking` with the permission given | not executed | "Allow" in the system's question; "Don't allow" ran |
+| `secure-storage` through its plugin | not executed | a section in `examples/plugin-tour`, and a build that is signed with a keychain entitlement |
+| `live-activities` and `home-widgets`, call by call | not executed | each call of the two contracts ticked off. That an activity and a widget are shown did pass ([push-background-extensions.md](push-background-extensions.md)) |
+
 ## What running them found
 
 - **UIKit says 0.01 for a full battery in a Catalyst app.** `UIDevice.batteryLevel` is 1.0 in a program without a bundle and 0.01 in an app, on macOS 26. The
