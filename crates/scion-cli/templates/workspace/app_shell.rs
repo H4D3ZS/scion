@@ -36,6 +36,13 @@ impl Route for AppRoute {
             .find(|(_, label)| label.to_ascii_lowercase().replace(' ', "-") == id)
             .map(|(_, label)| Self::Tab(label))
     }
+
+    /// The screens `scion verify` opens, and it looks at no other. Every tab is here by itself, also one that `scion new feature`
+    /// adds. **A route that is no tab is not: add each one you make**, with a value to open it with, as in
+    /// `RouteFixture::new(Self::Order(1))`. Nothing can tell that one is missing.
+    fn every_route() -> Vec<RouteFixture<Self>> {
+        TABS.iter().map(|(_, label)| Self::Tab(label).into()).collect()
+    }
 }
 
 /// Constructs the root UI tree: `RouterHost` and its tabs around the feature screens.

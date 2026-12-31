@@ -561,3 +561,19 @@ fn the_command_verifies_every_screen_without_being_asked() {
     assert!(!ok && report["error"].is_string());
     assert!(Path::new(&app.0).join("src").is_dir());
 }
+
+/// Whoever starts an app does not have to know of `every_route` for `scion verify` to look at all of it, also after a feature
+/// was added. Only the launch screen was opened, and the rest never.
+#[test]
+fn a_new_app_is_verified_on_every_tab_it_has() {
+    let home = std::env::temp_dir().join(format!("scion-verify-new-app-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home).unwrap();
+    let app = App(home);
+    let root = scion_cli::scaffold::scaffold_project(&app.0, "fresh").unwrap().root;
+    scion_cli::grow::add_feature(&root, "orders").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scion")).args(["verify", "--all-screens", "--dir"]).arg(&root).output().unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(report["routes"]["verified"], serde_json::json!(["home", "explore", "profile", "orders"]), "{report:#}");
+    assert!(out.status.success(), "{report:#}");
+}

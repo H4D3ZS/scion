@@ -10,6 +10,10 @@ const TABS: [(&str, &str); 4] = [
 
 /// Constructs `__SCION_APP_NAME__`: a fintech / SaaS dashboard on Scion's first-party
 /// dashboard blocks, with adaptive navigation (bottom glass dock on phones, side rail on tablets).
+///
+/// **`scion verify` looks at the first tab and at no other.** A signal chooses the tab here, and only the routes of a router can be
+/// opened one by one. To have every screen looked at, make them routes and list them in `Route::every_route`, as an app from
+/// `scion new` without `--template` does.
 pub fn build_app(rt: &mut Runtime) {
     let theme = Theme::preset(Preset::Fintech, rt.viewport().dark_mode);
     let tab = rt.create_signal(0usize);
