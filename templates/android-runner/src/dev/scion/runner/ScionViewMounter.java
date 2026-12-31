@@ -24,6 +24,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.view.ViewOutlineProvider;
 import android.view.ViewPropertyAnimator;
@@ -4488,22 +4489,38 @@ public final class ScionViewMounter {
     }
 
     /**
-     * Shows a picture without these parts of its sides, while the box around it changes its proportions
-     * and the picture keeps its own; or all of it again.
+     * Has a picture cover a place of this size, though its view was laid out in another one and is scaled to
+     * it: the box around it is on its way to other proportions, and the picture keeps its own.
      */
-    public void cropPicture(long id, boolean cropped, float left, float top, float right, float bottom) {
+    public void cropPicture(long id, boolean cropped, float width, float height) {
         View view = views.get(id);
         if (!(view instanceof ImageView)) {
             return;
         }
-        int w = view.getWidth();
-        int h = view.getHeight();
-        if (cropped) {
-            view.setClipBounds(new Rect(
-                    Math.round(w * left), Math.round(h * top), Math.round(w * (1f - right)), Math.round(h * (1f - bottom))));
-        } else {
-            keepImageInsideItsFrame((ImageView) view, w, h);
+        ImageView picture = (ImageView) view;
+        Drawable shown = picture.getDrawable();
+        ViewGroup.LayoutParams sized = picture.getLayoutParams();
+        // The size this frame gave it, which Android lays out later.
+        int w = sized != null && sized.width > 0 ? sized.width : picture.getWidth();
+        int h = sized != null && sized.height > 0 ? sized.height : picture.getHeight();
+        int pw = shown != null ? shown.getIntrinsicWidth() : 0;
+        int ph = shown != null ? shown.getIntrinsicHeight() : 0;
+        if (!cropped || pw <= 0 || ph <= 0 || width <= 0f || height <= 0f) {
+            if (picture.getScaleType() == ImageView.ScaleType.MATRIX) {
+                picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            }
+            keepImageInsideItsFrame(picture, w, h);
+            return;
         }
+        float covers = Math.max(width / pw, height / ph);
+        float x = covers * w / width;
+        float y = covers * h / height;
+        Matrix part = new Matrix();
+        part.setScale(x, y);
+        part.postTranslate((w - pw * x) / 2f, (h - ph * y) / 2f);
+        picture.setScaleType(ImageView.ScaleType.MATRIX);
+        picture.setImageMatrix(part);
+        picture.setClipBounds(new Rect(0, 0, w, h));
     }
 
     private void imageFrameChanged(long id, ImageView view, int wPx, int hPx) {

@@ -21,8 +21,8 @@ use objc2_quartz_core::{
 };
 use objc2_ui_kit::{
     UIBezierPath, UIControlEvents, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
-    UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIPanGestureRecognizer, UIRefreshControl,
-    UIScrollView, UISpringTimingParameters, UIView, UIViewAnimating, UIViewPropertyAnimator,
+    UIImageView, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIPanGestureRecognizer, UIRefreshControl,
+    UIScrollView, UISpringTimingParameters, UIView, UIViewAnimating, UIViewContentMode, UIViewPropertyAnimator,
 };
 use scion_core::{Gradient, HandlerId, NodeId, Runtime};
 use scion_layout::motion::{MotionCommand, MotionKind, MotionTransform, Spring};
@@ -907,21 +907,22 @@ impl IosMounter {
         CATransaction::commit();
     }
 
-    /// Shows only a part of a picture, or all of it again.
+    /// Has a picture cover a place of this size, though its view was laid out in another one and is scaled to it.
     fn crop(&self, view: &UIView, crop: Option<scion_core::motion::Crop>) {
-        let Some([left, top, right, bottom]) = crop.map(|crop| crop.map(CGFloat::from)) else {
-            view.setMaskView(None);
-            return;
-        };
-        let size = view.bounds().size;
-        let mask = view.maskView().unwrap_or_else(|| {
-            let mask = UIView::new(self.mtm);
-            mask.setBackgroundColor(Some(&uicolor_from_rgba(0x0000_00FF)));
-            view.setMaskView(Some(&mask));
-            mask
+        let Some(view) = view.downcast_ref::<UIImageView>() else { return };
+        // SAFETY: a plain property of an image, read on the main thread.
+        let picture = view.image().map(|image| unsafe { image.size() }).filter(|size| size.width > 0.0 && size.height > 0.0);
+        let part = crop.zip(picture).map(|([width, height], picture)| {
+            // More than one: the picture is wider than its place.
+            let wider = picture.width / picture.height * f64::from(height.max(0.01)) / f64::from(width.max(0.01));
+            CGSize::new((1.0 / wider).min(1.0), wider.min(1.0))
         });
-        let part = CGSize::new(size.width * (1.0 - left - right), size.height * (1.0 - top - bottom));
-        mask.setFrame(CGRect::new(CGPoint::new(size.width * left, size.height * top), part));
+        let mode = if part.is_some() { UIViewContentMode::ScaleToFill } else { UIViewContentMode::ScaleAspectFill };
+        if view.contentMode() != mode {
+            view.setContentMode(mode);
+        }
+        let part = part.unwrap_or(CGSize::new(1.0, 1.0));
+        view.layer().setContentsRect(CGRect::new(CGPoint::new((1.0 - part.width) / 2.0, (1.0 - part.height) / 2.0), part));
     }
 }
 

@@ -417,7 +417,7 @@ fn push_motion_to_java<'local>(
     pushed
 }
 
-/// Tells Java which part of a picture to show, for those in a box that is on its way to other proportions. Not in the buffer of
+/// Tells Java how large the place is that a picture covers now, for those in a box that is on its way to other proportions. Not in the buffer of
 /// [`push_motion_to_java`], because nearly no frame has one.
 fn push_crops_to_java<'local>(
     env: &mut Env<'local>,
@@ -425,18 +425,16 @@ fn push_crops_to_java<'local>(
     crops: &[(scion_core::NodeId, Option<scion_core::motion::Crop>)],
 ) -> jni::errors::Result<()> {
     for (node, crop) in crops {
-        let [left, top, right, bottom] = crop.unwrap_or([0.0; 4]);
+        let [width, height] = crop.unwrap_or_default();
         env.call_method(
             mounter,
             jni_str!("cropPicture"),
-            jni_sig!("(JZFFFF)V"),
+            jni_sig!("(JZFF)V"),
             &[
                 JValue::Long(scion_core::node_id_to_u64(*node) as jlong),
                 JValue::Bool(crop.is_some()),
-                JValue::Float(left),
-                JValue::Float(top),
-                JValue::Float(right),
-                JValue::Float(bottom),
+                JValue::Float(width),
+                JValue::Float(height),
             ],
         )?;
     }

@@ -133,6 +133,8 @@ The limits of the test that holds this (`a_large_screen_that_was_left_is_given_b
 
 The first time a picture grew from a card into its page, the page was brown for about a second, until the large picture was decoded. Now the one that is there is shown until the sharp one has come, which is decoded when the card is touched. In Travel no frame of the recording is without the photograph (**simulator**).
 
+A card that *closes* to other proportions showed a closer part of its picture at first, because the small view was enlarged until both its sides were covered. The view goes with its place now, and the host shows the part of the picture that has the proportions of the place in that moment. Asked of UIKit's own view while a card closed, all the width of a square photograph was seen each time (**catalyst**, `mac_answers/poses.rs`). A picture that is shown whole stays whole and in the middle on the way, and one that fills its place is stretched with it: a test in `motion/shape.rs`. Whether the new checks fail on the code before is *not executed*.
+
 `hero::push(router, card, route)` has the page grow out of the card. A finger from the edge takes it back as a card: what was under the finger stays under it, the screen beneath is seen, and letting go lays it on the card at the speed it had. Seen in Travel and in the gestures app: opening, closing with the button, closing with the finger. A finger that gives up showed two faults, a page that vanished for a frame and a screen beneath that went at once. Both are corrected, and it was seen again: the page is whole all the way back, and the screen beneath stays until it is there. On Android its arithmetic is held against Rust's in a JVM test, and the system's back gesture now also shows the screen beneath, which was invisible for every page. Section 7 has what an emulator showed.
 
 ## 7. On an Android emulator
@@ -178,7 +180,7 @@ By reading, the two have different causes: `scope/hooks.rs:96` and `runtime/keye
 
 ## 9. Open
 
-- a card that *closes* to other proportions shows a closer part of its picture at the start, and is right at the end: the small layout holds only a strip of the photograph, and the engine does not know the photograph's own proportions. Opening is right;
+- a card that closes, on Android: *compiled*, and not looked at on an emulator since its picture was changed (section 6);
 - no frame rate was measured: no phone is here;
 - the title of the screen beneath fades for a moment while the finger takes a page back in Travel;
 - in a browser a picture in a growing card is not cropped, and a page does not come out of its card;

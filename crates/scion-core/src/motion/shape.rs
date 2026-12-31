@@ -1,8 +1,9 @@
 //! What is in a box keeps its shape while the box changes size.
 //!
 //! A layout transition grows a view by scaling it, and everything in it with it: text comes out squeezed and gets right only at
-//! the end. So whatever is in the box is moved against that. A text has the size of its type all the way, a picture keeps its
-//! proportions, and a box in the box goes from the size it had to the one it gets, with the same done to what is in it.
+//! the end. So whatever is in the box is moved against that. A text has the size of its type all the way, and a box in the box
+//! goes from the size it had to the one it gets, with the same done to what is in it. So does a picture that covers its place,
+//! and the host, who knows the picture, shows the part of it that has the proportions of the place in that moment.
 //!
 //! It all follows from how far the outer box has come, so there is no motion of its own that could drift away, and a transition
 //! that turns round takes everything back with it.
@@ -12,7 +13,7 @@
 
 use super::{Channel, MotionEngine};
 use crate::id::{NodeId, NodeMap};
-use crate::mutation::WidgetKind;
+use crate::mutation::{ContentMode, WidgetKind};
 use crate::node::Frame;
 use crate::runtime::Runtime;
 
@@ -25,6 +26,9 @@ pub struct ShapeItem {
     pub inside: Option<usize>,
     /// What it is.
     pub kind: WidgetKind,
+    /// How a picture fills its frame. `None` for what is no picture, and from a host that cannot show a part of one: there it keeps
+    /// the proportions of its frame.
+    pub fit: Option<ContentMode>,
     /// Its frame before the change.
     pub before: Frame,
     /// Its frame now.
@@ -53,7 +57,8 @@ pub fn shape_items(runtime: &Runtime, root: NodeId, has_own: impl Fn(NodeId) -> 
             }
             let before = runtime.frame_before(child).unwrap_or(after);
             open.push((child, Some(items.len())));
-            items.push(ShapeItem { node: child, inside, kind: node.kind, before, after });
+            let fit = node.image.as_ref().map(|(_, fit)| *fit);
+            items.push(ShapeItem { node: child, inside, kind: node.kind, fit, before, after });
         }
     }
     items
@@ -76,7 +81,7 @@ pub(crate) fn shape_items_of(
             if !matches!(kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
                 open.push((child, Some(items.len())));
             }
-            items.push(ShapeItem { node: child, inside, kind, before, after });
+            items.push(ShapeItem { node: child, inside, kind, fit: None, before, after });
         }
     }
     items
@@ -116,6 +121,7 @@ struct Item {
     node: NodeId,
     inside: Option<usize>,
     kind: WidgetKind,
+    fit: Option<ContentMode>,
     before: [Span; 2],
     after: [Span; 2],
     /// What was shown last.
@@ -123,8 +129,6 @@ struct Item {
     /// How it looks when the box does not move it, by [`KEPT`]: what the app declared, or what another motion left it at.
     rest: [f32; 4],
     stay: Stay,
-    /// What is cut off it now, on the left and right and above and below.
-    cut: [f32; 2],
 }
 
 /// A box on its way, and what is in it.
@@ -163,7 +167,6 @@ impl Shape {
         let (x, y) = (part(0), part(1));
         let parts = [x.or(y).unwrap_or(1.0), y.or(x).unwrap_or(1.0)];
         for item in &mut self.items {
-            item.cut = [0.0; 2];
             let mut shown = [0, 1].map(|axis| item.before[axis].towards(item.after[axis], parts[axis]));
             match item.kind {
                 WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput => {
@@ -171,13 +174,12 @@ impl Shape {
                         shown.long = after.long;
                     }
                 }
-                WidgetKind::Image => {
-                    // One factor for both sides, and it still fills its place.
+                WidgetKind::Image if !matches!(item.fit, Some(ContentMode::Cover | ContentMode::Fill)) => {
+                    // One factor for both sides. A picture that is shown whole stays in its place, and any other fills it.
                     let factor = |axis: usize| shown[axis].long / item.after[axis].long.max(1.0);
-                    let factor = factor(0).max(factor(1));
-                    for (axis, (shown, after)) in shown.iter_mut().zip(&item.after).enumerate() {
+                    let factor = if item.fit.is_some() { factor(0).min(factor(1)) } else { factor(0).max(factor(1)) };
+                    for (shown, after) in shown.iter_mut().zip(&item.after) {
                         let long = after.long * factor;
-                        item.cut[axis] = ((1.0 - shown.long / long.max(0.01)) / 2.0).clamp(0.0, 0.5);
                         *shown = Span { at: shown.middle() - long / 2.0, long };
                     }
                 }
@@ -248,8 +250,8 @@ impl MotionEngine {
                 }
             }
             let rest = rest.unwrap_or_else(|| self.rest_of(item.node));
-            let (node, inside, kind, after) = (item.node, item.inside, item.kind, spans(item.after, after));
-            kept.push(Item { node, inside, kind, before: was, after, shown: was, rest, stay: Stay::In, cut: [0.0; 2] });
+            let ShapeItem { node, inside, kind, fit, .. } = *item;
+            kept.push(Item { node, inside, kind, fit, before: was, after: spans(item.after, after), shown: was, rest, stay: Stay::In });
         }
         // What was in the box and is not any more would stay as it was drawn last.
         let left = known.into_iter().flat_map(|known| known.items).filter(|item| item.stay != Stay::Gone);
@@ -315,9 +317,8 @@ impl MotionEngine {
                 shape.place(scale);
                 for item in shape.items.iter().filter(|item| item.stay == Stay::In) {
                     self.write_kept(item.node, shape.values(item, scale));
-                    if item.kind == WidgetKind::Image {
-                        let [x, y] = item.cut;
-                        self.batch.crops.push((item.node, Some([x, y, x, y])));
+                    if item.fit == Some(ContentMode::Cover) {
+                        self.batch.crops.push((item.node, Some(item.shown.map(|span| span.long))));
                     }
                 }
             }
@@ -325,7 +326,7 @@ impl MotionEngine {
                 // Also when something else stopped the box half way: nothing would put its content right after that.
                 if item.stay == Stay::Out || (is_there && item.stay == Stay::In) {
                     self.write_kept(item.node, item.rest);
-                    if item.kind == WidgetKind::Image {
+                    if item.fit == Some(ContentMode::Cover) {
                         self.batch.crops.push((item.node, None));
                     }
                     self.in_shape.remove(&item.node);
@@ -416,7 +417,8 @@ mod tests {
     impl Card {
         /// A card with a title, a picture, and a box that has a label in it.
         fn new() -> Self {
-            let item = |n, inside, kind, before, after| ShapeItem { node: node(n), inside, kind, before, after };
+            let fit = |kind| (kind == WidgetKind::Image).then_some(ContentMode::Cover);
+            let item = |n, inside, kind, before, after| ShapeItem { node: node(n), inside, kind, fit: fit(kind), before, after };
             let items = vec![
                 item(2, None, WidgetKind::Text, frame(10.0, 10.0, 90.0, 20.0), frame(30.0, 20.0, 90.0, 20.0)),
                 item(3, None, WidgetKind::Image, frame(150.0, 10.0, 40.0, 40.0), frame(30.0, 50.0, 280.0, 140.0)),
@@ -444,42 +446,53 @@ mod tests {
     }
 
     #[test]
-    fn text_keeps_its_size_and_a_picture_its_proportions_all_the_way() {
+    fn text_keeps_its_size_and_a_picture_covers_its_place_all_the_way() {
         let mut card = Card::new();
         card.grow();
-        let mut crop = card.engine.step(0.0).crops().iter().find(|(id, _)| *id == node(3)).and_then(|(_, crop)| *crop);
+        let shown = |batch: &crate::motion::MotionBatch| batch.crops().iter().find(|(id, _)| *id == node(3)).and_then(|(_, shown)| *shown);
+        let mut part = shown(card.engine.step(0.0));
         let start = card.seen(2);
         assert!((start.x - 10.0).abs() < 0.05 && (start.y - 10.0).abs() < 0.05, "it sets out where it was: {start:?}");
         let label = card.seen(5);
         assert!((label.x - 20.0).abs() < 0.05 && (label.y - 45.0).abs() < 0.05, "{label:?}");
-        let (mut frames, mut cropped) = (0, 0);
+        let was = card.seen(3);
+        assert!((was.width - 40.0).abs() < 0.05 && (was.height - 40.0).abs() < 0.05, "no closer than it was: {was:?}");
+        let mut frames = 0;
         while !card.engine.is_idle() {
             for n in [2, 5] {
                 let (seen, laid_out) = (card.seen(n), card.items.iter().find(|item| item.node == node(n)).unwrap().after);
                 let same = (seen.width - laid_out.width).abs() < 0.05 && (seen.height - laid_out.height).abs() < 0.05;
                 assert!(same, "text {n} is {seen:?} in frame {frames}");
             }
+            // The host is told the size of the place, so that it can show the part of the picture that belongs there.
             let picture = card.seen(3);
-            assert!((picture.width / picture.height - 2.0).abs() < 0.01, "{picture:?}");
-            // It fills its place and shows nothing beside it.
-            let (was, will) = (card.items[1].before, card.items[1].after);
-            cropped += usize::from(crop.is_some_and(|crop| crop.iter().any(|side| *side > 0.01)));
-            // The card may have its size a little before it is in its place. Then the picture is as it is laid out, and whole.
-            let is_there = (picture.width - will.width).abs() < 0.5 && (picture.height - will.height).abs() < 0.5;
-            assert!(crop.is_some() || is_there, "{picture:?} is shown whole in frame {frames}");
-            let [left, top, right, bottom] = crop.unwrap_or_default();
-            let place = (picture.width * (1.0 - left - right), picture.height * (1.0 - top - bottom));
-            assert!(place.0 >= was.width - 1.0 && place.0 <= will.width + 1.0, "{place:?}");
-            assert!(place.1 >= was.height - 1.0 && place.1 <= will.height + 1.0, "{place:?}");
-            crop = card.engine.step(1.0 / 60.0).crops().iter().find(|(id, _)| *id == node(3)).and_then(|(_, crop)| *crop);
+            let is_there = (picture.width - 280.0).abs() < 0.5 && (picture.height - 140.0).abs() < 0.5;
+            assert!(part.is_some() || is_there, "{picture:?} is stretched in frame {frames}");
+            let [width, height] = part.unwrap_or([280.0, 140.0]);
+            assert!((width - picture.width).abs() < 0.5 && (height - picture.height).abs() < 0.5, "{width} by {height}, and {picture:?} is seen");
+            part = shown(card.engine.step(1.0 / 60.0));
             frames += 1;
         }
-        assert!(frames > 10 && cropped > 5 && crop.is_none(), "{cropped} of {frames} frames, and whole at the end");
+        assert!(frames > 10 && part.is_none(), "{frames} frames, and whole at the end");
         for item in &card.items {
             let pose = card.engine.pose(item.node).unwrap().transform();
             assert_eq!(pose, MotionTransform::default(), "nothing is left of it");
         }
         assert!(card.engine.shapes.is_empty());
+    }
+
+    /// Forty by forty at first, and twice as wide as high at the end.
+    #[test]
+    fn a_picture_that_is_shown_whole_stays_whole_and_a_stretched_one_is_stretched() {
+        for (fit, start) in [(Some(ContentMode::Contain), (40.0, 20.0)), (None, (80.0, 40.0)), (Some(ContentMode::Fill), (40.0, 40.0))] {
+            let mut card = Card::new();
+            card.items[1].fit = fit;
+            card.grow();
+            assert!(card.engine.step(0.0).crops().is_empty(), "{fit:?}: the host has nothing to choose");
+            let seen = card.seen(3);
+            assert!((seen.width - start.0).abs() < 0.05 && (seen.height - start.1).abs() < 0.05, "{fit:?}: {seen:?}");
+            assert!((seen.x + seen.width / 2.0 - 170.0).abs() < 0.05 && (seen.y + seen.height / 2.0 - 30.0).abs() < 0.05, "in the middle: {seen:?}");
+        }
     }
 
     #[test]

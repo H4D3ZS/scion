@@ -180,9 +180,9 @@ fn java_defines_every_method_rust_calls_with_the_same_signature() {
         (&bridge, "()V", &activity, "public void postToMainThread()"),
         (
             &bridge,
-            "(JZFFFF)V",
+            "(JZFF)V",
             &mounter,
-            "public void cropPicture(long id, boolean cropped, float left, float top, float right, float bottom)",
+            "public void cropPicture(long id, boolean cropped, float width, float height)",
         ),
         (
             &measure,

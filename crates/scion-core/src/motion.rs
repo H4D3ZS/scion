@@ -989,8 +989,8 @@ pub struct MotionBatch {
     crops: Vec<(NodeId, Option<Crop>)>,
 }
 
-/// What is cut off a picture on each side, left, top, right and bottom, as parts of the size it was laid out in.
-pub type Crop = [f32; 4];
+/// How wide and how high the place is that a picture covers now. Its view has that size already, by its scale.
+pub type Crop = [f32; 2];
 
 impl MotionBatch {
     /// The per-node frames changed this step.
@@ -999,8 +999,8 @@ impl MotionBatch {
         &self.frames
     }
 
-    /// The pictures whose visible part changed this step: in a box that changes its proportions a picture keeps its own, so it is
-    /// larger than its place until the box has arrived. `None`: nothing is cut off any more.
+    /// The pictures that cover a place whose proportions changed this step. The view of one is scaled with its place, so the host has
+    /// to show the part of the picture that has the proportions of the place. `None`: the place is as it was laid out.
     #[must_use]
     pub fn crops(&self) -> &[(NodeId, Option<Crop>)] {
         &self.crops
