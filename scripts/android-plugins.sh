@@ -35,7 +35,12 @@ said() { on logcat -d -v raw -s 'PluginTour:*' | tr -d '\r' | awk -v mark="=== o
 heard() { for _ in $(seq "${2:-15}"); do said | grep -qF -- "$1" && return 0; sleep 1; done; return 1; }
 says() { heard "$1"; check "$1" $?; }
 measured() { heard "$1:"; said | grep -F -- "$1:" | head -1 | sed 's/^/measured  /'; }
-open_app() { opened=$((opened + 1)); sh "am force-stop $app; log -t PluginTour '=== opened $$ $opened'; am start -W -n $app/dev.scion.runner.ScionActivity" >/dev/null; }
+# With DEVICE_TOOL, the path of an `agent-device`, that opens the app and takes the pictures, so that somebody can watch.
+open_app() {
+  opened=$((opened + 1)); sh "am force-stop $app; log -t PluginTour '=== opened $$ $opened'"
+  if [ -n "${DEVICE_TOOL:-}" ]; then "$DEVICE_TOOL" open "$app" --relaunch >/dev/null; else sh "am start -W -n $app/dev.scion.runner.ScionActivity" >/dev/null; fi
+}
+picture() { if [ -n "${DEVICE_TOOL:-}" ]; then "$DEVICE_TOOL" screenshot "$out/$1.png" >/dev/null; else on exec-out screencap -p >"$out/$1.png"; fi; }
 may() { for one in READ_CONTACTS WRITE_CONTACTS READ_CALENDAR WRITE_CALENDAR; do sh "pm $1 $app android.permission.$one" >/dev/null 2>&1; done; }
 fresh() { sh "pm clear $app" >/dev/null; may revoke; }
 rows() { sh "content query --uri $1 --projection $2 ${3:+--where \"$3\"}" | sed 's/^Row: [0-9]* //' | grep '=' | sort; }
@@ -113,7 +118,7 @@ others() {
   # An image can be without a speech engine, and one without Play has no store.
   for call in text-to-speech.voices text-to-speech.speak "text-to-speech.speak (a voice that is not there)" "text-to-speech.speak (stopped)" \
               "rating-prompt.open_store_page (no number)" vision-ocr.linked apple-mapkit.linked; do measured "$call"; done
-  on exec-out screencap -p >"$out/others.png"
+  picture others
 }
 
 # The middle of the first thing on the screen that has $1 in it.
@@ -142,7 +147,7 @@ asked() {
   tap "Sign in with a passkey"; measured "passkeys.authenticate (no challenge)"; measured "passkeys.authenticate"
   # Only what the system laid over the app. Without that, Back would leave it.
   sh 'dumpsys window' | grep mCurrentFocus | grep -q "$app/" || sh 'input keyevent BACK'; tap "Ask for a rating"; measured "rating-prompt.request_review"
-  on exec-out screencap -p >"$out/asked.png"
+  picture asked
 }
 
 cd "$root" || exit 2
