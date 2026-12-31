@@ -819,7 +819,7 @@ pub fn time_picker<'a>(
     cx.restores(value);
     let label = label.into();
     // The button has the size of a finger, and the sign on it stops growing where it fills that.
-    let sign = TextStyle::title(theme).size(theme.title).weight(700).color(theme.ink).max_scale(1.4);
+    let sign = TextStyle::title(theme).size(theme.title).weight(700).color(theme.ink).max_scale(1.25);
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
             Icon::system("clock", 18.0, theme.ink_secondary)

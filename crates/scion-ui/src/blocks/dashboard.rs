@@ -331,7 +331,7 @@ pub fn key_value_row<'a>(
     let value = value.into();
     // Such a row stands in a card, and a word of its key stays whole there.
     let word = key.split(' ').max_by_key(|word| word.chars().count()).unwrap_or("");
-    let key_style = fixed_place(TextStyle::body(theme).color(theme.ink_secondary), word, Fit::of(cx.viewport()).in_card(theme).room());
+    let key_style = fixed_place(TextStyle::body(theme).color(theme.ink_secondary), word, Fit::of(cx.viewport()).in_card(theme).room() - 2.0);
     cx.hstack(move |cx| {
         cx.text(key)
             .text_style(key_style)
