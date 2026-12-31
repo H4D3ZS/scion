@@ -84,8 +84,14 @@ public class ScionActivity extends Activity {
             backCallback =
                     new android.window.OnBackAnimationCallback() {
                         @Override
+                        public void onBackStarted(android.window.BackEvent event) {
+                            host.mounter().predictiveBackStarted(event.getTouchX(), event.getTouchY());
+                        }
+
+                        @Override
                         public void onBackProgressed(android.window.BackEvent event) {
-                            host.mounter().predictiveBackProgress(event.getProgress());
+                            host.mounter()
+                                    .predictiveBackProgress(event.getProgress(), event.getTouchX(), event.getTouchY());
                         }
 
                         @Override

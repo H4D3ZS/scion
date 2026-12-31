@@ -14,6 +14,8 @@
 //!   start poses travel through `MotionKind::Animate` with [`Spring::INSTANT`] so the retained tree
 //!   always stays at its final identity pose (keeping web and headless previews exact without a
 //!   motion player). Reduced motion disables sliding transitions automatically.
+//! - **Pages out of cards:** a page pushed with [`crate::hero::push`] grows out of the card that was touched, follows a finger
+//!   back as a card, and goes into the one it came from.
 //! - **OS deep links:** cold-launch and running URLs automatically forward into
 //!   [`Router::handle_deep_link`] (honoring installed auth gates and deep-link stack targets).
 
@@ -26,9 +28,10 @@ use scion_core::{
     Signal, SwipeDirection, UiContext, after_ms, announce_screen, dismiss_keyboard, native,
 };
 use scion_layout::{ABOVE_BAR_TAG, UNDER_BAR_TAG};
+use scion_layout::motion::page::PAGE_SPRING;
 use scion_layout::motion::{
     MotionCommand, MotionKind, MotionTransform, STACK_PARALLAX, Spring, enqueue, is_played,
-    reduced_motion,
+    reduced_motion, spring_settle_time,
 };
 use scion_router::{EntryId, Route, RouteEntry, Router, RouterState, TransitionKind};
 
@@ -42,6 +45,7 @@ fn play_motion(node: NodeId, kind: MotionKind) {
 }
 
 use crate::components::tab_dock_with;
+use crate::hero;
 use crate::native::{NativeTabs, TabBadge, native_tab_bar_height};
 use crate::theme::Theme;
 
@@ -151,6 +155,10 @@ struct HostState<R: Route> {
     dragging: bool,
     /// Node currently owning [`MotionKind::BackGesture`].
     back_node: Option<NodeId>,
+    /// The pages that grew out of a card, and the screen that card is on.
+    out_of_cards: HashMap<EntryId, EntryId>,
+    /// The page that grows out of a card as soon as `cx.keyed` mounts it.
+    pending_open: Option<(EntryId, NodeId)>,
     /// Start-pose animation queued for a brand-new entering node as soon as `cx.keyed` mounts it.
     pending_enter: Option<PendingEnter>,
     /// Pending back-gesture rebind to apply after `cx.keyed` finishes mounting a newly created top:
@@ -185,6 +193,8 @@ impl<R: Route> HostState<R> {
             drag_beneath: None,
             dragging: false,
             back_node: None,
+            out_of_cards: HashMap::new(),
+            pending_open: None,
             pending_enter: None,
             pending_back: None,
             pending_announce: None,
@@ -375,6 +385,10 @@ impl<R: Route> RouterHost<R> {
                     hstate
                         .nodes
                         .retain(|id, _| keys.iter().any(|k| k.entry.id == *id));
+                    let HostState { out_of_cards, nodes, .. } = &mut *hstate;
+                    out_of_cards.retain(|id, over| {
+                        nodes.contains_key(over) && keys.iter().any(|k| k.entry.id == *id)
+                    });
 
                     keys
                 })
@@ -392,6 +406,7 @@ impl<R: Route> RouterHost<R> {
 
                 let screen = cx
                     .view(move |cx| {
+                        hero::take_picture();
                         builder(cx, &route);
                     })
                     .tag(format!("{ROUTE_TAG}{}", key.entry.route.route_id()))
@@ -402,6 +417,7 @@ impl<R: Route> RouterHost<R> {
                             router,
                             entry_id,
                             payload,
+                            style,
                             &swipe_host,
                             tick,
                         );
@@ -428,6 +444,10 @@ impl<R: Route> RouterHost<R> {
                 {
                     let mut hstate = build_host.borrow_mut();
                     hstate.nodes.insert(entry_id, node_id);
+                    let picture = hero::take_picture();
+                    if let Some((_, card)) = hstate.pending_open.take_if(|(id, _)| *id == entry_id) {
+                        play_motion(node_id, MotionKind::OpenFrom { card, picture, spring: PAGE_SPRING });
+                    }
                     if let Some(enter) = hstate.pending_enter.take() {
                         if enter.entry_id == entry_id {
                             play_motion(
@@ -588,10 +608,13 @@ fn sync_transition<R: Route>(
         && style != TransitionStyle::None
         && is_played()
         && !reduced_motion();
+    // Taken in any case, so that the next push does not find it.
+    let card = hero::take_card();
 
     // Finalize any older exiting screen before starting a new transition (interruption handling).
     hstate.exiting = None;
     hstate.uncovered = None;
+    hstate.pending_open = None;
     hstate.pending_enter = None;
     hstate.pending_back = None;
 
@@ -600,6 +623,18 @@ fn sync_transition<R: Route>(
         && should_animate
     {
         match transition {
+            TransitionKind::Push if card.is_some() => {
+                hstate.out_of_cards.insert(next_top.id, prev.id);
+                hstate.pending_open = card.map(|card| (next_top.id, card));
+                schedule_uncovered(hstate, prev.id, page_settles_ms(), tick, Rc::clone(&host_ref));
+            }
+            TransitionKind::Pop if hstate.out_of_cards.get(&prev.id) == Some(&next_top.id) => {
+                hstate.out_of_cards.remove(&prev.id);
+                if let Some(&prev_node) = hstate.nodes.get(&prev.id) {
+                    play_motion(prev_node, MotionKind::CloseInto { spring: PAGE_SPRING });
+                    schedule_exit(hstate, prev, page_settles_ms(), tick, Rc::clone(&host_ref));
+                }
+            }
             TransitionKind::Push => {
                 let start = match style {
                     TransitionStyle::Ios => MotionTransform {
@@ -632,7 +667,7 @@ fn sync_transition<R: Route>(
                             spring: TRANSITION_SPRING,
                         },
                     );
-                    schedule_uncovered(hstate, prev.id, tick, Rc::clone(&host_ref));
+                    schedule_uncovered(hstate, prev.id, EXIT_SETTLE_MS, tick, Rc::clone(&host_ref));
                 }
             }
             TransitionKind::Present => {
@@ -648,7 +683,7 @@ fn sync_transition<R: Route>(
                     },
                 };
                 queue_enter(hstate, next_top.id, start, TRANSITION_SPRING);
-                schedule_uncovered(hstate, prev.id, tick, Rc::clone(&host_ref));
+                schedule_uncovered(hstate, prev.id, EXIT_SETTLE_MS, tick, Rc::clone(&host_ref));
             }
             TransitionKind::Pop => {
                 if !was_dragging {
@@ -693,7 +728,7 @@ fn sync_transition<R: Route>(
                             spring: TRANSITION_SPRING,
                         },
                     );
-                    schedule_exit(hstate, prev, tick, Rc::clone(&host_ref));
+                    schedule_exit(hstate, prev, EXIT_SETTLE_MS, tick, Rc::clone(&host_ref));
                 }
             }
             TransitionKind::Dismiss => {
@@ -716,7 +751,7 @@ fn sync_transition<R: Route>(
                             spring: TRANSITION_SPRING,
                         },
                     );
-                    schedule_exit(hstate, prev, tick, Rc::clone(&host_ref));
+                    schedule_exit(hstate, prev, EXIT_SETTLE_MS, tick, Rc::clone(&host_ref));
                 }
             }
             TransitionKind::SwitchTab
@@ -764,6 +799,11 @@ fn sync_transition<R: Route>(
     }
 
     hstate.last_top = Some(next_top);
+}
+
+/// How long (ms) the screens at both ends of a page's flight are shown.
+fn page_settles_ms() -> u64 {
+    (f64::from(spring_settle_time(PAGE_SPRING)) * 1000.0).ceil() as u64
 }
 
 fn queue_enter<R: Route>(
@@ -817,12 +857,13 @@ fn apply_back_gesture<R: Route>(
 fn schedule_exit<R: Route>(
     hstate: &mut HostState<R>,
     entry: RouteEntry<R>,
+    after: u64,
     tick: Signal<u64>,
     host_ref: Rc<RefCell<HostState<R>>>,
 ) {
     let token = hstate.bump_token();
     hstate.exiting = Some(ExitingScreen { entry, token });
-    after_ms(EXIT_SETTLE_MS, move || {
+    after_ms(after, move || {
         let mut h = host_ref.borrow_mut();
         if h.exiting.as_ref().is_some_and(|e| e.token == token) {
             h.exiting = None;
@@ -835,13 +876,14 @@ fn schedule_exit<R: Route>(
 fn schedule_uncovered<R: Route>(
     hstate: &mut HostState<R>,
     entry_id: EntryId,
+    after: u64,
     tick: Signal<u64>,
     host_ref: Rc<RefCell<HostState<R>>>,
 ) {
     let token = hstate.bump_token();
     hstate.uncovered = Some(entry_id);
     hstate.uncovered_token = token;
-    after_ms(EXIT_SETTLE_MS, move || {
+    after_ms(after, move || {
         let mut h = host_ref.borrow_mut();
         if h.uncovered_token == token {
             h.uncovered = None;
@@ -855,6 +897,7 @@ fn handle_back_gesture_event<R: Route>(
     router: Router<R>,
     entry_id: EntryId,
     payload: EventPayload,
+    style: TransitionStyle,
     host_ref: &Rc<RefCell<HostState<R>>>,
     tick: Signal<u64>,
 ) {
@@ -869,6 +912,13 @@ fn handle_back_gesture_event<R: Route>(
                 let mut h = host_ref.borrow_mut();
                 h.dragging = true;
                 h.drag_beneath = Some(beneath_id);
+                // It went out of sight as it was covered. Where the screens slide, the host moves it along itself.
+                if style != TransitionStyle::Ios
+                    && let Some(&beneath) = h.nodes.get(&beneath_id)
+                {
+                    let to = MotionTransform::IDENTITY;
+                    play_motion(beneath, MotionKind::Animate { to, spring: Spring::INSTANT });
+                }
                 drop(h);
                 tick.update(|n| *n = n.wrapping_add(1));
             }
@@ -968,6 +1018,127 @@ mod tests {
             }
             None
         }
+    }
+
+    fn card_app(style: TransitionStyle) -> (Runtime, Router<DemoRoute>, NodeId, NodeId) {
+        motion::set_played(true);
+        motion::set_reduced_motion(false);
+        let _ = motion::drain();
+        let mut rt = Runtime::with_viewport(Viewport { width: 390.0, height: 844.0, ..Viewport::default() });
+        let picture = Rc::new(Cell::new(NodeId::default()));
+        let shown = Rc::clone(&picture);
+        let router = rt.build(|cx| {
+            let router = Router::create(cx, DemoRoute::Home);
+            RouterHost::new(router).transition_style(style).mount(cx, move |cx, route| {
+                if *route == DemoRoute::Home {
+                    hero::Heroic::hero(cx.view(|_| {}), "a card");
+                } else {
+                    shown.set(hero::Heroic::hero_of_page(cx.view(|_| {})).id());
+                    hero::Heroic::hero_of_page(cx.view(|_| {}));
+                }
+            });
+            router
+        });
+        rt.flush_mutations();
+        let _ = motion::drain();
+        let card = hero::node("a card").unwrap();
+        rt.enter(|| assert!(hero::push(router, "a card", DemoRoute::Detail(1))));
+        rt.flush_mutations();
+        let page = motion::drain().into_iter().find_map(|command| match command.kind {
+            MotionKind::OpenFrom { card: from, picture: what, .. } => {
+                assert_eq!((from, what), (card, Some(picture.get())), "the first picture of the page");
+                Some(command.node)
+            }
+            MotionKind::Animate { .. } => panic!("the page would slide as well: {command:?}"),
+            _ => None,
+        });
+        (rt, router, page.expect("the page grows out of the card"), card)
+    }
+
+    fn pushed_the_old_way(rt: &mut Runtime, router: Router<DemoRoute>) -> bool {
+        rt.enter(|| router.push(DemoRoute::Detail(2)));
+        rt.flush_mutations();
+        motion::drain().iter().all(|command| !matches!(command.kind, MotionKind::OpenFrom { .. }))
+    }
+
+    #[test]
+    fn a_page_goes_back_into_the_card_it_came_out_of() {
+        for style in [TransitionStyle::Ios, TransitionStyle::Material] {
+            let (mut rt, router, page, _) = card_app(style);
+            assert!(pushed_the_old_way(&mut rt, router), "one push, one card");
+            rt.enter(|| router.pop());
+            rt.flush_mutations();
+            assert!(motion::drain().iter().all(|command| !matches!(command.kind, MotionKind::CloseInto { .. })));
+
+            rt.enter(|| router.pop());
+            rt.flush_mutations();
+            let commands = motion::drain();
+            assert!(commands.iter().any(|c| c.node == page && matches!(c.kind, MotionKind::CloseInto { .. })), "{commands:?}");
+            assert!(commands.iter().all(|c| !matches!(c.kind, MotionKind::Animate { .. })), "{commands:?}");
+            // It stays until it has landed, and no longer.
+            rt.advance_clock(page_settles_ms() - 1);
+            rt.flush_mutations();
+            assert!(rt.get_node(page).is_some());
+            rt.advance_clock(2);
+            rt.flush_mutations();
+            assert!(rt.get_node(page).is_none());
+        }
+        motion::set_played(false);
+    }
+
+    #[test]
+    fn a_page_leaves_as_others_do_when_its_card_is_not_where_it_goes() {
+        let (mut rt, router, page, _) = card_app(TransitionStyle::Ios);
+        rt.enter(|| router.push(DemoRoute::Explore));
+        rt.flush_mutations();
+        let _ = motion::drain();
+        rt.enter(|| router.pop_to_root(true));
+        rt.flush_mutations();
+        let commands = motion::drain();
+        assert!(commands.iter().all(|c| !matches!(c.kind, MotionKind::CloseInto { .. })), "{commands:?}");
+        assert!(rt.get_node(page).is_none());
+        motion::set_played(false);
+    }
+
+    #[test]
+    fn a_push_from_a_card_that_is_not_there_or_with_less_motion_is_a_push() {
+        let (mut rt, router, ..) = card_app(TransitionStyle::Ios);
+        rt.enter(|| assert!(!hero::push(router, "no such card", DemoRoute::Detail(3))));
+        rt.flush_mutations();
+        assert_eq!(router.top_entry().route, DemoRoute::Detail(3));
+        assert!(motion::drain().iter().any(|c| matches!(c.kind, MotionKind::Animate { .. })));
+        motion::set_reduced_motion(true);
+        rt.enter(|| assert!(hero::push(router, "a card", DemoRoute::Detail(4))));
+        rt.flush_mutations();
+        assert!(motion::drain().iter().all(|c| !matches!(c.kind, MotionKind::OpenFrom { .. })));
+        motion::set_reduced_motion(false);
+        assert!(pushed_the_old_way(&mut rt, router), "the card of a push that did not fly is forgotten");
+        motion::set_played(false);
+    }
+
+    /// On Android the screen under a swipe back had faded out as it was covered, so the page shrank over nothing.
+    #[test]
+    fn the_screen_beneath_is_seen_as_soon_as_a_finger_takes_the_top_one() {
+        let (rt, router, page, card) = card_app(TransitionStyle::Material);
+        let home = rt.get_node(card).unwrap().parent.unwrap();
+        let state = Rc::new(RefCell::new(HostState::new(1, Some(0), router.top_entry(), 0)));
+        let entries = router.store().with_state(|s| s.entries().iter().map(|entry| entry.id).collect::<Vec<_>>());
+        state.borrow_mut().nodes = HashMap::from([(entries[0], home), (entries[1], page)]);
+        let tick = rt.create_signal(0u64);
+        rt.enter(|| {
+            handle_back_gesture_event(
+                router,
+                entries[1],
+                EventPayload::Pan(PanEvent::Began),
+                TransitionStyle::Material,
+                &state,
+                tick,
+            );
+        });
+        assert_eq!(state.borrow().drag_beneath, Some(entries[0]));
+        let shown = MotionKind::Animate { to: MotionTransform::IDENTITY, spring: Spring::INSTANT };
+        assert!(motion::drain().iter().any(|c| c.node == home && c.kind == shown));
+        motion::set_played(false);
     }
 
     /// Every rule of the tabbed shell, with each bar: the bar is drawn by someone else, and the router

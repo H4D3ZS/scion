@@ -11,9 +11,11 @@
 //! - [`ScionPredictiveBackController`] drives the leading-edge back gesture: the screen scales
 //!   `1.0 -> 0.90` and rounds its corners with progress, and commits past the threshold. The top
 //!   screen of a stack follows the finger instead, and the one beneath slides in under it.
+//!   A page that grew out of a card follows it as a card ([`super::page`]).
 //! - Anchored overlays are positioned against the anchor's live window rect every frame.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -412,6 +414,8 @@ pub(super) struct BackIvars {
     /// Whether the screen is the top of a stack, and the screen it would go back to.
     stacked: Cell<bool>,
     beneath: RefCell<Option<Retained<UIView>>>,
+    /// The card the screen grew out of, if it did: then it is held as a card and goes back into it.
+    way: RefCell<Option<Rc<super::page::Way>>>,
     /// How fast the finger that let the screen go was moving, until an animation takes it over.
     release: Cell<Option<CGFloat>>,
     /// Which way a screen leaves: 1 to the right, and -1 to the left where one reads from right to left.
@@ -446,6 +450,10 @@ define_class!(
             let Some(view) = pan.view() else {
                 return;
             };
+            if let Some(way) = self.way() {
+                self.carry(pan, &view, &way);
+                return;
+            }
             if self.ivars().stacked.get() {
                 self.slide(pan, &view);
                 return;
@@ -509,6 +517,7 @@ impl ScionPredictiveBackController {
             edge: RefCell::new(None),
             stacked: Cell::new(false),
             beneath: RefCell::new(None),
+            way: RefCell::new(None),
             release: Cell::new(None),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
@@ -558,6 +567,21 @@ impl ScionPredictiveBackController {
             view.removeGestureRecognizer(&edge);
         }
         self.ivars().beneath.take();
+        if let Some(way) = self.ivars().way.take() {
+            way.detach();
+        }
+    }
+
+    /// Makes the screen one that grew out of a card.
+    pub(super) fn set_way(&self, way: Rc<super::page::Way>) {
+        if let Some(before) = self.ivars().way.replace(Some(way)) {
+            before.detach();
+        }
+    }
+
+    /// The way to the card the screen grew out of, if it did.
+    pub(super) fn way(&self) -> Option<Rc<super::page::Way>> {
+        self.ivars().way.borrow().clone()
     }
 
     /// The speed the finger let the screen go with, for the animation that moves it on.
@@ -568,6 +592,48 @@ impl ScionPredictiveBackController {
     fn tell(&self, payload: EventPayload) {
         if let Some(handler) = self.ivars().handler.get() {
             enqueue_event_and_flush(handler, payload);
+        }
+    }
+
+    /// The gesture on a page that grew out of a card: the page goes where the finger goes, smaller the further it is, over the
+    /// screen it came from. What the handler does at the end sends it into the card; if it does nothing, it goes back to its
+    /// place.
+    fn carry(&self, pan: &UIScreenEdgePanGestureRecognizer, view: &UIView, way: &Rc<super::page::Way>) {
+        let mtm = MainThreadMarker::from(self);
+        let around = view.superview();
+        let moved = pan.translationInView(around.as_deref());
+        match pan.state() {
+            UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
+                if !way.is_held() {
+                    let (at, middle, size) = (pan.locationInView(around.as_deref()), view.center(), view.bounds().size);
+                    let from = |at: CGFloat, moved: CGFloat, middle: CGFloat, length: CGFloat| {
+                        (at - moved - (middle - length / 2.0)) as f32
+                    };
+                    let at = (from(at.x, moved.x, middle.x, size.width), from(at.y, moved.y, middle.y, size.height));
+                    way.take(view, at, mtm);
+                    self.tell(EventPayload::Pan(PanEvent::Began));
+                }
+                way.drag(view, (moved.x as f32, moved.y as f32), mtm);
+            }
+            // A recognizer that was switched off reports once more.
+            UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled if way.is_held() => {
+                let velocity = super::velocity::release_velocity(view)
+                    .unwrap_or_else(|| pan.velocityInView(around.as_deref()));
+                let side = self.ivars().side;
+                let width = view.bounds().size.width.max(1.0) as f32;
+                let back = pan.state() == UIGestureRecognizerState::Ended
+                    && stack_back_commits((side * moved.x) as f32, (side * velocity.x) as f32, width);
+                way.let_go((velocity.x as f32, velocity.y as f32));
+                self.tell(if back {
+                    EventPayload::Swipe(SwipeDirection::Right)
+                } else {
+                    EventPayload::Pan(PanEvent::Ended { vx: 0.0, vy: 0.0 })
+                });
+                if !way.is_flying() {
+                    way.settle(view, mtm);
+                }
+            }
+            _ => {}
         }
     }
 

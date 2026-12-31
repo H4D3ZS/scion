@@ -52,6 +52,12 @@ destination, call `hero::morph("product-42", "detail")`; swap the keys on the wa
 back. The host flies position, scale and corner radius, and a flight interrupted
 half way turns round from where it is. On the web only position and scale fly.
 
+Between two screens of a router one call does both ways. The card has `.hero(key)`, its tap calls
+`hero::push(router, &key, Route::Place(id))`, and the picture at the top of the page has `.hero_of_page()`. The page
+grows out of the card; a drag from the leading edge (the system's back gesture on Android) takes it back as a card
+that follows the finger, and letting go lays it on the card it came from. With less motion, on the web, or when no such
+card is mounted, it is an ordinary push.
+
 ## Bars above the keyboard
 Lay the bar out at the bottom of the screen and put
 `.avoid_keyboard(KeyboardBehavior::PadBottom)` on the screen: it pads its bottom by

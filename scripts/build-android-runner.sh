@@ -64,6 +64,7 @@ SOURCES_SHA256="$(runner_sources_sha256)"
     "$RUNNER_DIR/src/dev/scion/runner/ScionNet.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionNotificationReceiver.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionNotifications.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionPage.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionPicks.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionPlugin.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionPlugins.java"

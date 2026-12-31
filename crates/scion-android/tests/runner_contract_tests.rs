@@ -160,9 +160,7 @@ fn java_declares_every_native_method_rust_exports() {
         assert!(exported.contains(method), "Java calls {method}, which Rust does not export");
     }
     for method in exported {
-        // The runner has no swipe or pan recognizers yet.
-        let unused = ["nativeDispatchSwipe", "nativeDispatchPan"].contains(&method);
-        assert!(unused || declared.contains(&method), "Java never calls {method}");
+        assert!(declared.contains(&method), "Java never calls {method}");
     }
 }
 

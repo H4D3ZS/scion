@@ -840,6 +840,12 @@ public final class ScionHost extends ContextWrapper {
         ensureVsync();
     }
 
+    /** Tells a screen that a finger takes it back (phase 0), or has let it go again (2). */
+    void dispatchPan(long handlerId, int phase) {
+        nativeDispatchPan(handlerId, phase, 0f, 0f, 0f, 0f);
+        ensureVsync();
+    }
+
     /** Called by {@link ScionViewMounter} on every scroll change (offsets in dp). */
     void dispatchScroll(long handlerId, float x, float y) {
         nativeDispatchScroll(handlerId, x, y);
@@ -1982,6 +1988,8 @@ public final class ScionHost extends ContextWrapper {
     public native void nativeDispatchScrollMotion(long nodeId, float x, float y);
 
     public native void nativeDispatchSwipe(long handlerId, int directionCode);
+
+    public native void nativeDispatchPan(long handlerId, int phase, float dx, float dy, float vx, float vy);
 
     public native void nativeDispatchNavigation(long handlerId, int phase, String url);
 

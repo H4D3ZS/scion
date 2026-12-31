@@ -638,3 +638,91 @@ fn a_pick_that_failed_is_not_told_as_a_cancel() {
     files.push(("dev/scion/runner/ScionPicks.java", &picks));
     run_harness("picks", &files);
 }
+
+/// A page that grows out of a card is worked out in Rust for iOS and in Java for Android. Both have to draw it the same way.
+#[test]
+fn a_page_is_drawn_in_java_as_it_is_in_rust() {
+    use scion_layout::motion::page::{PageFlight, PagePose, PAGE_SPRING, hand_over};
+
+    let numbers = |pose: PagePose| {
+        let [left, top, width, height] = pose.seen;
+        vec![pose.scale, pose.x, pose.y, left, top, width, height, pose.radius]
+    };
+    let list = |values: &[f32]| values.iter().map(|v| format!("{v:?}f")).collect::<Vec<_>>().join(", ");
+    let size = (1170.0, 2532.0);
+    let (picture, card) = ([0.0, -90.0, 1170.0, 1260.0], [72.0, 1500.0, 480.0, 660.0]);
+    let open = PagePose::open(size);
+    let on_card = PagePose::on_card(size, Some(picture), card, 60.0);
+    let held = open.dragged(size, (30.0, 900.0), (200.0, 40.0));
+    let flight = PageFlight::new(held, on_card, PAGE_SPRING, (900.0, 1200.0), true);
+    let ([left, top, width, height], radius) = held.mask(size);
+    let (seen, under) = hand_over(0.9);
+    let size_and = |rest: &str| format!("{}, {rest}", list(&[size.0, size.1]));
+    let array = |values: &[f32]| format!("new float[] {{{}}}", list(values));
+
+    let cases = [
+        ("open", format!("ScionPage.Pose.open({})", list(&[size.0, size.1])), numbers(open)),
+        (
+            "on the card",
+            format!("ScionPage.Pose.onCard({})", size_and(&format!("{}, {}, 60f", array(&picture), array(&card)))),
+            numbers(on_card),
+        ),
+        (
+            "without a picture",
+            format!("ScionPage.Pose.onCard({})", size_and(&format!("null, {}, 60f", array(&card)))),
+            numbers(PagePose::on_card(size, None, card, 60.0)),
+        ),
+        ("held", format!("ScionPage.Pose.dragged({}, {}, 30f, 900f, 200f, 40f, 1f)", array(&numbers(open)), list(&[size.0, size.1])), numbers(held)),
+        ("away", format!("ScionPage.Pose.away({}, {})", array(&numbers(held)), list(&[size.0, size.1])), numbers(held.away(size))),
+        (
+            "past the card",
+            format!("ScionPage.Pose.toward({}, {}, 1.02f)", array(&numbers(held)), array(&numbers(on_card))),
+            numbers(held.toward(on_card, 1.02)),
+        ),
+        (
+            "mask",
+            format!("ScionPage.Pose.mask({}, {})", array(&numbers(held)), list(&[size.0, size.1])),
+            vec![left, top, left + width, top + height, radius],
+        ),
+        (
+            "launch",
+            format!("new float[] {{ScionPage.Pose.launch({}, {}, 900f, 1200f)}}", array(&numbers(held)), array(&numbers(on_card))),
+            vec![flight.launch],
+        ),
+        ("hand over", "ScionPage.Pose.handOver(0.9f)".to_owned(), vec![seen, under]),
+    ];
+    let checks: String = cases
+        .iter()
+        .map(|(name, call, expected)| format!("        same(\"{name}\", {call}, {});\n", array(expected)))
+        .collect();
+
+    let source = runner("ScionPage");
+    let (_, pose) = source.split_once("    static final class Pose {\n").expect("the arithmetic");
+    let pose = pose.split_once("\n    }\n").expect("its end").0;
+    let page = format!("package dev.scion.runner; final class ScionPage {{ static final class Pose {{\n{pose}\n}} }}");
+    let harness = format!(
+        r#"
+package dev.scion.runner;
+public class Harness {{
+    static void same(String what, float[] is, float[] should) {{
+        if (is.length != should.length) throw new AssertionError(what + ": " + is.length);
+        for (int i = 0; i < is.length; i++) {{
+            if (!(Math.abs(is[i] - should[i]) < 0.02f)) throw new AssertionError(what + " " + i + ": " + is[i] + ", not " + should[i]);
+        }}
+    }}
+    public static void main(String[] args) {{
+{checks}        System.out.println("OK");
+    }}
+}}
+"#
+    );
+    run_harness("page", &[("dev/scion/runner/ScionPage.java", &page), ("dev/scion/runner/Harness.java", &harness)]);
+
+    let mounter = runner("ScionViewMounter");
+    for line in [
+        format!("PAGE_RESPONSE = {:.2}f;", PAGE_SPRING.response),
+        format!("PAGE_DAMPING = {:.2}f;", PAGE_SPRING.damping_ratio),
+    ] {
+        assert!(mounter.contains(&line), "{line}");
+    }
+}

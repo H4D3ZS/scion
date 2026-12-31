@@ -1,5 +1,5 @@
 # What a hand does to an app, a page for each: `scion dev --once --platform ios --dir <here>`, and the page as its first
-# argument. A workspace of its own: no build and no gate step compiles it.
+# argument, or none for a list of them. `scripts/android-gestures.sh` goes through them on an Android emulator. A workspace of its own: no build and no gate step compiles it.
 [package]
 name = "gestures"
 version = "0.0.0"
@@ -7,6 +7,9 @@ edition = "2024"
 publish = false
 
 [workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 scion = { package = "scion-framework", path = "../../../../scion" }

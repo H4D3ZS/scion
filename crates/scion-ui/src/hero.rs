@@ -16,13 +16,26 @@
 //! // close: open.set(false); hero::morph("lightbox", &format!("photo-{i}"));
 //! ```
 //!
+//! # A page that opens out of a card
+//!
+//! Between two screens of a router, [`push`] does both ends: the page grows out of the card that was touched, a finger from
+//! the leading edge takes it back as a card that follows it, and letting go lays it on the place it came from. The page only
+//! says which of its pictures is the card's:
+//!
+//! ```ignore
+//! poster.hero(format!("place-{id}")).on_tap(move || { hero::push(router, &format!("place-{id}"), Route::Place(id)); });
+//! // and at the top of the page
+//! cx.image(photo).height(Dimension::Px(420.0)).hero_of_page();
+//! ```
+//!
 //! Keys map to the most recently mounted node, so rebuilds re-register automatically.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use scion_core::{NodeBuilder, NodeId};
 use scion_layout::motion::{MotionKind, Spring};
+use scion_router::{Route, Router};
 
 use crate::motion;
 
@@ -34,18 +47,31 @@ pub const HERO_SPRING: Spring = Spring {
 
 thread_local! {
     static HEROES: RefCell<HashMap<String, NodeId>> = RefCell::new(HashMap::new());
+    /// The card that the push under way opens its page from.
+    static OPENS_FROM: Cell<Option<NodeId>> = const { Cell::new(None) };
+    /// The picture that the page being built shares with its card.
+    static PICTURE: Cell<Option<NodeId>> = const { Cell::new(None) };
 }
 
 /// Registers hero keys on a [`NodeBuilder`].
 pub trait Heroic<'a> {
     /// Makes this node the hero end named `key` (replacing any earlier node with that key).
     fn hero(self, key: impl Into<String>) -> Self;
+
+    /// Makes this node the picture of the page that a card opened with [`push`] shows too. The first one a page has counts.
+    fn hero_of_page(self) -> Self;
 }
 
 impl<'a> Heroic<'a> for NodeBuilder<'a> {
     fn hero(self, key: impl Into<String>) -> Self {
         let id = self.id();
         HEROES.with(|h| h.borrow_mut().insert(key.into(), id));
+        self
+    }
+
+    fn hero_of_page(self) -> Self {
+        let id = self.id();
+        PICTURE.with(|picture| picture.set(picture.get().or(Some(id))));
         self
     }
 }
@@ -76,6 +102,27 @@ pub fn morph_nodes(from: NodeId, to: NodeId, spring: Spring) {
     if from != to {
         motion::play(to, MotionKind::Hero { from, spring });
     }
+}
+
+/// Pushes `route`, whose page grows out of the card named `card` and goes back into it.
+///
+/// Returns `false` when no such card is mounted. The page is pushed all the same, the way every other is. So it is where the
+/// host plays no motion or the user asked for less.
+pub fn push<R: Route>(router: Router<R>, card: &str, route: R) -> bool {
+    let card = node(card);
+    OPENS_FROM.with(|from| from.set(card));
+    router.push(route);
+    card.is_some()
+}
+
+/// The card of the push under way, for the host of the router.
+pub(crate) fn take_card() -> Option<NodeId> {
+    OPENS_FROM.with(Cell::take)
+}
+
+/// The picture of the page that was built since the last call, for the host of the router.
+pub(crate) fn take_picture() -> Option<NodeId> {
+    PICTURE.with(Cell::take)
 }
 
 #[cfg(test)]

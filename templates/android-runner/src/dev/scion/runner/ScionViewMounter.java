@@ -459,10 +459,25 @@ public final class ScionViewMounter {
         // A visible predictive-back screen commits by delivering its Swipe handler.
         View back = predictiveBackView();
         if (back != null) {
-            Long handler = swipeHandlers.get(predictiveBackId);
-            resetPredictiveBack(back, true);
+            final long id = predictiveBackId;
+            Long handler = swipeHandlers.get(id);
+            final ScionPage page = pages.get(id);
+            backTold = false;
+            if (page == null) {
+                resetPredictiveBack(back, true);
+            } else {
+                page.letGo();
+            }
             if (handler != null) {
                 activity.dispatchSwipe(handler, 1);
+                if (page != null) {
+                    // The app may have stayed where it is: then nothing has sent the page on its way.
+                    back.postDelayed(() -> {
+                        if (pages.get(id) == page && !page.isFlying() && !page.isHeld()) {
+                            page.settle(PAGE_RESPONSE, PAGE_DAMPING);
+                        }
+                    }, 100);
+                }
                 return true;
             }
         }
@@ -1550,6 +1565,9 @@ public final class ScionViewMounter {
             }
             case 6: { // animate transform
                 v.animate().cancel();
+                if (pages.containsKey(id)) {
+                    pages.get(id).finish();
+                }
                 if (f[5] <= 0f) {
                     v.setTranslationX(f[0] * density);
                     v.setTranslationY(f[1] * density);
@@ -1638,6 +1656,29 @@ public final class ScionViewMounter {
                 hero(id, v, aux, f[0], f[1]);
                 break;
             }
+            case 23: { // page out of card `aux`, which shows the page's picture `aux2`; f = {response, damping}
+                View card = views.get(aux);
+                if (card == null) {
+                    break;
+                }
+                Float corners = cornerRadii.get(aux);
+                float radius = corners != null ? corners * density : 0f;
+                ScionPage before = pages.remove(id);
+                if (before != null) {
+                    before.detach();
+                }
+                ScionPage page = new ScionPage(this, v, card, views.get(aux2), radius, density);
+                pages.put(id, page);
+                page.openOut(f[0], f[1]);
+                break;
+            }
+            case 24: { // the page goes back into its card
+                ScionPage page = pages.get(id);
+                if (page != null) {
+                    page.close(f[0], f[1]);
+                }
+                break;
+            }
             case 15: { // touch feedback: raw = {style, color}
                 applyTouchFeedback(id, v, raw[0], raw[1]);
                 break;
@@ -1648,6 +1689,7 @@ public final class ScionViewMounter {
             }
             case 17: { // predictive back (system gesture progress drives the transform)
                 predictiveBackId = id;
+                backTells = raw[0] != 0;
                 break;
             }
             case 20: { // end back gesture
@@ -1717,7 +1759,7 @@ public final class ScionViewMounter {
      * closed-form spring as {@code scion_layout::motion::spring_state} (and iOS), so an
      * interrupted flight's live rect and velocity are exact and a reversal carries momentum.
      */
-    private static final class HeroFlight {
+    static final class HeroFlight {
         long startedMs;
         float[] from;
         float[] to;
@@ -1888,6 +1930,16 @@ public final class ScionViewMounter {
     private final HashMap<Long, long[]> anchors = new HashMap<>();
     private final HashMap<Long, Float> anchorGaps = new HashMap<>();
     private long predictiveBackId;
+    /** Whether the screen is the top of a stack, and hears that a finger takes it back; and whether it has heard. */
+    private boolean backTells;
+    private boolean backTold;
+    private float backFromX;
+    private float backFromY;
+    /** The pages that grew out of a card. */
+    private final HashMap<Long, ScionPage> pages = new HashMap<>();
+    /** scion_layout::motion::page::PAGE_SPRING. */
+    private static final float PAGE_RESPONSE = 0.40f;
+    private static final float PAGE_DAMPING = 0.92f;
 
     /** scion_layout::motion::rubber_band. */
     private static float rubberBand(float overshoot, float limit) {
@@ -2115,10 +2167,36 @@ public final class ScionViewMounter {
         return v != null && v.isShown() ? v : null;
     }
 
+    /** A finger takes the screen at a point of the window. */
+    public void predictiveBackStarted(float x, float y) {
+        backFromX = x;
+        backFromY = y;
+        backTold = false;
+    }
+
+    /** Has the screen show the one beneath it, once for each gesture. */
+    private void tellBackStarted() {
+        Long handler = swipeHandlers.get(predictiveBackId);
+        if (backTells && !backTold && handler != null) {
+            backTold = true;
+            activity.dispatchPan(handler, 0);
+        }
+    }
+
     /** Android 14 system back progress (0..1) applied to the visible predictive-back screen. */
-    public void predictiveBackProgress(float progress) {
+    public void predictiveBackProgress(float progress, float x, float y) {
         View v = predictiveBackView();
         if (v == null) {
+            return;
+        }
+        tellBackStarted();
+        ScionPage page = pages.get(predictiveBackId);
+        // A back button has a progress too, but no finger.
+        if (page != null && !Float.isNaN(x) && !Float.isNaN(y)) {
+            if (!page.isHeld()) {
+                page.take(backFromX, backFromY);
+            }
+            page.drag(x, y, x - backFromX, y - backFromY);
             return;
         }
         float p = Math.max(0f, Math.min(1f, progress));
@@ -2140,8 +2218,20 @@ public final class ScionViewMounter {
     /** Springs the predictive-back screen home (cancelled gesture, or after committing). */
     public void predictiveBackCancelled() {
         View v = predictiveBackView();
-        if (v != null) {
+        if (v == null) {
+            return;
+        }
+        ScionPage page = pages.get(predictiveBackId);
+        if (page != null && page.isHeld()) {
+            page.letGo();
+            page.settle(PAGE_RESPONSE, PAGE_DAMPING);
+        } else {
             resetPredictiveBack(v, false);
+        }
+        Long handler = swipeHandlers.get(predictiveBackId);
+        if (backTold && handler != null) {
+            backTold = false;
+            activity.dispatchPan(handler, 2);
         }
     }
 
@@ -2846,6 +2936,10 @@ public final class ScionViewMounter {
         glass.remove(id);
         natives.forget(id);
         swipeHandlers.remove(id);
+        ScionPage page = pages.remove(id);
+        if (page != null) {
+            page.detach();
+        }
         anchors.remove(id);
         anchorGaps.remove(id);
         if (predictiveBackId == id) {

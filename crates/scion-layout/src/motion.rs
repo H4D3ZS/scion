@@ -11,6 +11,8 @@
 //! The queue is per-thread (the UI thread) and lives here because every mounter and the facade
 //! already depend on `scion-layout`; no `scion-core` protocol change is involved.
 
+pub mod page;
+
 use std::cell::{Cell, RefCell};
 
 use scion_core::{
@@ -502,6 +504,26 @@ pub enum MotionKind {
         /// Spring curve.
         spring: Spring,
     },
+    /// A page grows out of `card`, the view on the screen beneath that opened it: at first only `picture`, a view of the page,
+    /// is seen, lying on the card and cut to its shape, and from there the page opens to its own size ([`page`]). The card
+    /// hides meanwhile.
+    ///
+    /// The host keeps both, and the back gesture of the node ([`Self::BackGesture`]) then has the page follow the finger as a
+    /// card instead of sliding it off the screen.
+    OpenFrom {
+        /// The view that was touched.
+        card: NodeId,
+        /// The picture in the page that the card shows too. `None`: the page flies as a whole.
+        picture: Option<NodeId>,
+        /// Spring curve.
+        spring: Spring,
+    },
+    /// The way back of [`Self::OpenFrom`], from wherever the page is and as fast as the finger let it go. A card that is no
+    /// longer on the screen has the page fade where it is.
+    CloseInto {
+        /// Spring curve.
+        spring: Spring,
+    },
     /// Touch-origin feedback: every touch-down plays `style` from the finger's exact local
     /// `(x, y)` in `color` (ripple ink, active ring, or bloom highlight). Attached once; runs
     /// natively with no Rust round trip and never consumes the touch.
@@ -733,7 +755,9 @@ fn reduce(node: NodeId, kind: MotionKind) -> Option<MotionKind> {
         | MotionKind::Shake
         | MotionKind::Pulse { .. }
         | MotionKind::RollText { .. }
-        | MotionKind::Hero { .. } => {
+        | MotionKind::Hero { .. }
+        | MotionKind::OpenFrom { .. }
+        | MotionKind::CloseInto { .. } => {
             return None;
         }
         // The picture stays put. The bar still has to appear: it holds the title of the screen, and

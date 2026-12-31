@@ -153,7 +153,7 @@ fn spring_animate(
     }
 }
 
-fn keyframes(key_path: &str, values: &[f64], key_times: &[f64], duration: f64) -> Retained<CAKeyframeAnimation> {
+pub(super) fn keyframes(key_path: &str, values: &[f64], key_times: &[f64], duration: f64) -> Retained<CAKeyframeAnimation> {
     let anim = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str(key_path)));
     let vals = number_array(values);
     // SAFETY: `values` is an NSArray of NSNumber, valid for scalar key paths.
@@ -492,6 +492,9 @@ impl IosMounter {
                 let Some(view) = self.views.get(&id).cloned() else {
                     return;
                 };
+                if let Some(way) = self.back_controllers.get(&id).and_then(|back| back.way()) {
+                    way.finish(&view);
+                }
                 if spring.is_instant() {
                     // An animation still running would go on adding its rest to the new pose.
                     view.layer().removeAllAnimations();
@@ -588,6 +591,23 @@ impl IosMounter {
                 }
             }
             MotionKind::Hero { from, spring } => self.hero(id, from, spring),
+            MotionKind::OpenFrom { card, picture, spring } => {
+                let Some((page, card)) = self.views.get(&id).cloned().zip(self.views.get(&card).cloned()) else {
+                    return;
+                };
+                let picture = picture.and_then(|id| self.views.get(&id).cloned());
+                let way = super::page::Way::new(&page, card, picture, spring);
+                if let Some(controller) = self.back_controller(id) {
+                    controller.set_way(way.clone());
+                }
+                way.open_out(&page, self.mtm);
+            }
+            MotionKind::CloseInto { spring } => {
+                let way = self.back_controllers.get(&id).and_then(|back| back.way());
+                if let Some((page, way)) = self.views.get(&id).zip(way) {
+                    way.close(page, spring, self.mtm);
+                }
+            }
             MotionKind::TouchFeedback { style, color } => self.attach_feedback(id, style, color),
             MotionKind::RubberBand { horizontal, limit, spring } => {
                 if let Some(view) = self.views.get(&id).cloned() {

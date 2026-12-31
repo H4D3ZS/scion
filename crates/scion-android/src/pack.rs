@@ -2456,6 +2456,19 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[1] = spring.damping_ratio;
                 14
             }
+            MotionKind::OpenFrom { card, picture, spring } => {
+                aux = node_id_to_i32_pair(*card);
+                // No picture is the page itself.
+                aux2 = node_id_to_i32_pair(picture.unwrap_or(cmd.node));
+                f[0] = spring.response;
+                f[1] = spring.damping_ratio;
+                23
+            }
+            MotionKind::CloseInto { spring } => {
+                f[0] = spring.response;
+                f[1] = spring.damping_ratio;
+                24
+            }
             MotionKind::TouchFeedback { style, color } => {
                 aux = (style.code(), *color as i32);
                 15
@@ -2469,7 +2482,12 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
             }
             // A card is pulled down on iOS. Here the system's back gesture closes it, as it does any
             // screen, and the runner has to know that there is one to close.
-            MotionKind::PredictiveBack | MotionKind::BackGesture { .. } | MotionKind::DismissGesture { .. } => 17,
+            // The one of a stack is told when a finger takes it, so that it shows the screen under it.
+            MotionKind::BackGesture { .. } | MotionKind::DismissGesture { .. } => {
+                aux.0 = 1;
+                17
+            }
+            MotionKind::PredictiveBack => 17,
             MotionKind::EndBackGesture => 20,
             MotionKind::Anchor { anchor, gap } => {
                 aux = node_id_to_i32_pair(*anchor);
@@ -3169,6 +3187,26 @@ mod motion_wire_tests {
         assert_eq!(batch.opcodes, vec![OP_MOTION, 3, 5, 14, -1, 7, 11, 0, 0]);
         assert_eq!(&batch.floats[..2], &[Spring::sheet().response, Spring::sheet().damping_ratio]);
         assert_eq!(unpack_batch(&batch).expect("decodes"), vec![]);
+    }
+
+    #[test]
+    fn a_page_knows_the_card_it_came_from_and_its_picture() {
+        let (page, card, picture) = (node_id_from_i32_pair(3, 5), node_id_from_i32_pair(7, 11), node_id_from_i32_pair(9, 13));
+        let spring = Spring::sheet();
+        let mut batch = PackedBatch::default();
+        let command = |kind| MotionCommand { node: page, kind, haptic: None };
+        pack_motions(
+            &mut batch,
+            &[
+                command(MotionKind::OpenFrom { card, picture: Some(picture), spring }),
+                command(MotionKind::OpenFrom { card, picture: None, spring }),
+                command(MotionKind::CloseInto { spring }),
+            ],
+        );
+        assert_eq!(batch.opcodes[..9], [OP_MOTION, 3, 5, 23, -1, 7, 11, 9, 13]);
+        assert_eq!(batch.opcodes[9..18], [OP_MOTION, 3, 5, 23, -1, 7, 11, 3, 5]);
+        assert_eq!(batch.opcodes[18..], [OP_MOTION, 3, 5, 24, -1, 0, 0, 0, 0]);
+        assert_eq!(&batch.floats[..2], &[spring.response, spring.damping_ratio]);
     }
 
     #[test]

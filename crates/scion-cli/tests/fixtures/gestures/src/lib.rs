@@ -1,9 +1,10 @@
-//! Zoom, a row that is dragged to another place, a card that grows, and a figure that rolls. Each says what it does in a text,
+//! Zoom, a row that is dragged to another place, a card that grows, a card that opens into a page, and a figure that rolls. Each says what it does in a text,
 //! so that what a finger did can be read off the screen as well as seen.
 
 use scion::prelude::*;
 use scion::scion_core::{ImageSource, SpringConfig, ZoomMotionConfig};
 use scion::scion_ui::gestures::{ReorderableList, zoomable_image};
+use scion::scion_ui::hero::{self, Heroic};
 use scion::scion_ui::motion::{MotionModifiers, animated_counter};
 
 #[path = "../../../../../../benchmarks/perf/app/src/png.rs"]
@@ -11,16 +12,22 @@ mod png;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
+    /// The others, by name.
+    All,
     Zoom,
     Reorder,
     Grow,
     Counter,
     /// Rows of a text and a button, which give way by themselves.
     Rows,
+    /// Cards that open into pages, and pages that a finger takes back into them.
+    Cards,
+    Place(usize),
 }
 
 impl Page {
-    const ALL: [Self; 5] = [Self::Zoom, Self::Reorder, Self::Grow, Self::Counter, Self::Rows];
+    const ALL: [Self; 8] =
+        [Self::All, Self::Zoom, Self::Reorder, Self::Grow, Self::Counter, Self::Rows, Self::Cards, Self::Place(0)];
 }
 
 impl Route for Page {
@@ -29,6 +36,9 @@ impl Route for Page {
     }
 
     fn from_route_id(id: &str) -> Option<Self> {
+        if let Some(place) = id.strip_prefix("Place(").and_then(|rest| rest.strip_suffix(')')) {
+            return place.parse().ok().map(Self::Place);
+        }
         Self::ALL.into_iter().find(|page| page.route_id() == id)
     }
 
@@ -40,20 +50,38 @@ impl Route for Page {
 pub fn build_app(rt: &mut Runtime) {
     rt.build(|cx| {
         let asked = std::env::args().nth(1).and_then(|id| Page::from_route_id(&id));
-        let router = Router::create_with_tabs(cx, vec![asked.unwrap_or(Page::Zoom)]);
-        RouterHost::new(router).mount(cx, screen);
+        let router = Router::create_with_tabs(cx, vec![asked.unwrap_or(Page::All)]);
+        RouterHost::new(router).mount(cx, move |cx, page| screen(cx, router, page));
     });
 }
 
-fn screen(cx: &mut UiContext<'_>, page: &Page) {
+scion::android_entry!(build_app);
+
+fn screen(cx: &mut UiContext<'_>, router: Router<Page>, page: &Page) {
     let theme = Theme::light();
     match page {
+        Page::All => all(cx, router, theme),
         Page::Zoom => zoom(cx, theme),
         Page::Reorder => reorder(cx, theme),
-        Page::Grow => PageScaffold::new(theme).mount(cx, |cx| grow(cx, theme)),
-        Page::Counter => PageScaffold::new(theme).mount(cx, |cx| counter(cx, theme)),
-        Page::Rows => PageScaffold::new(theme).mount(cx, |cx| rows(cx, theme)),
-    };
+        Page::Grow => page_of(cx, theme, grow),
+        Page::Counter => page_of(cx, theme, counter),
+        Page::Rows => page_of(cx, theme, rows),
+        Page::Cards => cards(cx, router, theme),
+        Page::Place(place) => place_page(cx, router, *place, theme),
+    }
+}
+
+fn all(cx: &mut UiContext<'_>, router: Router<Page>, theme: Theme) {
+    PageScaffold::new(theme).mount(cx, move |cx| {
+        for page in &Page::ALL[1..7] {
+            let page = page.clone();
+            button(cx, &page.route_id(), ButtonVariant::Secondary, theme).on_tap(move || router.push(page.clone()));
+        }
+    });
+}
+
+fn page_of(cx: &mut UiContext<'_>, theme: Theme, content: fn(&mut UiContext<'_>, Theme)) {
+    PageScaffold::new(theme).mount(cx, |cx| content(cx, theme));
 }
 
 fn zoom(cx: &mut UiContext<'_>, theme: Theme) {
@@ -149,4 +177,58 @@ fn rows(cx: &mut UiContext<'_>, theme: Theme) {
         .gap(theme.m)
         .width(Dimension::Percent(100.0));
     }
+}
+
+/// Two columns, so that cards lie at both sides, and enough of them that some are scrolled half away.
+fn cards(cx: &mut UiContext<'_>, router: Router<Page>, theme: Theme) {
+    PageScaffold::new(theme).mount(cx, move |cx| {
+        cx.text("Places").text_style(TextStyle::title(theme));
+        cx.auto_grid(150.0, move |cx| {
+            for place in 0..12 {
+                let key = format!("place-{place}");
+                cx.zstack(move |cx| {
+                    cx.image(ImageSource::Bytes(png::photo(place as u32 % 5 + 1, 256)))
+                        .content_mode(ContentMode::Cover)
+                        .a11y_hidden(true)
+                        .width(Dimension::Percent(100.0))
+                        .height(Dimension::Percent(100.0));
+                    cx.text(TRIPS[place % TRIPS.len()]).text_style(TextStyle::body(theme).color(0xFFFF_FFFF));
+                })
+                .height(Dimension::Px(200.0))
+                .corner_radius(theme.radius_card)
+                .a11y_label(format!("{} {}", TRIPS[place % TRIPS.len()], place + 1))
+                .a11y_role(A11yRole::Button)
+                .interactive_press()
+                .hero(key.clone())
+                .on_tap(move || {
+                    hero::push(router, &key, Page::Place(place));
+                });
+            }
+        })
+        .gap(theme.m);
+    });
+}
+
+fn place_page(cx: &mut UiContext<'_>, router: Router<Page>, place: usize, theme: Theme) {
+    cx.scroll_view(ScrollAxis::Vertical, move |cx| {
+        cx.image(ImageSource::Bytes(png::photo(place as u32 % 5 + 1, 256)))
+            .content_mode(ContentMode::Cover)
+            .a11y_label("A pattern")
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Px(420.0))
+            .hero_of_page();
+        cx.vstack(move |cx| {
+            cx.text(TRIPS[place % TRIPS.len()]).text_style(TextStyle::title(theme));
+            cx.text("Drag from the left edge: the page follows the finger, and goes into its card.")
+                .text_style(TextStyle::body(theme));
+            button(cx, "Back", ButtonVariant::Secondary, theme).on_tap(move || {
+                router.pop();
+            });
+        })
+        .gap(theme.m)
+        .padding(Theme::inset(theme.m));
+    })
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Percent(100.0))
+    .background(theme.surface);
 }

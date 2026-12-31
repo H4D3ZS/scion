@@ -322,6 +322,9 @@ impl Tactile {
                     ],
                 );
             }
+            // The browser's page is simply there, and its own back button takes it away.
+            MotionKind::OpenFrom { .. } => actions.push(HostAction::Unplayed { kind: "OpenFrom" }),
+            MotionKind::CloseInto { .. } => actions.push(HostAction::Unplayed { kind: "CloseInto" }),
             MotionKind::PredictiveBack => actions.push(HostAction::Unplayed { kind: "PredictiveBack" }),
             MotionKind::BackGesture { .. } => actions.push(HostAction::Unplayed { kind: "BackGesture" }),
             MotionKind::DismissGesture { .. } => actions.push(HostAction::Unplayed { kind: "DismissGesture" }),

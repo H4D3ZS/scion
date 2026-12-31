@@ -19,6 +19,7 @@ mod hero;
 mod menus;
 pub(crate) mod motion;
 mod native;
+mod page;
 mod pickers;
 mod progress;
 pub(crate) mod shader;
