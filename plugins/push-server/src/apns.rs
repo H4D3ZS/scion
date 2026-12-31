@@ -24,7 +24,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{LINK, MESSAGE, Next, Refused, Request, pkcs8, signed, unsigned, within_limit};
+use crate::{LINK, MESSAGE, Next, Refused, Request, one_line_each, pkcs8, renewed, signed, unsigned, within_limit};
 
 /// Which of Apple's two services a token is from. The app says it with the token (`DeviceToken::service`);
 /// never find out by trying, because Apple disconnects who sends to the wrong one often.
@@ -54,7 +54,7 @@ pub struct Key {
     made: Option<(u64, String)>,
 }
 
-/// Apple refuses a token after an hour, and one that is made anew more often than every 20 minutes.
+/// Apple refuses a token after an hour.
 const RENEW_SECS: u64 = 50 * 60;
 
 impl Key {
@@ -87,9 +87,15 @@ impl Key {
         Ok(token)
     }
 
-    /// Forgets the token, after [`Next::Renew`].
-    pub fn renew(&mut self) {
-        self.made = None;
+    /// What to do after [`Next::Renew`] for a request that had the token `refused`: [`Next::Renew`] is to send it again
+    /// with [`Self::bearer`], which is a new token if nobody has renewed it since, and [`Next::Stop`] that a token made a
+    /// moment ago is too old for Apple.
+    pub fn renew(&mut self, refused: &str, now: u64) -> Next {
+        let next = renewed(self.made.as_ref().map(|(at, token)| (*at, token.as_str())), refused, now);
+        if next == Next::Renew && self.made.as_ref().is_some_and(|(_, token)| token == refused) {
+            self.made = None;
+        }
+        next
     }
 }
 
@@ -334,7 +340,7 @@ impl Push {
         Ok(Request {
             method: "POST",
             url: format!("https://{}/3/device/{token}", self.environment.host()),
-            headers,
+            headers: one_line_each(headers)?,
             body: within_limit(self.payload(id)?.to_string())?,
         })
     }
@@ -441,6 +447,25 @@ mod tests {
         assert!(matches!(Key::new("-----BEGIN RSA PRIVATE KEY-----", "a", "b"), Err(Refused::Key(_))));
     }
 
+    /// One message to a hundred phones, and the token ran out: a hundred answers say so.
+    #[test]
+    fn a_hundred_refusals_make_one_new_token_and_a_fresh_one_that_is_refused_ends_it() {
+        let (mut key, _) = key();
+        let old = key.bearer(1000).unwrap();
+        let now = 1000 + RENEW_SECS - 1;
+        let made: std::collections::BTreeSet<String> = (0..100)
+            .map(|_| {
+                assert_eq!(key.renew(&old, now), Next::Renew);
+                key.bearer(now).unwrap()
+            })
+            .collect();
+        assert_eq!(made.len(), 1);
+        // The clock of the server is an hour behind, so Apple takes none that it makes.
+        let fresh = key.bearer(now).unwrap();
+        assert!(matches!(key.renew(&fresh, now + 5), Next::Stop(why) if why.contains("clock")));
+        assert_eq!(key.bearer(now + 5).unwrap(), fresh, "and it makes no other one");
+    }
+
     #[test]
     fn an_alert_has_the_link_beside_aps_and_the_headers_of_its_kind() {
         let alert = Alert::new("On its way", "By 18:00").category("order").thread("order-42").link("shop://orders/42").changeable();
@@ -494,6 +519,10 @@ mod tests {
         let fine = push(Alert::new("a", "b"));
         assert!(fine.to("0f/../../x", "i", "j").is_err(), "a token is part of the address");
         assert!(fine.clone().collapse(&"x".repeat(65)).to("0f", "i", "j").is_err());
+        for id in ["", "a\r\nauthorization: bearer x", "a\nb", "a\0", "\u{e9}"] {
+            assert!(fine.to("0f", id, "j").is_err() && fine.to("0f", "i", id).is_err(), "{id:?} would be a header");
+            assert!(fine.clone().collapse(id).to("0f", "i", "j").is_err(), "{id:?} would be a header");
+        }
         assert!(push(Alert::new("", "")).to("0f", "i", "j").is_err());
         assert!(push(Alert::new("a", "b").data("aps", 1)).to("0f", "i", "j").is_err());
         assert!(matches!(push(Alert::new("a", "b".repeat(5000))).to("0f", "i", "j"), Err(Refused::TooLong(_))));

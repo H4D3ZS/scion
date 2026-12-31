@@ -20,7 +20,7 @@ use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{LINK, MESSAGE, Next, Refused, Request, pkcs8, signed, unsigned};
+use crate::{LINK, MESSAGE, Next, Refused, Request, one_line_each, pkcs8, renewed, signed, unsigned};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -47,6 +47,18 @@ pub struct Access {
     pub token: String,
     /// In seconds since 1970, a minute early.
     pub until: u64,
+    /// When it was read, in seconds since 1970.
+    pub made: u64,
+}
+
+impl Access {
+    /// What to do after [`Next::Renew`] for a request that had the token `refused`: [`Next::Renew`] is to send it again,
+    /// after a new [`Account::sign_in`] if `refused` is still this one, and [`Next::Stop`] that Google refuses a token that
+    /// it has just given.
+    #[must_use]
+    pub fn renew(&self, refused: &str, now: u64) -> Next {
+        renewed(Some((self.made, self.token.as_str())), refused, now)
+    }
 }
 
 impl std::fmt::Debug for Access {
@@ -98,13 +110,13 @@ impl Account {
 pub fn read_access(body: &str, now: u64) -> Result<Access, Refused> {
     let answer: Value = serde_json::from_str(body).unwrap_or_default();
     match (answer["access_token"].as_str(), answer["expires_in"].as_u64()) {
-        (Some(token), Some(secs)) => Ok(Access { token: token.to_owned(), until: now + secs.saturating_sub(60) }),
+        (Some(token), Some(secs)) => Ok(Access { token: token.to_owned(), until: now + secs.saturating_sub(60), made: now }),
         _ => Err(Refused::Wrong(format!("Google gave no access: {}", answer["error_description"].as_str().unwrap_or("no reason")))),
     }
 }
 
 /// Whom a message is for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Address {
     /// A Firebase installation id, which newer versions of the library give.
     Installation(String),
@@ -112,6 +124,17 @@ pub enum Address {
     Token(String),
     /// Everybody who subscribed to a topic.
     Topic(String),
+}
+
+/// Without the id or the token: either is what it takes to reach the phone.
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Installation(_) => f.write_str("Installation([redacted])"),
+            Self::Token(_) => f.write_str("Token([redacted])"),
+            Self::Topic(topic) => f.debug_tuple("Topic").field(topic).finish(),
+        }
+    }
 }
 
 /// One message, before it is addressed.
@@ -249,7 +272,7 @@ impl Message {
         Ok(Request {
             method: "POST",
             url: format!("https://fcm.googleapis.com/v1/projects/{}/messages:send", account.project_id),
-            headers: vec![("authorization", format!("Bearer {access}")), ("content-type", "application/json".to_owned())],
+            headers: one_line_each(vec![("authorization", format!("Bearer {access}")), ("content-type", "application/json".to_owned())])?,
             body: json!({ "message": message }).to_string(),
         })
     }
@@ -314,6 +337,11 @@ mod tests {
         let access = read_access(r#"{"access_token":"ya29","expires_in":3599}"#, 1000).unwrap();
         assert_eq!((access.token.as_str(), access.until), ("ya29", 4539));
         assert!(!format!("{access:?}").contains("ya29"));
+        assert_eq!(access.renew("ya28", 1100), Next::Renew, "another request has renewed it since");
+        assert_eq!(access.renew("ya29", 1000 + 30 * 60), Next::Renew);
+        assert!(matches!(access.renew("ya29", 1100), Next::Stop(_)), "Google refuses what it has just given");
+        let debug = format!("{:?} {:?} {:?}", Address::Installation("fid-1".into()), Address::Token("tok-1".into()), Address::Topic("news".into()));
+        assert!(!debug.contains("-1") && debug.contains("news"), "{debug}");
         assert!(read_access(r#"{"error":"invalid_grant","error_description":"Invalid JWT"}"#, 0).unwrap_err().to_string().contains("Invalid JWT"));
         assert!(Account::new(r#"{"project_info":{"project_id":"app"}}"#).is_err(), "the app's file is another one");
     }

@@ -9,6 +9,8 @@
 //! - [`apns`] and [`fcm`] build the requests and read the answers. **They send nothing**: use the HTTP client that
 //!   the server has. Apple takes HTTP/2 only.
 //! - [`Next`] is what to do after an answer. Two of Apple's delete a token and one that sounds like it does not.
+//! - After [`Next::Renew`], [`apns::Key::renew`] says whether a new token would help. Without it, one message to many phones makes a
+//!   token for each answer, which Apple refuses, and a server whose clock is wrong goes on for ever.
 //! - [`devices::Devices`] is which phone belongs to whom: a phone changes hands, and the messages must not follow.
 //!
 //! Both services answer that they *took* a message. Neither says here that anybody saw it.
@@ -67,7 +69,9 @@ pub enum Next {
         /// When the service learned it, in milliseconds since 1970. Apple says; Google does not.
         since_ms: Option<u64>,
     },
-    /// The access token is too old. Make a new one and send the same request again, at once.
+    /// The access token is too old. Ask [`apns::Key::renew`] or [`fcm::Access::renew`] with the one that was refused, and send
+    /// the same request again if the answer is this again. **Not without asking**: many answers of one minute are about one
+    /// token, and one that was made just now and is refused will be refused for ever.
     Renew,
     /// Send the same request again after so many seconds, and wait twice as long each time.
     Retry {
@@ -103,6 +107,33 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// Apple refuses a token that is made anew more often than this, and one that is younger is not too old: then the clock
+/// of the server is wrong, or the key.
+const RENEW_AT_MOST_SECS: u64 = 20 * 60;
+
+/// What to do when the token `refused`, which was used for a request, is too old. `made` is when the one in use was made,
+/// and what it is.
+fn renewed(made: Option<(u64, &str)>, refused: &str, now: u64) -> Next {
+    match made {
+        Some((at, token)) if token == refused && now.checked_sub(at).is_some_and(|age| age < RENEW_AT_MOST_SECS) => {
+            Next::Stop(format!(
+                "a token that is {} seconds old was refused as too old: the clock of this server is wrong, or the key",
+                now - at
+            ))
+        }
+        _ => Next::Renew,
+    }
+}
+
+/// The headers, if each is one line. An id that somebody else chose must not add a header of its own.
+fn one_line_each(headers: Vec<(&'static str, String)>) -> Result<Vec<(&'static str, String)>, Refused> {
+    let is_wrong = |value: &str| value.is_empty() || value.trim() != value || !value.bytes().all(|byte| (b' '..=b'~').contains(&byte));
+    if let Some((name, _)) = headers.iter().find(|(_, value)| is_wrong(value)) {
+        return Err(Refused::Wrong(format!("the header `{name}` is empty, or has a character that no header has")));
+    }
+    Ok(headers)
+}
 
 fn within_limit(body: String) -> Result<String, Refused> {
     if body.len() > MOST_BYTES { Err(Refused::TooLong(body.len())) } else { Ok(body) }
