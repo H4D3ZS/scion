@@ -3,13 +3,13 @@
 Twenty modules have native iOS and Android backends; none has a web backend. Opt in with `scion add` (never hand-edit Info.plist / AndroidManifest / PrivacyInfo — they are generated from `scion.toml` `[sdk]`):
 
 ```bash
-scion add camera photos location haptics push    # idempotent; --list shows all 20
+scion add camera photos location haptics notifications    # idempotent; --list shows all of them
 ```
 
 ```toml
 # scion.toml (written by `scion add`)
 [sdk]
-enabled = ["camera", "photos", "location", "haptics", "push"]
+enabled = ["camera", "photos", "location", "haptics", "notifications"]
 [sdk.usage]
 NSCameraUsageDescription = "Scan receipts."
 NSLocationWhenInUseUsageDescription = "Show nearby stores."
@@ -83,10 +83,10 @@ pub fn build_app(rt: &mut Runtime) {
 }
 ```
 
-Frameworks, permissions and a snippet per module: `website/.../guides/sdk-reference.mdx`. The 24 modules: `permissions`, `push`, `background_push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`, `background_tasks`, `transfers`, `app_group`.
+Frameworks, permissions and a snippet per module: `website/.../guides/sdk-reference.mdx`. The 25 modules: `permissions`, `notifications` (what the phone shows by itself; no entitlement), `push` (from a server; brings `notifications`), `background_push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`, `background_tasks`, `transfers`, `app_group`.
 
 Platform gaps:
-- Android returns an error: `camera::start_recording`, `share::share_file`, `transfers::start`, and `push::device_token` without the `fcm` plugin.
+- Android returns an error: `camera::start_recording`, and `push::device_token` without the `fcm` plugin.
 - Does nothing: Android `push::set_badge` and `video::set_muted`; iOS `set_brightness(None)`; Android `browser::dismiss`.
 - Android `browser::open` opens the default browser, and passcode fallback needs API 30.
 - `background_tasks`: name the function that registers handlers in `android_entry!(build_app, launch = on_launch)`, and list the identifiers for iOS under `[sdk.usage]` as `BGTaskSchedulerPermittedIdentifiers = ["..."]`. A handler has storage and the network, `push`, `app_group` and `filesystem`, and no signals. The iOS Simulator runs no tasks.

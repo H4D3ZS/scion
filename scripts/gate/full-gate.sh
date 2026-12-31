@@ -53,22 +53,22 @@ step python3 scripts/setup/test_acceptance.py
 step cargo clippy --workspace --all-targets --no-deps -- -D warnings
 # The last of the feature sets, added 2026-12-30: every `sdk-*` feature, `voice` and `background`. No lint had
 # compiled them, and the first time one did it found a deprecated call. A feature added to the crate goes here.
-IOS_SDK=sdk-permissions,sdk-push,sdk-background-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,sdk-app-group,sdk-transfers,voice,background
+IOS_SDK=sdk-permissions,sdk-notifications,sdk-push,sdk-background-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,sdk-app-group,sdk-transfers,voice,background
 # The third shows an iOS app in a window on this Mac (`scion dev --device mac`, `scion verify --native`).
 for t in aarch64-apple-ios-sim aarch64-apple-ios aarch64-apple-ios-macabi; do
   step cargo clippy -p scion-ios --target $t --all-targets --no-deps -- -D warnings
   # `motion-acceptance` was added on 2026-12-30: the review of candidate C3 found that no step compiled it.
-  for f in hot-reload ota hot-reload,ota devtools motion-acceptance $IOS_SDK; do step cargo clippy -p scion-ios --target $t --all-targets --features $f --no-deps -- -D warnings; done
+  for f in hot-reload ota hot-reload,ota devtools motion-acceptance sdk-notifications $IOS_SDK; do step cargo clippy -p scion-ios --target $t --all-targets --features $f --no-deps -- -D warnings; done
 done
 step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps -- -D warnings -A clippy::missing_const_for_thread_local
 # Added 2026-12-30: the line above compiles none of this crate's features, and an error behind one of them was
 # found only when they were turned on by hand. This one turns on every `sdk-*` feature and `background`.
 # A feature that is added to the crate has to be added here.
-step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps --features sdk-permissions,sdk-push,sdk-background-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,background -- -D warnings -A clippy::missing_const_for_thread_local
+step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps --features sdk-permissions,sdk-notifications,sdk-push,sdk-background-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,sdk-transfers,sdk-app-group,background -- -D warnings -A clippy::missing_const_for_thread_local
 # Added 2026-12-30 after the review of candidate C3: the features of this crate that the two lines above leave out.
 # `hot-reload` is what `scion dev` puts on a phone. With these, every feature of both hosts is in a lint step; the
 # `sdk-*` features are still only compiled together.
-for f in ota hot-reload devtools motion-acceptance voice; do step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps --features $f -- -D warnings -A clippy::missing_const_for_thread_local; done
+for f in ota hot-reload devtools motion-acceptance voice sdk-notifications; do step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps --features $f -- -D warnings -A clippy::missing_const_for_thread_local; done
 step cargo clippy -p scion-core -p scion-layout -p scion-wasm-abi -p scion-web -p hello-lippie-wasm -p scion-gallery-wasm -p scion-commerce-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings
 part  # The tests of the workspace.
 step python3 scripts/run-tests.py --min 1000 -- --workspace --no-fail-fast

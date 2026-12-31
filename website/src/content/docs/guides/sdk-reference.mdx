@@ -50,7 +50,8 @@ sdk::haptics::impact(sdk::haptics::ImpactStyle::Medium);
 | Module | `scion::sdk::` | iOS framework(s) | Android permission | Summary |
 | --- | --- | --- | --- | --- |
 | permissions | `permissions` | — | — | Unified runtime permission status/request |
-| push | `push` | UserNotifications | POST_NOTIFICATIONS | Local notifications; remote on iOS only (Android needs a transport you supply) |
+| notifications | `push` | UserNotifications | POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED | What the phone shows by itself, now or later, with buttons. No entitlement |
+| push | `push` | UserNotifications | POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED | What comes from a server, with `notifications`; Android needs the `fcm` plugin |
 | haptics | `haptics` | CoreHaptics | VIBRATE | Impact / notification / selection feedback |
 | secure-store | `secure_store` | Security | — | Keychain / Android KeyStore key-value |
 | filesystem | `filesystem` | — | — | App container dirs + std::fs helpers |
@@ -60,7 +61,7 @@ sdk::haptics::impact(sdk::haptics::ImpactStyle::Medium);
 | network | `network` | Network | ACCESS_NETWORK_STATE | Reachability + change subscriptions |
 | biometrics | `biometrics` | LocalAuthentication | USE_BIOMETRIC | Face ID / Touch ID / BiometricPrompt; passcode fallback needs Android API 30 |
 | location | `location` | CoreLocation | ACCESS_FINE/COARSE_LOCATION | One-shot + watched geolocation |
-| share | `share` | — | — | System share sheet; `share_file` is iOS only (Android returns an unavailable error) |
+| share | `share` | — | — | System share sheet, for a text, an address or a file |
 | browser | `browser` | SafariServices | — | In-app browser (SFSafariVC); Android opens the default browser |
 | system-ui | `system_ui` | — | — | Keep-awake, brightness, orientation, status bar |
 | document-picker | `document_picker` | UniformTypeIdentifiers | — | System document picker |
@@ -185,7 +186,7 @@ Some calls return an error on one platform, and some do nothing without telling 
 
 - **Android `camera::start_recording`** returns `SdkError::Unavailable` — Camera2 movie recording is not wired yet (photo capture, preview, torch, zoom, switch, and QR all work).
 - **Android `video` mute** (`video::set_muted`) is a **no-op** — `VideoView` exposes no direct mute; per-stream volume lands with the `MediaPlayer`-backed player in a later wave.
-- **Android local notifications** wait in an alarm of the system's, also over a restart. While the app is closed one may be up to ten minutes late, unless the app may set exact alarms.
+- **Android local notifications** wait in an alarm of the system's, also over a restart. While the app is closed Android puts one off to save the battery and names no limit, unless the app may set exact alarms.
 - **iOS remote push tokens** require a signed `.mobileprovision` with `aps-environment`; ad-hoc builds never get one.
 - **iOS default-build framework footprint:** a default app links **none** of `AVFoundation`, `Photos`, `PhotosUI`, `LocalAuthentication`, `SafariServices`, `Speech`, or `Network`. `otool -L` on a default binary does still show `UserNotifications`, `CoreLocation`, `CoreData`, `CloudKit`, and `CoreImage` — these are **base Apple-SDK reexports** surfaced by linking `UIKit`/`Foundation`, present with zero SDK features enabled, not introduced by any Scion SDK module (the `objc2-user-notifications` / `objc2-core-location` crates are optional and compiled only under `sdk-push`/`sdk-permissions` / `sdk-location`).
 - **Android biometrics** reports `Fingerprint` when any enrolled biometric can authenticate — the platform API hides the exact modality below `BiometricManager`.
