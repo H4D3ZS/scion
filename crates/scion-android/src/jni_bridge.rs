@@ -840,6 +840,10 @@ impl AndroidAppState {
         if event == LifecycleEvent::LowMemory {
             self.glyphs.clear();
         }
+        // The system ends the largest app in the background first.
+        if matches!(event, LifecycleEvent::LowMemory | LifecycleEvent::Background) {
+            self.layout.give_back();
+        }
         // Leaving the foreground stops the Choreographer callback, so the next frame after a
         // resume would otherwise carry the whole backgrounded gap as one `dt` and teleport every
         // live track. Re-base the clock instead.

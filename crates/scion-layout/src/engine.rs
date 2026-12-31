@@ -107,6 +107,24 @@ impl LayoutEngine {
         }
     }
 
+    /// Gives back what the largest screen there ever was needed. The next pass lays everything out once more and sends only what is
+    /// not where it was, which is nothing. For when memory is short, and for an app that nobody sees.
+    pub fn give_back(&mut self) {
+        self.taffy = TaffyTree::new();
+        self.taffy.disable_rounding();
+        self.scion_to_taffy = FastMap::default();
+        self.taffy_to_scion = FastMap::default();
+        for frames in [&mut self.last_frames, &mut self.last_relative_frames] {
+            frames.shrink_to_fit();
+        }
+        self.last_measure_keys = FastMap::default();
+        self.measured = FastMap::default();
+        self.asked = FastMap::default();
+        self.rows.clear();
+        self.let_break.clear();
+        self.last_window = None;
+    }
+
     /// Returns the number of nodes currently mirrored inside `TaffyTree`.
     #[inline]
     pub fn taffy_node_count(&self) -> usize {

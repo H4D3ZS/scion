@@ -111,7 +111,8 @@ struct MountedSnapshot {
 /// reactive [`Signal`] store, [`Viewport`] state, seekable [`VirtualClock`], and
 /// frame-diffing [`MutationOp`] emitter.
 pub struct Runtime {
-    nodes: SlotMap<NodeId, UiNode>,
+    /// Each in a block of its own: the table keeps the size of the largest screen there ever was, and a view is over a kilobyte.
+    nodes: SlotMap<NodeId, Box<UiNode>>,
     root: Option<NodeId>,
     signals: Rc<RefCell<SignalStore>>,
     stores: Rc<RefCell<StoreRegistry>>,
@@ -130,7 +131,7 @@ pub struct Runtime {
     keyed: NodeMap<Box<dyn keyed::KeyedChildren>>,
     /// Set when a keyed container built a child: the running flush mounts it.
     children_added: bool,
-    mounted: NodeMap<MountedSnapshot>,
+    mounted: NodeMap<Box<MountedSnapshot>>,
     /// Set by [`Runtime::adopt_mounted_from`]: the next flush diffs every visible node.
     full_diff_pending: bool,
     /// Hidden subtrees whose diff is deferred until they are shown.
@@ -1288,13 +1289,13 @@ impl Runtime {
     /// Stale keys from previously destroyed nodes safely return `None`.
     #[inline]
     pub fn get_node(&self, id: NodeId) -> Option<&UiNode> {
-        self.nodes.get(id)
+        self.nodes.get(id).map(|node| &**node)
     }
 
     /// Returns an iterator over all `(NodeId, &UiNode)` entries in the arena.
     #[inline]
     pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &UiNode)> {
-        self.nodes.iter()
+        self.nodes.iter().map(|(id, node)| (id, &**node))
     }
 
     /// Returns `true` if layout needs to be recomputed by `scion-layout`.
@@ -2256,7 +2257,7 @@ impl Runtime {
 
         self.mounted.insert(
             id,
-            MountedSnapshot {
+            Box::new(MountedSnapshot {
                 text: node.text,
                 image: node.image,
                 placeholder_color: node.placeholder_color,
@@ -2283,7 +2284,7 @@ impl Runtime {
                 transform: node.transform,
                 progress: node.progress,
                 control: node.control,
-            },
+            }),
         );
 
         if let Some(hook) = self.on_appear_hooks.remove(&id) {
@@ -2674,7 +2675,7 @@ impl Runtime {
     fn alloc_node(&mut self, kind: WidgetKind, parent: Option<NodeId>) -> NodeId {
         let id = self
             .nodes
-            .insert_with_key(|id| UiNode::new(id, kind, parent));
+            .insert_with_key(|id| Box::new(UiNode::new(id, kind, parent)));
         if self.default_font.is_some()
             && matches!(kind, WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput | WidgetKind::RichTextInput)
             && let Some(node) = self.nodes.get_mut(id)
@@ -3234,7 +3235,7 @@ impl<'a> UiContext<'a> {
             // Top-level hook: keep it detached so it never becomes the root.
             None => {
                 self.runtime.layout_dirty = true;
-                self.runtime.nodes.insert_with_key(|id| UiNode::new(id, WidgetKind::View, None))
+                self.runtime.nodes.insert_with_key(|id| Box::new(UiNode::new(id, WidgetKind::View, None)))
             }
         };
         NodeBuilder { runtime: self.runtime, id }

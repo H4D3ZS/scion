@@ -13,7 +13,7 @@ use std::cell::Cell;
 use scion_android::pack::flush_frame_batch_with_motion;
 use scion_android::{AndroidFramePacker, EventQueue, StringInterner};
 use scion_core::{
-    ContentMode, Dimension, EventKind, EventPayload, ImageSource, MotionEngine, NodeId, Runtime, UiContext, Viewport,
+    ContainerKind, ContentMode, Dimension, EventKind, EventPayload, ImageSource, MotionEngine, NodeId, Runtime, UiContext, Viewport,
 };
 use scion_layout::{GlyphRunCache, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits};
 use scion_ui::virtualize::virtual_list;
@@ -24,6 +24,8 @@ struct Counting;
 thread_local! {
     static BYTES: Cell<usize> = const { Cell::new(0) };
     static TIMES: Cell<usize> = const { Cell::new(0) };
+    /// What this thread has and has not given back.
+    static HELD: Cell<isize> = const { Cell::new(0) };
 }
 
 fn count(bytes: usize) {
@@ -31,21 +33,28 @@ fn count(bytes: usize) {
     let _ = TIMES.try_with(|total| total.set(total.get() + 1));
 }
 
+fn hold(bytes: isize) {
+    let _ = HELD.try_with(|held| held.set(held.get() + bytes));
+}
+
 // SAFETY: every call is forwarded unchanged to `System`; the counter itself never allocates.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count(layout.size());
+        hold(layout.size() as isize);
         // SAFETY: the caller upholds `alloc`'s contract.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        hold(-(layout.size() as isize));
         // SAFETY: `ptr` came from `System` through this allocator with the same layout.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         count(new_size);
+        hold(new_size as isize - layout.size() as isize);
         // SAFETY: `ptr` came from `System` through this allocator with the same layout.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -183,4 +192,39 @@ fn a_picture_that_was_sent_is_neither_written_nor_sent_again() {
         // The app's copy, the node's, the op's and the one that is compared. As text it was another eight.
         assert!(asked.heap < 6 * PICTURE, "{asked:?}, and a picture is {PICTURE}");
     }
+}
+
+/// The tables of the views kept the size of the largest screen there ever was, with over three kilobytes a view: Finance held 6.6 MB
+/// for it after a look at everything, and 1.8 MB as it started.
+#[test]
+fn a_large_screen_that_was_left_is_given_back() {
+    let mut host = Host::new(|_, _| {});
+    let mut rt = Runtime::with_viewport(host.rt.viewport());
+    let shown = rt.create_signal(false);
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.keyed(
+                ContainerKind::VStack,
+                move || (0..if shown.get() { 2_000 } else { 5 }).collect::<Vec<u32>>(),
+                |cx, _| cx.view(|_| {}).height(Dimension::Px(1.0)),
+            );
+        });
+    });
+    host.rt = rt;
+    (host.layout, host.packer, host.engine) = (LayoutEngine::new(), AndroidFramePacker::new(), MotionEngine::new());
+    host.frame();
+    let small = HELD.get();
+    shown.set(true);
+    host.frame();
+    let most = HELD.get() - small;
+    shown.set(false);
+    host.frame();
+    let left = HELD.get() - small;
+    host.layout.give_back();
+    let after = HELD.get() - small;
+    println!("2,000 views: {most} bytes, {left} once they are gone, {after} in the background");
+    // The table of the layout library and the smaller ones keep their places, and the layout gives its own back when it is told.
+    assert!(left * 10 < most * 7, "{most} and then {left}");
+    assert!(after * 10 < most * 3, "{most} and then {after}");
+    assert!(host.frame().wire == 0, "it is laid out once more, and nothing is anywhere else");
 }

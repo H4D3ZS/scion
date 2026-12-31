@@ -82,6 +82,8 @@ mod host {
                 &mut self.rt, &mut self.layout, &mut self.glyphs.wrap(&mut self.platform), &mut EventQueue::default(), &mut self.packer,
                 Some(&mut self.engine),
             );
+            // As the host does, which starts entrances with it.
+            let _ = self.packer.take_created();
             for id in self.packer.take_destroyed() {
                 self.engine.stop_node(id);
             }
@@ -212,6 +214,12 @@ mod host {
             for round in 1..=4 {
                 tour(&mut host);
                 host.say(&format!("tour {round}"));
+            }
+            host.layout.give_back();
+            host.say("background");
+            if let Some(seconds) = std::env::var("SCION_WAIT").ok().and_then(|it| it.parse().ok()) {
+                // For `malloc_history`, `heap` or `leaks`.
+                std::thread::sleep(std::time::Duration::from_secs(seconds));
             }
         }
     }

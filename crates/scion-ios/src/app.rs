@@ -631,6 +631,7 @@ impl IosAppState {
         // The system ends the largest app in the background first.
         if matches!(event, LifecycleEvent::LowMemory | LifecycleEvent::Background) {
             crate::images::let_go();
+            self.layout.give_back();
         }
         // No frames run in the background: measure from the first one back.
         if event == LifecycleEvent::Background {
