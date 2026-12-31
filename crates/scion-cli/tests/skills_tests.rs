@@ -1,8 +1,9 @@
 use std::fs;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scion_cli::skills::{
-    BUNDLED_SKILLS, SkillTarget, full_guide, generate_agents_md, guide_parts, install_selected, install_skills,
+    BUNDLED_SKILLS, BundledSkill, SkillTarget, full_guide, generate_agents_md, guide_parts, install_selected, install_skills,
     write_agents_md,
 };
 
@@ -213,4 +214,76 @@ fn the_guide_core_lists_exactly_its_references() {
         .filter(|name| !name.starts_with("themes/"))
         .collect();
     assert_eq!(listed, references.iter().map(|r| r.name).collect::<Vec<_>>());
+}
+
+/// The pages under `folder` that nobody who has only the installed skill would find: `skills.rs` does not install them, or the
+/// `SKILL.md` over them does not name them. And how many pages there are.
+fn pages_nobody_finds(folder: &Path, skill: &BundledSkill) -> (Vec<String>, usize) {
+    let (mut lost, mut pages, mut folders) = (Vec::new(), 0, vec![folder.to_path_buf()]);
+    while let Some(dir) = folders.pop() {
+        for entry in fs::read_dir(&dir).unwrap_or_else(|why| panic!("{}: {why}", dir.display())) {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            pages += 1;
+            let name = path.strip_prefix(folder).expect("inside of it").to_string_lossy().replace('\\', "/");
+            let body = fs::read_to_string(&path).expect("a page");
+            if !skill.references.iter().any(|held| held.name == name && held.body == body) {
+                lost.push(format!("{name}: `skills.rs` does not install it, or installs another page under its name"));
+            }
+            let of_a_kind = name.rsplit_once('/').map(|(kind, _)| format!("references/{kind}/*.md"));
+            let is_named = skill.body.contains(&format!("references/{name}")) || of_a_kind.is_some_and(|all| skill.body.contains(&all));
+            if !is_named {
+                lost.push(format!("{name}: `SKILL.md` does not name it"));
+            }
+        }
+    }
+    (lost, pages)
+}
+
+/// The other way round of [`the_guide_core_lists_exactly_its_references`]: a page that is only put into its folder is in no list, so
+/// nothing that compares lists misses it.
+#[test]
+fn every_page_in_a_folder_can_be_found_by_whoever_installs_the_skill() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let (mut lost, mut pages) = (Vec::new(), 0);
+    for entry in fs::read_dir(&root).expect("the skills of this repository") {
+        let dir = entry.expect("an entry").path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let slug = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let Some(skill) = BUNDLED_SKILLS.iter().find(|skill| skill.name == slug) else {
+            lost.push(format!("{slug}: the whole skill is not in `BUNDLED_SKILLS`"));
+            continue;
+        };
+        let folder = dir.join("references");
+        if folder.is_dir() {
+            let (of_it, count) = pages_nobody_finds(&folder, skill);
+            lost.extend(of_it.into_iter().map(|line| format!("{slug}/{line}")));
+            pages += count;
+        }
+    }
+    assert!(lost.is_empty(), "nobody will find:\n{}", lost.join("\n"));
+    // A folder that was moved would leave nothing to look at, and nothing to find wrong.
+    assert!(pages >= 30, "only {pages} pages were looked at");
+}
+
+/// That the test above can fail: a page more in the folder, and one that says something else than what is installed.
+#[test]
+fn a_page_that_is_only_put_into_the_folder_is_noticed() {
+    let guide = BUNDLED_SKILLS.iter().find(|skill| skill.name == "scion").expect("the guide");
+    let folder = unique_temp_dir("pages");
+    let known = &guide.references[0];
+    fs::write(folder.join(known.name), known.body).expect("a page");
+    assert_eq!(pages_nobody_finds(&folder, guide), (Vec::new(), 1));
+    fs::write(folder.join("forgotten.md"), "Nobody reads this.").expect("a page");
+    let (lost, pages) = pages_nobody_finds(&folder, guide);
+    assert_eq!((lost.len(), pages), (2, 2), "neither installed nor named: {lost:?}");
+    fs::remove_file(folder.join("forgotten.md")).expect("it is there");
+    fs::write(folder.join(known.name), "Another text.").expect("a page");
+    assert_eq!(pages_nobody_finds(&folder, guide).0.len(), 1);
+    let _ = fs::remove_dir_all(&folder);
 }
