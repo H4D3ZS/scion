@@ -41,8 +41,9 @@ public final class ContactsPlugin extends ScionPlugin {
             if (!may(call, Manifest.permission.WRITE_CONTACTS)) {
                 return;
             }
-            Uri contact = ContentUris.withAppendedId(Contacts.CONTENT_URI, Long.parseLong(new JSONObject(call.args).getString("id")));
-            if (resolver().delete(contact, null, null) > 0) {
+            // An id is a number here. Anything else is the id of nobody.
+            String id = new JSONObject(call.args).getString("id");
+            if (id.matches("[0-9]{1,18}") && resolver().delete(ContentUris.withAppendedId(Contacts.CONTENT_URI, Long.parseLong(id)), null, null) > 0) {
                 call.pass();
             } else {
                 call.fail("not_found", "there is no such contact");
@@ -107,8 +108,10 @@ public final class ContactsPlugin extends ScionPlugin {
         }
         JSONObject args = new JSONObject(call.args);
         ArrayList<ContentProviderOperation> work = new ArrayList<>();
-        work.add(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI)
-                .withValue(RawContacts.ACCOUNT_TYPE, null).withValue(RawContacts.ACCOUNT_NAME, null).build());
+        // Android would join it to somebody of the same name who is there already. The id would then be that person's, and who deletes
+        // what was made here would delete them.
+        work.add(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI).withValue(RawContacts.ACCOUNT_TYPE, null)
+                .withValue(RawContacts.ACCOUNT_NAME, null).withValue(RawContacts.AGGREGATION_MODE, RawContacts.AGGREGATION_MODE_DISABLED).build());
         work.add(row(StructuredName.CONTENT_ITEM_TYPE).withValue(StructuredName.GIVEN_NAME, args.getString("given"))
                 .withValue(StructuredName.FAMILY_NAME, args.getString("family")).build());
         if (!args.isNull("phone")) {

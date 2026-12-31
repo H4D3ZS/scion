@@ -116,6 +116,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - **Breaking**: an app that depends on a plugin with a native half and does not name it in `scion.toml` is refused. It was built without
   that half.
 - A build names what the app's table in `scion.toml` leaves out of a plugin's; `without = [..]` says that it is meant.
+- `contacts` and `calendar` delete what was meant and nothing else: a contact that the app made is never joined to somebody of the same name,
+  and an event that repeats is `unsupported`, because its id does not say which date. An app that has them already gets the new
+  halves with `scion plugin add contacts calendar --force`, which writes their crates anew.
 - A finished package without the class of a plugin does not ship.
 - A plugin outside the app, in an app behind a symbolic link such as `/var` on a Mac, no longer has Gradle read the whole disk for Java.
 - A call that the app stopped before it began does nothing and is `not_executed`, on Android too.

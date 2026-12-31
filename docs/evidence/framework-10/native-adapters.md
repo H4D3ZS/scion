@@ -23,7 +23,7 @@ iPhone. How to write and build a plugin is in [NATIVE_PLUGINS.md](../../NATIVE_P
 | `examples/plugin-tour` packaged over the libraries it locks; what they add to the manifest is named, 5 activities and 3 permissions among it | passed | compiled |
 | `scion ship --format apk` of the probe with both of those: 104 s the first time, 12 s the second, without Gradle | passed, by hand | compiled |
 | Signing for a store, upload | blocked: an account | |
-| Any of the Android adapters on a device | not executed: the emulator is not installed | |
+| Any of the Android adapters on a device | not executed: the emulator is not installed. `scripts/android-plugins.sh <serial>` does it in one go, and was tried against a stand-in for `adb` only | |
 
 An app without a plugin is built by the same Cargo command as before, looks for no Xcode, and never comes to Gradle; tests hold that.
 
@@ -58,6 +58,19 @@ run. Those of `passkeys` and `rating-prompt` are compiled over
 Google's libraries, 80 components that are locked in `examples/plugin-tour/verification-metadata.xml`, and have not run either.
 
 What `scion plugin new greeter` writes, before anybody touches it, was built into an app and answered.
+
+### What a second look at `contacts` and `calendar` found, 31 December
+
+Read, before a device had run the Java halves. Each of these took something of the user's that nobody had meant:
+
+| Found | Now |
+|---|---|
+| Android joins a new contact to somebody of the same name who is there already, and gives that person's id for it. Deleting the new one deleted them | the new one stands by itself |
+| iOS shows the cards of one person from several accounts as one, and `delete_contact` deleted all of them | only the card of that id goes |
+| The id of an event that repeats is that of the series: on Android all of its dates went, on iOS the first, whichever was meant | **unsupported** (`repeats`), on both, also for one date that was changed by itself |
+| On Android an event of an account was deleted twice with success, and an id that is none was **inconclusive** | **failed** (`not_found`) |
+
+State: compiled, and *not executed* on a phone, a Simulator or an emulator since. The script plants the first and the third and compares every row.
 
 ## What running them found
 

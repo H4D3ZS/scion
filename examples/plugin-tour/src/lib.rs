@@ -318,6 +318,7 @@ fn contacts(cx: &mut UiContext<'_>) {
             said.line(NAME, "delete_contact", plugin.delete_contact(&id).await.map(|()| "gone".to_string()));
             said.line(NAME, "delete_contact (again)", plugin.delete_contact(&id).await.map(|()| "gone".to_string()));
         }
+        said.line(NAME, "delete_contact (no id)", plugin.delete_contact("nobody").await.map(|()| "gone".to_string()));
     });
 }
 
@@ -345,6 +346,13 @@ fn calendar(cx: &mut UiContext<'_>) {
         if let Some(id) = id {
             said.line(NAME, "delete_event", plugin.delete_event(&id).await.map(|()| "gone".to_string()));
             said.line(NAME, "delete_event (again)", plugin.delete_event(&id).await.map(|()| "gone".to_string()));
+        }
+        said.line(NAME, "delete_event (no id)", plugin.delete_event("nothing").await.map(|()| "gone".to_string()));
+        said.line(NAME, "create_event (backwards)", plugin.create_event("Scion probe", TO, FROM, None, None).await.map(|made| made.id));
+        // `scripts/android-plugins.sh` puts one there that repeats. No other is touched.
+        let weekly = plugin.list_events(FROM - 1000, TO + 1000).await.ok().and_then(|found| found.events.into_iter().find(|it| it["title"] == "Scion weekly"));
+        if let Some(id) = weekly.and_then(|it| it["id"].as_str().map(str::to_string)) {
+            said.line(NAME, "delete_event (repeats)", plugin.delete_event(&id).await.map(|()| "gone".to_string()));
         }
     });
 }

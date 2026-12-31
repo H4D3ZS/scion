@@ -29,17 +29,7 @@ public final class CalendarPlugin extends ScionPlugin {
         permission("calendar", Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR);
         method("list_events call from_ms:int to_ms:int -> events:json[]", this::list);
         method("create_event call title:text starts_ms:int ends_ms:int place:text? notes:text? -> id:text", this::create);
-        method("delete_event call id:text -> nothing", call -> {
-            if (!may(call)) {
-                return;
-            }
-            Uri event = ContentUris.withAppendedId(Events.CONTENT_URI, Long.parseLong(new JSONObject(call.args).getString("id")));
-            if (resolver().delete(event, null, null) > 0) {
-                call.pass();
-            } else {
-                call.fail("not_found", "there is no such event");
-            }
-        });
+        method("delete_event call id:text -> nothing", this::delete);
     }
 
     private ContentResolver resolver() {
@@ -79,8 +69,43 @@ public final class CalendarPlugin extends ScionPlugin {
         return row.isNull(column) ? "" : row.getString(column);
     }
 
+    private void delete(Call call) throws JSONException {
+        if (!may(call)) {
+            return;
+        }
+        // An id is a number here. Anything else is the id of nothing.
+        String id = new JSONObject(call.args).getString("id");
+        Uri event = id.matches("[0-9]{1,18}") ? ContentUris.withAppendedId(Events.CONTENT_URI, Long.parseLong(id)) : null;
+        String[] columns = {Events.DELETED, Events.RRULE, Events.RDATE, Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID};
+        try (Cursor found = event == null ? null : resolver().query(event, columns, null, null, null)) {
+            // One of an account stays, marked as deleted, until its server has heard of it.
+            if (found == null || !found.moveToFirst() || found.getInt(0) != 0) {
+                call.fail("not_found", "there is no such event");
+                return;
+            }
+            // The id is that of the whole series, and every time it happens has the same. The last two are of one date that was
+            // changed by itself: without it the old date would be back.
+            for (int column = 1; column < columns.length; column++) {
+                if (!text(found, column).isEmpty()) {
+                    call.unsupported("repeats", "the event repeats, and its id does not say which time is meant");
+                    return;
+                }
+            }
+        }
+        if (resolver().delete(event, null, null) > 0) {
+            call.pass();
+        } else {
+            call.fail("not_found", "there is no such event");
+        }
+    }
+
     private void create(Call call) throws JSONException {
         if (!may(call)) {
+            return;
+        }
+        JSONObject args = new JSONObject(call.args);
+        if (args.getLong("ends_ms") < args.getLong("starts_ms")) {
+            call.fail("calendar", "the event ends before it starts");
             return;
         }
         long calendar = -1;
@@ -95,7 +120,6 @@ public final class CalendarPlugin extends ScionPlugin {
             call.blocked("no_calendar", "this device has no calendar to write to");
             return;
         }
-        JSONObject args = new JSONObject(call.args);
         ContentValues event = new ContentValues();
         event.put(Events.CALENDAR_ID, calendar);
         event.put(Events.TITLE, args.getString("title"));

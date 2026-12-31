@@ -100,10 +100,19 @@ public final class ScionPluginContacts: NSObject {
     private static func delete(_ call: ScionCall) {
         guard mayUse(call) else { return }
         do {
-            let contact = try CNContactStore().unifiedContact(withIdentifier: call.text("id") ?? "", keysToFetch: [CNContactIdentifierKey as CNKeyDescriptor])
-            guard let gone = contact.mutableCopy() as? CNMutableContact else { return call.fail("contacts", "it cannot be changed") }
+            // iOS shows the cards of one person from several accounts as one, and whoever deletes that deletes all of them. Only the
+            // card of this id goes: one that was made here can be linked to somebody who was there before.
+            let id = call.text("id") ?? ""
+            let one = CNContactFetchRequest(keysToFetch: [CNContactIdentifierKey as CNKeyDescriptor])
+            one.predicate = CNContact.predicateForContacts(withIdentifiers: [id])
+            one.unifyResults = false
+            var card: CNMutableContact?
+            try CNContactStore().enumerateContacts(with: one) { contact, _ in
+                if contact.identifier == id { card = contact.mutableCopy() as? CNMutableContact }
+            }
+            guard let card else { return call.fail("not_found", "there is no such contact") }
             let request = CNSaveRequest()
-            request.delete(gone)
+            request.delete(card)
             try CNContactStore().execute(request)
             call.pass()
         } catch let error as CNError where error.code == .recordDoesNotExist {

@@ -35,6 +35,9 @@ public final class ScionPluginCalendar: NSObject {
         "delete_event call id:text -> nothing": .does { call in
             guard mayUse(call) else { return }
             guard let event = store.event(withIdentifier: call.text("id") ?? "") else { return call.fail("not_found", "there is no such event") }
+            // The id is that of the whole series, and every time it happens has the same: the first would go, whichever was meant.
+            // One date that was changed by itself is still a part of it.
+            guard !event.hasRecurrenceRules, !event.isDetached else { return call.unsupported("repeats", "the event repeats, and its id does not say which time is meant") }
             attempt(call) {
                 try store.remove(event, span: .thisEvent, commit: true)
                 call.pass()
