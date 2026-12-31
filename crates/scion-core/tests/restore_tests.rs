@@ -287,10 +287,19 @@ fn a_screen_comes_back_whole_or_not_at_all_and_says_so() {
     assert_eq!(last(&built, 1), (String::new(), "13 December".into(), true));
     let fields = rt.nodes().filter(|(_, node)| node.kind == scion_core::WidgetKind::TextInput).count();
     assert_eq!(fields, 2, "the first try is still there");
-    // The other screen started from nothing that changed, and is opened later.
+    // Nobody had touched the date of the other one. It is another one now all the same, and what is typed beside it may
+    // have been typed because of it.
     open.set(vec![1, 2]);
     rt.flush_mutations();
-    assert_eq!(last(&built, 2), ("Blue Bottle 2".into(), "13 December".into(), false));
+    assert_eq!(last(&built, 2), (String::new(), "13 December".into(), true));
+    drop(rt);
+
+    let mut rt = Runtime::new();
+    rt.restore_state(&saved);
+    let (open, built) = screens(&mut rt, &[1], "12 December");
+    open.set(vec![1, 2]);
+    rt.flush_mutations();
+    assert_eq!(last(&built, 2), ("Blue Bottle 2".into(), "12 December".into(), false), "opened later, over the same start");
 }
 
 /// Off at first, turned on and stored. A refresh in the background stored off again.
@@ -515,7 +524,7 @@ fn what_was_chosen_over_a_suggestion_outlives_the_suggestion() {
     let app = |rt: &mut Runtime, today: u32| {
         rt.build(|cx| {
             let (day, note) = (cx.use_state(today), cx.use_state(String::new()));
-            cx.restores_over(day, today);
+            cx.restores_over(day);
             cx.text_input(note);
             (day, note)
         })

@@ -23,7 +23,7 @@
 //! [`NodeBuilder::private`](crate::NodeBuilder::private). The signal is one from the moment its field is, and for life.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -134,55 +134,82 @@ fn take<'a>(saved: &mut &'a str) -> Option<&'a str> {
 /// Gives the text of a value, or `None` for one of another type.
 type Write = dyn Fn(&dyn Any) -> Option<String>;
 
+/// How somebody asks for a signal to come back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// The screen does not come back without it.
+    Needed,
+    /// Nobody would miss it, such as the month a calendar was turned to: when it does not fit it is left out, and the
+    /// screen comes back all the same.
+    Light,
+    /// It starts from a suggestion that moves by itself, such as today. What counts is whether somebody chose.
+    OverSuggestion,
+}
+
 /// How one signal is written down.
 #[derive(Clone)]
 pub(crate) struct Kept {
     write: Rc<Write>,
-    /// Stands for what it held when it was first asked for, which is what the screen starts from.
-    initial: u64,
+    /// Stands for what the hook made it with, which is what the screen starts from.
+    pub(crate) initial: u64,
     /// The tree in which it was asked for last. The first who asks in a tree says how it is written.
     pub(crate) tree: u32,
-    /// Nobody would miss it, such as the month a calendar was turned to: when it does not fit it is left out, and the
-    /// screen comes back all the same.
     pub(crate) is_light: bool,
+    is_over: bool,
 }
 
-fn stands_for(text: &str) -> u64 {
+pub(crate) fn stands_for(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
 }
 
 impl Kept {
-    pub(crate) fn new<T: 'static>(starts_as: &T, tree: u32, save: impl Fn(&T) -> String + 'static) -> Self {
+    pub(crate) fn new<T: 'static>(starts_as: &T, tree: u32, save: impl Fn(&T) -> String + 'static, way: Way) -> Self {
         let initial = stands_for(&save(starts_as));
-        Self { initial, tree, is_light: false, write: Rc::new(move |value| value.downcast_ref::<T>().map(&save)) }
+        let write: Rc<Write> = Rc::new(move |value| value.downcast_ref::<T>().map(&save));
+        Self { write, initial, tree, is_light: way == Way::Light, is_over: way == Way::OverSuggestion }
     }
 
-    /// The same signal in a tree that is built again: written as that tree says, and started where it started.
-    pub(crate) fn asked_again<T: 'static>(&mut self, tree: u32, save: impl Fn(&T) -> String + 'static) {
-        self.tree = tree;
-        self.write = Rc::new(move |value| value.downcast_ref::<T>().map(&save));
+    pub(crate) fn text(&self, value: &dyn Any) -> Option<String> {
+        (self.write)(value)
     }
 
-    /// The value as it has to be saved, or `None` when it is still what the screen starts from.
-    pub(crate) fn saved(&self, value: &dyn Any) -> Option<SavedValue> {
-        let text = (self.write)(value).filter(|text| stands_for(text) != self.initial)?;
-        Some(SavedValue { initial: self.initial, text })
+    /// Whether `value` is something else than the screen starts from.
+    pub(crate) fn is_touched(&self, value: &dyn Any, is_written: bool) -> bool {
+        if self.is_over { is_written } else { self.text(value).is_some_and(|text| stands_for(&text) != self.initial) }
     }
 
-    /// The text to put back, if the screen starts from where it started then.
-    pub(crate) fn restored(&self, saved: SavedValue) -> Option<String> {
-        (saved.initial == self.initial).then_some(saved.text)
+    /// The value as it has to be saved. One that nobody touched is saved as what it starts from.
+    pub(crate) fn saved(&self, value: &dyn Any, is_written: bool) -> Option<SavedValue> {
+        let text = self.text(value)?;
+        let text = if self.is_over { is_written.then_some(text) } else { Some(text).filter(|text| stands_for(text) != self.initial) };
+        Some(SavedValue { initial: self.initial, text, is_light: self.is_light })
     }
 }
 
-/// What a signal held, and what it had started from.
+/// What a signal held if somebody had touched it, and what it had started from.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SavedValue {
-    initial: u64,
-    text: String,
+    pub(crate) initial: u64,
+    pub(crate) text: Option<String>,
+    is_light: bool,
 }
+
+impl SavedValue {
+    /// Whether somebody would miss it.
+    pub(crate) fn is_touched(&self) -> bool {
+        self.text.is_some() && !self.is_light
+    }
+
+    fn size(&self) -> usize {
+        self.text.as_ref().map_or(0, String::len) + 50
+    }
+}
+
+/// Of so many children of one list, those that nobody touched are written down too, so that the screen can tell that one
+/// of them starts from something else. Of a longer list only those that hold something.
+const MOST_UNTOUCHED: usize = 100;
 
 /// What was kept of one scope: a screen, or what is around the screens.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -198,7 +225,9 @@ pub(crate) struct SavedScope {
     /// How far its scrollers are scrolled, by the order they were made in.
     pub(crate) scrolls: BTreeMap<u32, (f32, f32)>,
     /// By the container they are in and their key there.
-    pub(crate) children: BTreeMap<(u32, String), SavedScope>,
+    pub(crate) children: BTreeMap<(u64, String), SavedScope>,
+    /// How many lists each line made that has something in one of them.
+    pub(crate) lists: BTreeMap<u64, u32>,
 }
 
 impl SavedScope {
@@ -211,6 +240,41 @@ impl SavedScope {
         !self.starts_afresh && self.values.is_empty() && self.scrolls.is_empty() && self.children.is_empty()
     }
 
+    /// Whether somebody would miss something of it.
+    pub(crate) fn is_touched(&self) -> bool {
+        self.starts_afresh || self.values.values().any(SavedValue::is_touched) || self.children.values().any(Self::is_touched)
+    }
+
+    /// Leaves out what is only there to compare with, where there is nothing that it could spoil.
+    pub(crate) fn tidy(&mut self, is_whole: bool) {
+        if is_whole && !self.is_touched() {
+            self.values.retain(|_, value| value.text.is_some());
+            self.children.retain(|_, child| { child.tidy(true); !child.is_empty() });
+            self.lists.clear();
+            return;
+        }
+        let mut untouched = BTreeMap::<u64, usize>::new();
+        for ((list, _), _) in self.children.iter().filter(|(_, child)| !child.is_touched()) {
+            *untouched.entry(*list).or_default() += 1;
+        }
+        self.children.retain(|(list, _), child| {
+            if !child.is_touched() && untouched[list] > MOST_UNTOUCHED {
+                child.tidy(true);
+            }
+            !child.is_empty()
+        });
+    }
+
+    /// The names of the screens in it that hold something.
+    pub(crate) fn touched_screens(&self, into: &mut BTreeSet<String>) {
+        for ((_, name), child) in &self.children {
+            if child.is_screen && child.is_touched() {
+                into.insert(name.clone());
+            }
+            child.touched_screens(into);
+        }
+    }
+
     /// Whether its children are screens. Then it is what is around them, and its own values are independent.
     pub(crate) fn has_screens(&self) -> bool {
         self.is_around || self.children.values().any(|child| child.is_screen || child.has_screens())
@@ -218,7 +282,7 @@ impl SavedScope {
 
     /// How much it takes, about.
     fn size(&self) -> usize {
-        let values: usize = self.values.values().map(|value| value.text.len() + 50).sum();
+        let values: usize = self.values.values().map(SavedValue::size).sum();
         let children: usize = self.children.iter().map(|((_, key), child)| key.len() + 30 + child.size()).sum();
         values + children + self.scrolls.len() * 40 + 20
     }
@@ -227,9 +291,9 @@ impl SavedScope {
     /// values and each container of children.
     fn parts(&self) -> Vec<(usize, Part)> {
         let mut parts = Vec::new();
-        let own: usize = self.values.values().map(|value| value.text.len() + 50).sum();
+        let own: usize = self.values.values().map(SavedValue::size).sum();
         parts.push((own, Part::Values));
-        let mut groups = BTreeMap::<u32, usize>::new();
+        let mut groups = BTreeMap::<u64, usize>::new();
         for ((container, key), child) in &self.children {
             if child.is_screen {
                 parts.push((child.size(), Part::Screen(*container, key.clone())));
@@ -264,9 +328,9 @@ impl SavedScope {
 /// A part of a [`SavedScope`] that can be left out.
 enum Part {
     Values,
-    Children(u32),
-    Screen(u32, String),
-    Inside(u32, String, Box<Part>),
+    Children(u64),
+    Screen(u64, String),
+    Inside(u64, String, Box<Part>),
 }
 
 impl Part {
@@ -311,11 +375,12 @@ pub(crate) fn fit(stores: &mut BTreeMap<String, String>, screens: &mut SavedScop
 
 impl Restore for SavedValue {
     fn save(&self) -> String {
-        vec![self.initial.save(), self.text.clone()].save()
+        vec![self.initial.save(), self.is_light.save(), self.text.save()].save()
     }
     fn restore(saved: &str) -> Option<Self> {
-        let (initial, text) = Restore::restore(saved)?;
-        Some(Self { initial, text })
+        let parts = Vec::<String>::restore(saved)?;
+        let [initial, is_light, text] = parts.as_slice() else { return None };
+        Some(Self { initial: u64::restore(initial)?, is_light: bool::restore(is_light)?, text: Restore::restore(text)? })
     }
 }
 
@@ -334,7 +399,7 @@ fn restore_map<K: Restore + Ord, V: Restore>(saved: &str) -> Option<BTreeMap<K, 
 impl Restore for SavedScope {
     fn save(&self) -> String {
         let what = ((self.is_screen, self.starts_afresh), self.is_around).save();
-        vec![what, save_map(&self.values), save_map(&self.scrolls), save_map(&self.children)].save()
+        vec![what, save_map(&self.values), save_map(&self.scrolls), save_map(&self.children), save_map(&self.lists)].save()
     }
     fn restore(mut saved: &str) -> Option<Self> {
         let saved = &mut saved;
@@ -346,6 +411,7 @@ impl Restore for SavedScope {
             values: restore_map(take(saved)?)?,
             scrolls: restore_map(take(saved)?)?,
             children: restore_map(take(saved)?)?,
+            lists: restore_map(take(saved)?)?,
         })
     }
 }
@@ -417,7 +483,7 @@ mod tests {
 
     fn page(text: &str) -> SavedScope {
         SavedScope {
-            values: BTreeMap::from([(7, SavedValue { initial: 1, text: text.to_owned() })]),
+            values: BTreeMap::from([(7, SavedValue { initial: 1, text: Some(text.to_owned()), is_light: false })]),
             scrolls: BTreeMap::from([(0, (0.0, 120.5))]),
             ..SavedScope::default()
         }

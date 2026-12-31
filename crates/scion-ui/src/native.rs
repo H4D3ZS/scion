@@ -136,7 +136,8 @@ fn value_part(
     change: impl Fn(f32) + 'static,
 ) {
     // The app's value is read below, where reading it subscribes the part and nothing else.
-    let start = cx.create_signal(min);
+    let start = cx.component_state(min);
+    cx.never_restores(start);
     // A slider has to have two ends. With one value there is nothing to pick.
     cx.slider(start, min..=max.max(min + 1.0))
         .step(1.0)
@@ -513,6 +514,7 @@ pub fn native_time_picker<'a>(
             value.set(TimeOfDay::new((minutes / 60) as u8, (minutes % 60) as u8));
         });
     })
+    .bound_to(value)
 }
 
 /// A [`calendar_picker`] the platform draws: a month that is always open, on the days in `range`.
@@ -554,6 +556,7 @@ fn day_part(
     theme: Theme,
 ) {
     cx.restores(value);
+    cx.allows(value, |day| clamp_day(*day, range) == *day);
     let range = range.clone();
     let (min, max) = (range.start().to_days() as f32, range.end().to_days() as f32);
     value_part(cx, move || value.get().to_days() as f32, min, max, theme, move |days| {
@@ -572,7 +575,8 @@ fn drawn_calendar<'a>(
     const NO_DAY: CalendarDate = CalendarDate { year: i32::MIN, month: 1, day: 1 };
     cx.vstack(move |cx| {
         cx.restores(value);
-        let picked = cx.create_signal(value.get_untracked());
+        cx.allows(value, |day| clamp_day(*day, &range) == *day);
+        let picked = cx.component_state(value.get_untracked());
         cx.never_restores(picked);
         cx.use_effect(move || {
             picked.set_if_changed(value.get());
@@ -598,7 +602,7 @@ fn drawn_date_row<'a>(
     theme: Theme,
 ) -> NodeBuilder<'a> {
     cx.vstack(move |cx| {
-        let expanded = cx.create_signal(false);
+        let expanded = cx.component_state(false);
         cx.use_effect(move || {
             let _ = value.get();
             expanded.set_if_changed(false);
@@ -643,6 +647,7 @@ pub fn native_stepper<'a>(
     theme: Theme,
 ) -> NodeBuilder<'a> {
     cx.restores(value);
+    cx.allows(value, |count| (min..=max.max(min)).contains(count));
     let label = label.into();
     let wraps = cx.viewport().font_scale >= 1.4;
     if !native::supports(native::STEPPER) {
@@ -666,6 +671,7 @@ pub fn native_stepper<'a>(
         .height(BAR_HEIGHT)
         .flex_shrink(0.0);
     })
+    .bound_to(value)
 }
 
 impl SegmentedControl<'_> {
@@ -942,7 +948,7 @@ impl NativeAppBar {
         }
         let Self { title, inline, width, subtitle, theme, back, items, on_action } = self;
         if !is_native {
-            let scrolled = cx.create_signal(0.0f32);
+            let scrolled = cx.component_state(0.0f32);
             let small = title.clone();
             return crate::responsive::PageScaffold::new(theme).max_content_width(width).track_scroll(scrolled).mount_with_header(
                 cx,

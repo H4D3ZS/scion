@@ -68,6 +68,22 @@ type BuildSlot = Rc<dyn Fn(&mut UiContext<'_>, usize, Signal<usize>)>;
 /// Called after slot `slot` is rebound to `row`.
 type OnRebind = Rc<dyn Fn(usize, usize)>;
 
+/// Keeps the rows of `slots` those of the window that starts at `first`. A scroll sets both itself. A tree that is built
+/// again with another number of slots finds the list scrolled, and the slots at their start.
+fn keep_window(cx: &mut UiContext<'_>, first: Signal<usize>, slots: &[Signal<usize>], on_rebind: &OnRebind) {
+    let (slots, on_rebind) = (slots.to_vec(), Rc::clone(on_rebind));
+    cx.use_effect(move || {
+        let start = first.get();
+        for (s, slot) in slots.iter().enumerate() {
+            let row = slot_row(start, s, slots.len());
+            if slot.get() != row {
+                on_rebind(s, row);
+                slot.set(row);
+            }
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn recycler<'a>(
     cx: &'a mut UiContext<'_>,
@@ -79,14 +95,16 @@ fn recycler<'a>(
     on_rebind: OnRebind,
 ) -> NodeBuilder<'a> {
     let pitch = row_height + gap;
-    let slots: Vec<Signal<usize>> = (0..pool).map(|s| cx.create_signal(s)).collect();
+    let slots: Vec<Signal<usize>> = (0..pool).map(|s| cx.component_state(s)).collect();
     let content_rows = rows.clone();
     let handler_slots = slots.clone();
-    let first = cx.create_signal(0usize);
+    let first = cx.component_state(0usize);
+    let on_start = Rc::clone(&on_rebind);
     cx.scroll_view(ScrollAxis::Vertical, move |cx| {
         let slots = slots.clone();
         let rows_for_height = content_rows.clone();
         cx.zstack(move |cx| {
+            keep_window(cx, first, &slots, &on_start);
             for (s, slot) in slots.into_iter().enumerate() {
                 let build_slot = build_slot.clone();
                 let rows = content_rows.clone();
@@ -174,15 +192,25 @@ pub fn virtual_grid<'a>(
     // One index signal per (slot, column), rebound with its row: index = row * columns + col.
     let items: Rc<Vec<Vec<Signal<usize>>>> = Rc::new(
         (0..pool)
-            .map(|s| (0..columns).map(|c| cx.create_signal(s * columns + c)).collect())
+            .map(|s| (0..columns).map(|c| cx.component_state(s * columns + c)).collect())
             .collect(),
     );
     let count: Rc<dyn Fn() -> usize> = Rc::new(count);
     let rows_count = count.clone();
     let cell = Rc::new(cell);
     let build_items = items.clone();
-    let build_slot: BuildSlot = Rc::new(move |cx, s, _row| {
+    let build_slot: BuildSlot = Rc::new(move |cx, s, row| {
         let row_items = build_items[s].clone();
+        // A tree that is built again with another number of columns has the row of before, and its items at their start.
+        let followed = row_items.clone();
+        cx.use_effect(move || {
+            let row = row.get();
+            for (c, index) in followed.iter().enumerate() {
+                if index.get() != row * columns + c {
+                    index.set(row * columns + c);
+                }
+            }
+        });
         let cell = cell.clone();
         let count = count.clone();
         cx.hstack(move |cx| {
@@ -425,8 +453,8 @@ fn virtual_list_variable_inner<'a>(
         })
     };
     let table = Rc::new(RefCell::new(build_table()));
-    let slots: Vec<Signal<usize>> = (0..pool).map(|s| cx.create_signal(s)).collect();
-    let first = cx.create_signal(0usize);
+    let slots: Vec<Signal<usize>> = (0..pool).map(|s| cx.component_state(s)).collect();
+    let first = cx.component_state(0usize);
     let last_triggered = Rc::new(Cell::new(None::<usize>));
 
     let scroll_slots = slots.clone();
@@ -441,6 +469,8 @@ fn virtual_list_variable_inner<'a>(
         let height_table = Rc::clone(&body_table);
         let height_rebuild = Rc::clone(&body_rebuild);
         cx.zstack(move |cx| {
+            let nothing: OnRebind = Rc::new(|_, _| {});
+            keep_window(cx, first, &slots, &nothing);
             for slot in slots {
                 let cell = Rc::clone(&cell);
                 let rt = Rc::clone(&row_table);
@@ -590,7 +620,7 @@ pub fn sectioned_virtual_list<'a>(
         })
         .collect();
     let offsets = Rc::new(VariableOffsets::new(heights, gap));
-    let sticky_section = cx.create_signal(0usize);
+    let sticky_section = cx.component_state(0usize);
     let cell = Rc::new(cell);
 
     let sticky_sections = Rc::clone(&sections);

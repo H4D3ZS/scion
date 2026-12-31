@@ -1039,7 +1039,13 @@ mod nav_state {
         };
         let gate = state.gate.as_ref().filter(|gate| gate.active);
         let over_gate = gate.map(|gate| stack(&gate.stack, Some(&gate.fallback.route_id())));
-        let sheet = state.active_sheet.as_ref().map(|sheet| (sheet.id.clone(), sheet.detents.clone()));
+        // A sheet goes with the screen it is open over.
+        let top = match gate {
+            Some(gate) => (&gate.stack, Some(gate.fallback.route_id())),
+            None => (&state.tabs[state.active_tab], state.tab_ids.get(state.active_tab).cloned()),
+        };
+        let is_top_written = written(top.0.entries(), top.1.as_deref()) == top.0.entries().len();
+        let sheet = state.active_sheet.as_ref().filter(|_| is_top_written).map(|sheet| (sheet.id.clone(), sheet.detents.clone()));
         let tabs = state.tabs.iter().zip(&state.tab_ids).map(|(tab, id)| (id.clone(), stack(tab, Some(id)))).collect();
         let stacks = (over_gate.unwrap_or_else(|| state.over_gate.clone()), tabs);
         let saved: Saved = ((state.saved.process, tab_name(state, state.active_tab)), (sheet, stacks));

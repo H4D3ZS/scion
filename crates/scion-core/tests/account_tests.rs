@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use scion_core::{
+use scion_core::{SCREENS_OF_THE_SYSTEM, 
     ContainerKind, Failure, LaunchReason, Query, Runtime, Signal, StateSnapshot, Viewport, forgets, signed_out,
     take_rebuild_request,
 };
@@ -12,6 +12,8 @@ use scion_core::{
 /// The parts of the process are one list, and each sign-out asks all of them, so these tests take turns.
 fn alone() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
+    // What a platform brings.
+    forgets(SCREENS_OF_THE_SYSTEM, || Ok(()));
     TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

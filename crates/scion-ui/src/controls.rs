@@ -435,6 +435,7 @@ pub fn radio_group<'a>(
     })
     .tag("radio-group")
     .width(Dimension::Percent(100.0))
+    .bound_to(selected)
 }
 
 /// A disclosure select: a row showing `label` and the current option; tapping expands an
@@ -450,7 +451,7 @@ pub fn select_picker<'a>(
     restores_choice(cx, selected, options.iter().copied());
     let label = label.into();
     let options: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
-    let expanded = cx.create_signal(false);
+    let expanded = cx.component_state(false);
     cx.restores_if_it_fits(expanded);
     let shown = options.clone();
     let a11y = label.clone();
@@ -520,6 +521,7 @@ pub fn select_picker<'a>(
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_card)
     .width(Dimension::Percent(100.0))
+    .bound_to(selected)
 }
 
 /// A proleptic-Gregorian calendar date (no time zone, no dependencies).
@@ -699,7 +701,7 @@ pub fn date_picker_row<'a>(
 ) -> NodeBuilder<'a> {
     cx.restores(value);
     let label = label.into();
-    let expanded = cx.create_signal(false);
+    let expanded = cx.component_state(false);
     cx.restores_if_it_fits(expanded);
     let a11y = label.clone();
     cx.vstack(move |cx| {
@@ -752,6 +754,7 @@ pub fn date_picker_row<'a>(
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_card)
     .width(Dimension::Percent(100.0))
+    .bound_to(value)
 }
 
 impl scion_core::Restore for CalendarDate {
@@ -978,6 +981,7 @@ pub fn time_picker<'a>(
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_card)
     .width(Dimension::Percent(100.0))
+    .bound_to(value)
 }
 
 /// Full 7-column month grid calendar picker with previous/next month navigation, weekday headers
@@ -1189,6 +1193,7 @@ pub fn calendar_picker_marked<'a>(
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_card)
     .width(Dimension::Percent(100.0))
+    .bound_to(selected)
 }
 
 #[cfg(test)]

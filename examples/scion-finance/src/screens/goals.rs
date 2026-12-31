@@ -43,7 +43,7 @@ fn new_goal_sheet(cx: &mut UiContext<'_>, app: App, sheet: Signal<bool>) {
     let (first, usual) = (store.today.plus_days(1), store.today.plus_days(182));
     let last = Day::new(store.today.year + 20, 12, 31);
     let due = cx.create_signal(calendar(usual));
-    cx.restores_over(due, calendar(usual));
+    cx.restores_over(due);
     BottomSheet::new(theme).title("New goal").detents(vec![0.6, 0.92]).mount_native(cx, sheet, move |cx| {
         name.mount(cx, "What for", "A week in Lisbon", theme);
         amount.mount(cx, "How much", "1200.00", theme);
@@ -340,7 +340,7 @@ pub fn calendar(cx: &mut UiContext<'_>, app: App) {
     let today = store.today;
     let first_shown = CalendarDate { year: today.year, month: today.month as u8, day: today.day as u8 };
     let selected = cx.create_signal(first_shown);
-    cx.restores_over(selected, first_shown);
+    cx.restores_over(selected);
     let bills = store.with(|l| l.recurring.clone());
 
     super::pushed_with(cx, app, "Calendar", vec![action("repeat", "Recurring", move || app.router.push(Route::Recurring))], move |cx| {

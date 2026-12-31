@@ -99,8 +99,8 @@ fn two_calendars_on_one_form_come_back_with_it() {
         let form = rt.build(|cx| {
             let note = Field::plain(cx, "");
             let (from, to) = (cx.use_state(today), cx.use_state(today));
-            cx.restores_over(from, today);
-            cx.restores_over(to, today);
+            cx.restores_over(from);
+            cx.restores_over(to);
             cx.vstack(|cx| {
                 note.mount(cx, "Note", "", Theme::light());
                 for (name, on) in [("From", from), ("To", to)] {

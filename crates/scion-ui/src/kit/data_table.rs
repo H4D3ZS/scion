@@ -67,9 +67,9 @@ pub fn row_order(columns: &[TableColumn], rows: &[Vec<String>], sort: Option<(us
 pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[TableColumn], rows: &[Vec<String>], theme: Theme) -> NodeBuilder<'a> {
     let columns = Rc::new(columns.to_vec());
     let rows = Rc::new(rows.to_vec());
-    let sort = cx.create_signal(None::<(usize, bool)>);
+    let sort = cx.component_state(None::<(usize, bool)>);
     let filter = cx.create_signal(String::new());
-    let order = cx.create_signal(row_order(&columns, &rows, None, ""));
+    let order = cx.component_state(row_order(&columns, &rows, None, ""));
     let resort = {
         let (columns, rows) = (columns.clone(), rows.clone());
         Rc::new(move || order.set(row_order(&columns, &rows, sort.get_untracked(), &filter.get_untracked())))

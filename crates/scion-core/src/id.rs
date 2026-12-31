@@ -1,6 +1,8 @@
 //! Generational 64-bit identifiers for UI nodes, reactive signals, timers, and event handlers.
 
-use slotmap::{Key, KeyData};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use slotmap::{Key, KeyData, SlotMap};
 
 slotmap::new_key_type! {
     /// 64-bit generational identifier for a [`crate::UiNode`] in the flat arena.
@@ -102,5 +104,98 @@ impl std::hash::Hasher for NodeHasher {
 
     fn finish(&self) -> u64 {
         self.0
+    }
+}
+
+/// How many bits of an index say which [`Arena`] an id is from. The others leave four million things in one arena.
+const STAMP_BITS: u32 = 10;
+const INDEX_BITS: u32 = 32 - STAMP_BITS;
+
+/// Values under ids that belong to this arena and to no other.
+///
+/// A `SlotMap` starts to count at the same number each time. An answer that comes after a sign-out still holds an id of
+/// the person before, and it was the id of the same field in the app of the next one.
+pub(crate) struct Arena<K: Key, V> {
+    slots: SlotMap<K, V>,
+    stamp: u32,
+}
+
+impl<K: Key, V> Default for Arena<K, V> {
+    fn default() -> Self {
+        static ARENAS: AtomicU32 = AtomicU32::new(0);
+        // Never the one of a null id, whose index is all ones.
+        let stamp = ARENAS.fetch_add(1, Ordering::Relaxed) % ((1 << STAMP_BITS) - 1);
+        Self { slots: SlotMap::with_key(), stamp }
+    }
+}
+
+impl<K: Key, V> Arena<K, V> {
+    fn outside(&self, id: K) -> K {
+        K::from(KeyData::from_ffi(id.data().as_ffi() | u64::from(self.stamp << INDEX_BITS)))
+    }
+
+    /// The id as the slots know it, or `None` for one of another arena.
+    fn inside(&self, id: K) -> Option<K> {
+        let raw = id.data().as_ffi();
+        let mark = u64::from(self.stamp << INDEX_BITS);
+        let bits = u64::from(u32::MAX << INDEX_BITS);
+        (raw & bits == mark).then(|| K::from(KeyData::from_ffi(raw & !bits)))
+    }
+
+    pub(crate) fn insert(&mut self, value: V) -> K {
+        let id = self.slots.insert(value);
+        assert!(id.data().as_ffi() as u32 >> INDEX_BITS == 0, "more than four million signals or stores at once");
+        self.outside(id)
+    }
+
+    pub(crate) fn get(&self, id: K) -> Option<&V> {
+        self.slots.get(self.inside(id)?)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: K) -> Option<&mut V> {
+        let id = self.inside(id)?;
+        self.slots.get_mut(id)
+    }
+
+    pub(crate) fn contains_key(&self, id: K) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub(crate) fn remove(&mut self, id: K) -> Option<V> {
+        let id = self.inside(id)?;
+        self.slots.remove(id)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (K, &V)> {
+        self.slots.iter().map(|(id, value)| (self.outside(id), value))
+    }
+
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.slots.values_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_is_good_in_its_own_arena_only() {
+        let (mut mia, mut ben) = (Arena::<SignalId, &str>::default(), Arena::<SignalId, &str>::default());
+        let of_mia = mia.insert("Mia");
+        let of_ben = ben.insert("Ben");
+        assert_ne!(of_mia, of_ben, "both are the first");
+        assert_eq!((mia.get(of_mia), ben.get(of_ben)), (Some(&"Mia"), Some(&"Ben")));
+        assert_eq!(ben.get(of_mia), None);
+        assert_eq!(ben.get_mut(of_mia), None);
+        assert_eq!(ben.remove(of_mia), None);
+        assert!(!ben.contains_key(SignalId::null()));
+        assert_eq!(mia.iter().map(|(id, _)| id).collect::<Vec<_>>(), [of_mia]);
+        assert_eq!(signal_id_from_u64(signal_id_to_u64(of_mia)), of_mia);
+        assert_eq!((mia.remove(of_mia), mia.get(of_mia), mia.len()), (Some("Mia"), None, 0));
     }
 }

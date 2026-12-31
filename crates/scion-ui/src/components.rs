@@ -941,6 +941,7 @@ pub(crate) fn stepper_named<'a>(
     theme: Theme,
 ) -> NodeBuilder<'a> {
     cx.restores(value);
+    cx.allows(value, |count| (min..=max.max(min)).contains(count));
     cx.hstack(move |cx| {
         cx.button("\u{2212}")
             .a11y_label(decrease)
@@ -974,6 +975,7 @@ pub(crate) fn stepper_named<'a>(
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_pill)
     .min_height(theme.min_hit)
+    .bound_to(value)
 }
 
 /// A compact editorial badge ("DROP 04", "LOW STOCK", "VERIFIED"): small bold caps on a fill.
@@ -1697,7 +1699,7 @@ impl ToastQueue {
 
     /// Creates a new [`ToastQueue`] scoped to `cx`.
     pub fn create(cx: &mut UiContext<'_>) -> Self {
-        let queue = Self { items: cx.use_state(Vec::new()), next_id: cx.use_state(1u64) };
+        let queue = Self { items: cx.component_state(Vec::new()), next_id: cx.component_state(1u64) };
         // The time of a message runs here and not where it was sent from. A timer ends with the part of the page that started it,
         // and that part is often gone at once: a form that closes on "Saved", a list that is built again without its row.
         let timed = Cell::new(0u64);
@@ -2450,6 +2452,7 @@ impl<'s> SegmentedControl<'s> {
         .corner_radius(radius)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
+        .bound_to(selected)
     }
 }
 
@@ -2506,7 +2509,7 @@ impl Carousel {
         let gap = self.gap;
 
         // A settled scroll offset waiting to be turned into a slide index, and measured slide pitch.
-        let settled = cx.create_signal(None::<f32>);
+        let settled = cx.component_state(None::<f32>);
         let measured_pitch = Rc::new(Cell::new(cx.viewport().width.max(320.0)));
         let track_pitch = Rc::clone(&measured_pitch);
 
@@ -2683,6 +2686,7 @@ impl ToggleSwitch {
         .min_width(Dimension::Px(0.0))
         .haptic(HapticStyle::Light)
         .on_tap(move || checked.update(|v| *v = !*v))
+        .bound_to(checked)
     }
 }
 
@@ -2765,6 +2769,7 @@ impl Checkbox {
         .min_width(Dimension::Px(0.0))
         .haptic(HapticStyle::Light)
         .on_tap(move || checked.update(|v| *v = !*v))
+        .bound_to(checked)
     }
 }
 
@@ -2843,7 +2848,7 @@ pub(crate) fn secure_input_control<'a>(
     content: TextContent,
     on_blur: Option<Box<dyn Fn()>>,
 ) -> NodeBuilder<'a> {
-    let revealed = cx.create_signal(false);
+    let revealed = cx.component_state(false);
     cx.hstack(move |cx| {
         let field = cx
             .text_input(binding)

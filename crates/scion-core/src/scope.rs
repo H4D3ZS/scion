@@ -6,10 +6,11 @@ mod hooks;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
 
-pub(crate) use hooks::HookKind;
-use hooks::Hooks;
+pub(crate) use hooks::{HookKind, ListPlace, line_of};
+use hooks::{Before, Hooks};
 
 use crate::id::{NodeId, SignalId, StoreId, TimerId};
 use crate::restore::{SavedScope, SavedValue};
@@ -25,7 +26,7 @@ struct Owned {
     /// The keyed container the child is in, which outlives it.
     container: Cell<Option<NodeId>>,
     /// The scope around it, and which of its keyed containers the child is in.
-    around: RefCell<(Weak<Owned>, u32)>,
+    around: RefCell<(Weak<Owned>, ListPlace)>,
     signals: RefCell<Vec<SignalId>>,
     stores: RefCell<Vec<StoreId>>,
     timers: RefCell<Vec<TimerId>>,
@@ -33,7 +34,7 @@ struct Owned {
     /// What each hook made, in order.
     hooks: RefCell<Hooks>,
     /// What each hook made in the tree before this one, until it asks for it again.
-    before: RefCell<Hooks>,
+    before: RefCell<Before>,
     /// Its scrollers, in the order they were made.
     scrollers: RefCell<Vec<NodeId>>,
     /// What it is called in saved state, where its key has a text.
@@ -46,6 +47,12 @@ struct Owned {
     is_building: Cell<bool>,
     /// Something of it could not be given back.
     is_refused: Cell<bool>,
+    /// It was refused, and started afresh in place.
+    was_refused: Cell<bool>,
+    /// A value nobody had touched starts from something else than in the tree before.
+    is_moved: Cell<bool>,
+    /// The names of screens that were left by another build of the app, which start afresh and say so.
+    left_by_another: RefCell<BTreeSet<String>>,
     /// It was left with something that did not come back.
     starts_afresh: Cell<bool>,
     /// What was saved of it had screens in it.
@@ -64,9 +71,9 @@ pub(crate) struct Ended {
 
 impl Scope {
     /// Says which keyed container the child is built in, and which one of the scope `around` that is.
-    pub(crate) fn put_in(&self, container: NodeId, around: &Self, number: u32) {
+    pub(crate) fn put_in(&self, container: NodeId, around: &Self, list: ListPlace) {
         self.0.container.set(Some(container));
-        self.0.around.replace((Rc::downgrade(&around.0), number));
+        self.0.around.replace((Rc::downgrade(&around.0), list));
     }
 
     pub(crate) fn container(&self) -> Option<NodeId> {
@@ -112,8 +119,8 @@ impl Scope {
 
     /// Names the child in saved state. What was saved under the name is for it.
     pub(crate) fn set_name(&self, name: String) {
-        let (around, number) = &*self.0.around.borrow();
-        let saved = around.upgrade().and_then(|around| Self(around).take_saved_child(*number, &name));
+        let (around, list) = &*self.0.around.borrow();
+        let saved = around.upgrade().and_then(|around| Self(around).take_saved_child(list.place, &name));
         if let Some(saved) = saved {
             self.expect(saved);
         }
@@ -146,24 +153,41 @@ impl Scope {
         is_written.is_none_or(|is_written| is_written())
     }
 
+    pub(crate) fn is_building(&self) -> bool {
+        self.0.is_building.get()
+    }
+
     pub(crate) fn set_building(&self, is_building: bool) {
         self.0.is_building.set(is_building);
     }
 
-    /// Something saved does not fit here any more. The screen around it is refused as a whole while it is being built,
-    /// and so is an app without screens, whose `root` is one; what is built later, such as the form in a sheet, is
-    /// refused by itself.
-    pub(crate) fn refuse(&self, root: &Self) {
+    /// The part around it that comes back whole or not at all: the screen while that is being built, and in an app
+    /// without screens all of it, which is `root`. What is built later, such as the form in a sheet, is one by itself.
+    pub(crate) fn whole(&self, root: &Self) -> Self {
         let mut at = Some(self.clone());
         while let Some(scope) = at.filter(|scope| scope.0.is_building.get()) {
-            let is_root = Rc::ptr_eq(&scope.0, &root.0);
-            if scope.is_screen() || is_root && !root.is_around_screens() {
-                scope.0.is_refused.set(true);
-                return;
+            if scope.is_screen() || scope.is(root) && !root.is_around_screens() {
+                return scope;
             }
             at = scope.0.around.borrow().0.upgrade().map(Self);
         }
+        self.clone()
+    }
+
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn set_refused(&self) {
         self.0.is_refused.set(true);
+    }
+
+    pub(crate) fn note_moved(&self) {
+        self.0.is_moved.set(true);
+    }
+
+    pub(crate) fn take_moved(&self) -> bool {
+        self.0.is_moved.take()
     }
 
     pub(crate) fn is_refused(&self) -> bool {
@@ -173,8 +197,15 @@ impl Scope {
     /// Forgets everything that was saved of it, and says that there was something.
     pub(crate) fn start_afresh(&self) {
         self.0.saved.take();
+        self.0.is_moved.set(false);
         self.0.is_refused.set(false);
         self.0.starts_afresh.set(true);
+        self.0.was_refused.set(true);
+    }
+
+    /// Whether it was given something in this tree that it had to give back.
+    pub(crate) fn take_was_refused(&self) -> bool {
+        self.0.was_refused.take()
     }
 
     /// Whether it, or a scope around it up to its screen, started afresh.
@@ -199,13 +230,47 @@ impl Scope {
         self.0.saved.borrow_mut().as_mut()?.values.remove(&place)
     }
 
+    /// Whether something is saved here that somebody would miss, and nobody has asked for it yet.
+    pub(crate) fn waits_for_something(&self) -> bool {
+        self.0.saved.borrow().as_ref().is_some_and(SavedScope::is_touched)
+    }
+
+    /// Why something that was saved here belongs to nobody now that the builder has run, if anything does. A signal that
+    /// is there and not bound yet, and a row that has not come yet, are waited for.
+    pub(crate) fn homeless(&self) -> Option<String> {
+        let saved = self.0.saved.borrow();
+        let saved = saved.as_ref()?;
+        if saved.values.iter().any(|(place, value)| value.is_touched() && !self.has_place(*place)) {
+            return Some("a field that held something is gone".to_owned());
+        }
+        if saved.children.iter().any(|((list, _), child)| child.is_touched() && !self.has_place(*list)) {
+            return Some("a list or a part that held something is gone".to_owned());
+        }
+        let is_other = |(line, was): &(&u64, &u32)| self.list_count(**line) != **was;
+        saved.lists.iter().find(is_other).map(|(_, was)| format!("a line that made {was} lists makes another number now"))
+    }
+
+    /// Screens that another build of the app left: they are not given back, and say so.
+    pub(crate) fn expect_nothing(&self, screens: BTreeSet<String>, is_whole_app: bool) {
+        self.0.starts_afresh.set(is_whole_app);
+        self.0.left_by_another.replace(screens);
+    }
+
+    pub(crate) fn take_left_by_another(&self, screen: &str) -> bool {
+        self.0.left_by_another.borrow_mut().remove(screen)
+    }
+
+    pub(crate) fn say_afresh(&self) {
+        self.0.starts_afresh.set(true);
+    }
+
     /// What was saved and nobody has asked for yet: a screen that is not open, a sheet that builds its form later.
     pub(crate) fn still_saved(&self) -> SavedScope {
         self.0.saved.borrow().clone().unwrap_or_default()
     }
 
     /// Takes what was saved of the child that `container` has under `name`.
-    fn take_saved_child(&self, container: u32, name: &str) -> Option<SavedScope> {
+    fn take_saved_child(&self, container: u64, name: &str) -> Option<SavedScope> {
         self.0.saved.borrow_mut().as_mut()?.children.remove(&(container, name.to_owned()))
     }
 

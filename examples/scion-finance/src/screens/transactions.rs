@@ -666,7 +666,7 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let date = cx.create_signal(calendar(seed_date));
     if existing.is_none() {
         // The form of yesterday evening is as good after midnight.
-        cx.restores_over(date, calendar(seed_date));
+        cx.restores_over(date);
     }
     let cleared = cx.create_signal(existing.as_ref().is_none_or(|t| t.cleared));
     let repeats = cx.create_signal(existing.as_ref().is_some_and(|t| t.recurring));

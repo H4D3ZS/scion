@@ -55,6 +55,10 @@ pub struct SignedOut {
     pub left: Vec<StillThere>,
 }
 
+/// The part without which a sign-out leaves the last person's screens good: iOS and Android hold them, and only a part
+/// that outlives the process can say that they are nobody's. `scion_platform` has it, and its own `signed_out` brings it.
+pub const SCREENS_OF_THE_SYSTEM: &str = "the screens the system keeps";
+
 type Forget = Arc<dyn Fn() -> Result<(), Failure> + Send + Sync>;
 
 /// The parts of the process. A runtime has its own.
@@ -78,14 +82,25 @@ pub(crate) struct Part {
 
 /// Clears everything that belongs to the person who used the app, and starts it over. See the [module](self).
 ///
+/// **An app calls `scion::signed_out`, or the one of the prelude.** This one is the half of it that knows no platform. It
+/// is no sign-out by itself, and says so in [`SignedOut::left`]: a process that was started by a push or a background
+/// task has built no screen, and nothing in it may have named the screens that the system keeps.
+///
 /// Call it on the UI thread, once the app has deleted what it keeps itself: the builder that runs afterwards reads it
 /// again. A request that tells the server has to be over before, because running tasks end here.
 pub fn signed_out() -> SignedOut {
     // Copied, so that a part may name another one while it runs.
     let parts = PARTS.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let mut left: Vec<StillThere> = parts.iter().filter_map(|(name, forget)| run(name, &**forget)).collect();
+    if !parts.iter().any(|(name, _)| *name == SCREENS_OF_THE_SYSTEM) {
+        left.push(StillThere {
+            what: SCREENS_OF_THE_SYSTEM.to_owned(),
+            why: Failure::NotExecuted("nothing in this process can make them worthless: call `scion::signed_out`".to_owned()),
+        });
+    }
     match crate::signal::forget_active() {
         Some(parts) => {
+            crate::runtime::drop_requested();
             let open = parts.iter().filter(|part| part.scope.as_ref().is_none_or(Scope::is_live));
             left.extend(open.filter_map(|part| run(&part.name, &*part.forget)));
             crate::lifecycle::request_rebuild();

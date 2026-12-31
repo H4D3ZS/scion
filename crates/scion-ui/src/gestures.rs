@@ -154,13 +154,13 @@ impl ReorderableList {
             pitch,
             row_height,
             viewport_height,
-            rows: (0..pool).map(|slot| cx.create_signal(slot)).collect(),
+            rows: (0..pool).map(|slot| cx.component_state(slot)).collect(),
             nodes: RefCell::new(Vec::with_capacity(pool)),
             list: Cell::new(NodeId::default()),
             // Signals, because a tree that is built again finds the list scrolled and these where they were.
-            scroll: cx.create_signal(0.0),
-            first: cx.create_signal(0),
-            count: cx.create_signal(0),
+            scroll: cx.component_state(0.0),
+            first: cx.component_state(0),
+            count: cx.component_state(0),
             hand: RefCell::new(None),
             lifts: Cell::new(0),
             known: RefCell::new(Vec::new()),
@@ -174,6 +174,8 @@ impl ReorderableList {
                 cx.zstack(move |cx| {
                     let follow = Rc::clone(&body);
                     cx.use_effect(move || follow.follow_the_items());
+                    let window = Rc::clone(&body);
+                    cx.use_effect(move || window.keep_window());
                     for (slot, row) in body.rows.iter().copied().enumerate() {
                         let state = Rc::clone(&body);
                         let drag = PanMotionConfig::new(PanMotionAxis::Y).snap_y(vec![0.0]).after_long_press();
@@ -378,6 +380,14 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
             self.recycle(first, held);
         }
         self.make_room();
+    }
+
+    /// A tree that is built again with another number of slots finds the list scrolled, and the slots at their start.
+    fn keep_window(&self) {
+        let first = self.first.get();
+        self.rows.iter().for_each(|row| _ = row.get());
+        let held = self.hand.borrow().as_ref().map(|hand| hand.slot);
+        self.recycle(first, held);
     }
 
     /// Gives the slots whose row left the window the rows that came into it. A drag leaves the slots in any order, so they are

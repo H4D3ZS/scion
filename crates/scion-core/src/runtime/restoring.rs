@@ -1,6 +1,6 @@
 //! Writing down what the user left, and putting it back ([`crate::restore`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{PersistedStore, Runtime, UiContext};
@@ -8,6 +8,7 @@ use crate::id::NodeId;
 use crate::lifecycle::StateSnapshot;
 use crate::restore::{self, Restore, SavedScope, ScrollBacks};
 use crate::scope::Scope;
+use crate::signal::{Signal, say};
 use crate::store::{Bloc, Store, replace_state_on_registry, with_state_on_registry};
 
 impl Runtime {
@@ -86,6 +87,12 @@ impl Runtime {
         if !is_whole && !screens.has_screens() {
             screens = SavedScope::afresh(false);
         }
+        screens.tidy(!screens.has_screens());
+        if screens.has_screens() {
+            // What is around the screens is no form: nothing has to be compared there.
+            screens.values.retain(|_, value| value.text.is_some());
+            screens.lists.clear();
+        }
         let left_out = restore::fit(&mut stores, &mut screens);
         for (key, text) in stores {
             snapshot.insert(key, text);
@@ -137,9 +144,16 @@ impl Runtime {
             }
         }
         self.saved_stores.replace(saved);
-        let build = build.filter(|build| !build.is_empty() && *build == restore::this_build());
-        if let Some(screens) = build.and(screens).and_then(|screens| SavedScope::restore(&screens)) {
-            self.signals.borrow().root_scope().expect(screens);
+        let is_this_build = build.is_some_and(|build| !build.is_empty() && build == restore::this_build());
+        let Some(screens) = screens.and_then(|screens| SavedScope::restore(&screens)) else { return };
+        let root = self.signals.borrow().root_scope();
+        if is_this_build {
+            root.expect(screens);
+        } else {
+            // Its lines are others. What was typed is gone, and each screen that held something says so.
+            let mut left = BTreeSet::new();
+            screens.touched_screens(&mut left);
+            root.expect_nothing(left, screens.is_touched() && !screens.has_screens());
         }
     }
 
@@ -158,36 +172,50 @@ impl Runtime {
         // What nobody has asked for yet is as good as it was.
         let mut saved = scope.still_saved();
         saved.is_screen = scope.is_screen();
+        if !saved.children.values().any(SavedScope::is_touched) {
+            saved.lists.clear();
+        }
         let mut is_whole = true;
-        for (container, name, child) in scope.named_children() {
-            let place = (container, name);
+        for (list, key_type, child) in scope.all_children() {
+            let Some(name) = child.name() else {
+                if self.signals.borrow().is_touched(&child) {
+                    say(&format!("something was typed under a key of type {key_type}, which has no text, so its screen does not come back. Key it by a number or a text"));
+                    is_whole = false;
+                }
+                continue;
+            };
+            let place = (list.place, name);
             saved.children.remove(&place);
             saved.is_around |= child.is_screen();
             if !child.is_written() {
                 continue;
             }
             let (mut kept, all) = self.save_scope(&child, scrolled);
-            if child.is_screen() && !all {
-                kept = SavedScope::afresh(true);
+            if child.is_screen() {
+                if !all {
+                    kept = SavedScope::afresh(true);
+                }
+                kept.tidy(true);
             }
             saved.is_around |= kept.is_around;
             is_whole &= all || child.is_screen();
+            if kept.is_touched() {
+                saved.lists.insert(list.line, scope.list_count(list.line));
+            }
             if !kept.is_empty() {
                 saved.children.insert(place, kept);
             }
         }
         let store = self.signals.borrow();
         for id in scope.hook_signals() {
-            let Some((place, value)) = store.saved_value(id) else { continue };
-            if scope.is_repeated(place) {
-                if store.is_light(id) {
-                    continue;
+            let Some((line, place, value)) = store.saved_value(id) else { continue };
+            if scope.is_repeated(line) && value.text.is_some() {
+                if value.is_touched() {
+                    if let Some(at) = store.made_at(id) {
+                        say(&format!("{at} makes a signal for each of several rows, so none comes back. Build the rows with cx.keyed"));
+                    }
+                    is_whole = false;
                 }
-                #[cfg(debug_assertions)]
-                if let Some(at) = store.made_at(id) {
-                    eprintln!("[scion] {at} makes a signal for each of several rows, so none comes back. Build the rows with cx.keyed");
-                }
-                is_whole = false;
             } else {
                 saved.values.insert(place, value);
             }
@@ -206,7 +234,58 @@ impl Runtime {
         if let Some(binding) = self.text_bindings.get(&id)
             && self.nodes.get(id).is_some_and(|node| node.is_secret)
         {
-            self.signals.borrow_mut().never_write(binding.id());
+            self.signals.borrow_mut().hide(binding.id());
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            crate::devtools::frame::note_secret(id);
+        }
+    }
+
+    /// Binds the text field `id`. In a box that is marked private it is a secret from the start.
+    pub(super) fn bind_text(&mut self, id: NodeId, binding: Signal<String>) {
+        self.text_bindings.insert(id, binding);
+        let parent = self.nodes.get(id).and_then(|node| node.parent);
+        if self.is_in_private(parent)
+            && let Some(node) = self.nodes.get_mut(id)
+        {
+            node.is_secret = true;
+            self.note_secret(id);
+        }
+    }
+
+    /// Whether what is built under `parent` is in a box that is marked private.
+    pub(super) fn is_in_private(&self, parent: Option<NodeId>) -> bool {
+        let mut at = parent;
+        while let Some(node) = at.and_then(|id| self.nodes.get(id)) {
+            if node.is_private {
+                return true;
+            }
+            at = node.parent;
+        }
+        false
+    }
+
+    /// The first flush of a tree: what its hooks were given is certain now, or the whole app starts afresh.
+    pub(super) fn settle_root(&mut self) {
+        if !self.signals.borrow().is_building_all() {
+            return;
+        }
+        let root = self.signals.borrow().root_scope();
+        let mut signals = self.signals.borrow_mut();
+        signals.settle(&root);
+        let is_refused = root.take_was_refused();
+        if is_refused {
+            signals.take_all_back();
+        }
+        signals.set_building(false);
+        let over = signals.settled(None);
+        drop(signals);
+        drop(over);
+        if std::mem::take(&mut self.takes_over) {
+            self.dispose_leftovers(&root);
+        }
+        // What waits for a tab that is not open yet is nobody's either.
+        for child in if is_refused { root.take_waiting() } else { Vec::new() } {
+            self.end_scope(&child);
         }
     }
 }

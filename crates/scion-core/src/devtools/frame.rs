@@ -75,6 +75,8 @@ thread_local! {
     static ROUTE: RefCell<u32> = const { RefCell::new(0) };
     /// The fields that masked their text at some time ([`note_password_fields`]).
     static PASSWORD_FIELDS: RefCell<BTreeSet<NodeId>> = const { RefCell::new(BTreeSet::new()) };
+    /// Those the app says are secret ([`note_secret`]).
+    static SECRET_FIELDS: RefCell<BTreeSet<NodeId>> = const { RefCell::new(BTreeSet::new()) };
     /// When the oldest input still waiting for a frame entered Rust.
     static INPUT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
@@ -137,6 +139,11 @@ pub(super) fn note_password_fields(ops: &[MutationOp]) {
     });
 }
 
+/// Has the text of a field stay out of the drilldown though it is not masked: the number of a card, a tax number.
+pub(crate) fn note_secret(id: NodeId) {
+    SECRET_FIELDS.with(|fields| _ = fields.borrow_mut().insert(id));
+}
+
 /// `op` for the drilldown: a copy, but with the size of an image in place of its bytes, and nothing of a
 /// password.
 pub(super) fn noted(op: &MutationOp) -> MutationOp {
@@ -146,7 +153,7 @@ pub(super) fn noted(op: &MutationOp) -> MutationOp {
             source: ImageSource::Asset(format!("{} bytes", bytes.len())),
             content_mode: *content_mode,
         },
-        MutationOp::SetText { id, .. } if PASSWORD_FIELDS.with(|fields| fields.borrow().contains(id)) => {
+        MutationOp::SetText { id, .. } if [&PASSWORD_FIELDS, &SECRET_FIELDS].iter().any(|all| all.with(|fields| fields.borrow().contains(id))) => {
             MutationOp::SetText { id: *id, text: REDACTION_PLACEHOLDER.to_string() }
         }
         op => op.clone(),

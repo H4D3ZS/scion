@@ -42,6 +42,8 @@ const DEAD: &[(&str, &str)] = &[
 const NOT_A_CHANGE: &[&str] = &[
     "NodeBuilder::id",
     "NodeBuilder::mark_motion_site",
+    // Notes for `private` what a component is bound to.
+    "NodeBuilder::bound_to",
     "NodePatch::id",
     "NodePatch::content_size",
     "NodePatch::frame",
@@ -630,7 +632,7 @@ fn node_fields(a: &UiNode, b: &UiNode) -> Vec<&'static str> {
             id, kind, tag, motion_site, parent, children, text, placeholder, image, placeholder_color, fallback_asset,
             return_key_type, refreshing, is_overlay, overlay_dismiss_on_backdrop, transform,
             entrance_stagger, progress, control, spring, haptic, transition, a11y_label, a11y_role,
-            a11y_hint, a11y_disabled, a11y_state, a11y_tree, test_id, text_style, is_secret, background, surface, visibility, inert,
+            a11y_hint, a11y_disabled, a11y_state, a11y_tree, test_id, text_style, is_secret, is_private, background, surface, visibility, inert,
             layout, responsive_rules, frame, content_size, lazy_item_count, lazy_template_id, web_view, platform_slot,
             platform_params, platform_gestures, min_lines, event_handlers,
         },

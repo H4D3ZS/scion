@@ -704,6 +704,8 @@ pub struct UiNode {
     /// the field masks it, and not cleared when the user has it shown: [`Self::shown_text`] is what a tool may
     /// repeat.
     pub is_secret: bool,
+    /// Everything in it is private, also what is built later.
+    pub is_private: bool,
     /// Background color, corner radius, and border settings.
     pub background: BackgroundStyle,
     /// Shadow, gradient and corner choice, for a node that has any.
@@ -780,6 +782,7 @@ impl UiNode {
             test_id: None,
             text_style: ResolvedTextStyle::default(),
             is_secret: false,
+            is_private: false,
             background: BackgroundStyle::default(),
             surface: None,
             visibility: VisibilityStyle::default(),

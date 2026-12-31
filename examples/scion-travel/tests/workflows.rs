@@ -340,7 +340,9 @@ fn what_the_app_holds_survives_a_restart() {
     });
     store.update_journey(2, |j| scion_travel::domain::trip::reschedule(j, Day::new(2027, 6, 1)));
     let journey = store.add_journey("Written down too", TODAY.plus_days(9), 3, 700);
-    // Nothing asks for a save: a process that is killed here has to have written it all already.
+    // Nothing asks for a save: a process that is killed here has to have written it all already. What it holds is read now:
+    // once the next one runs, this store is nobody's.
+    let held = store.snapshot();
 
     let mut again = Runtime::with_viewport(phone());
     let reopened = again.build(|cx| Store::at(cx, TODAY, dir.clone()));
@@ -357,7 +359,7 @@ fn what_the_app_holds_survives_a_restart() {
     assert_eq!(reopened.journey(2).expect("the journey").end(), Day::new(2027, 6, 3));
     assert_eq!(reopened.journey(journey).expect("the new journey").travellers, 3);
     // And whatever was not named above.
-    assert_eq!(reopened.snapshot(), store.snapshot(), "something else did not survive");
+    assert_eq!(reopened.snapshot(), held, "something else did not survive");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

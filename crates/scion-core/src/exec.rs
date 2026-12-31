@@ -98,8 +98,9 @@ impl Executor {
         self.tasks.len()
     }
 
-    /// Polls every task that was woken; returns how many ran.
-    pub(crate) fn poll_ready(&mut self, main: Option<Arc<dyn MainThreadWaker>>) -> usize {
+    /// Polls every task that was woken, until `is_over`: a task may sign the person out, and the others were theirs.
+    /// Returns how many ran.
+    pub(crate) fn poll_ready(&mut self, main: Option<Arc<dyn MainThreadWaker>>, is_over: impl Fn() -> bool) -> usize {
         let mut ran = 0;
         loop {
             let ids: Vec<u64> = self.ready.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect();
@@ -107,6 +108,9 @@ impl Executor {
                 return ran;
             }
             for id in ids {
+                if is_over() {
+                    return ran;
+                }
                 let Some(mut task) = self.tasks.remove(&id) else { continue };
                 let waker = Waker::from(Arc::new(TaskWaker { id, ready: Arc::clone(&self.ready), main: main.clone() }));
                 ran += 1;

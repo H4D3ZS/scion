@@ -56,7 +56,7 @@ mod text_traits;
 mod timer;
 mod viewport;
 
-pub use crate::account::{SignedOut, StillThere, forgets, signed_out};
+pub use crate::account::{SCREENS_OF_THE_SYSTEM, SignedOut, StillThere, forgets, signed_out};
 pub use crate::clock::VirtualClock;
 pub use crate::exit::ExitPool;
 pub use crate::embed::{

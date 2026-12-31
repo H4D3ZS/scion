@@ -365,7 +365,7 @@ impl Lightbox {
     /// Creates closed lightbox state for a media set of `count` photos.
     #[track_caller]
     pub fn new(cx: &mut UiContext<'_>, count: usize) -> Self {
-        Self::from_signals(cx.create_signal(false), cx.create_signal(0), count)
+        Self::from_signals(cx.component_state(false), cx.component_state(0), count)
     }
 
     /// Builds the state from caller-owned `open` / `index` signals (e.g. created on a `Runtime`
@@ -607,7 +607,7 @@ fn post_card_impl<'a>(
     theme: Theme,
 ) -> NodeBuilder<'a> {
     let post = post.clone();
-    let expanded = cx.create_signal(false);
+    let expanded = cx.component_state(false);
     let long = post.body.chars().count() > POST_PREVIEW_CHARS;
     let side = card_inset(cx.viewport(), theme);
     cx.vstack(move |cx| {
@@ -816,8 +816,8 @@ impl Comment {
 pub const MAX_THREAD_DEPTH: usize = 3;
 
 fn render_comment(cx: &mut UiContext<'_>, comment: Comment, depth: usize, theme: Theme) {
-    let collapsed = cx.create_signal(depth >= 1);
-    let hearted = cx.create_signal(false);
+    let collapsed = cx.component_state(depth >= 1);
+    let hearted = cx.component_state(false);
     let reply_count = comment.branch_len() - 1;
     let size = if depth == 0 { 36.0 } else { 28.0 };
     let replies = Rc::new(comment.replies.clone());

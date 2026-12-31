@@ -36,9 +36,10 @@ use crate::node::{
     ResolvedTextStyle, UiNode, VisibilityStyle,
 };
 use crate::restore::{Restore, ScrollBacks};
+use crate::restore::Way;
 use crate::scope::{Ended, HookKind, Scope};
 use crate::semantics::SemanticsNode;
-use crate::signal::{
+use crate::signal::{is_forgotten, 
     Signal, SignalStore, SignalStoreExt, active_scope, enter_scope, enter_store, install_default_store,
 };
 #[cfg(debug_assertions)]
@@ -364,6 +365,7 @@ impl Runtime {
 
     /// Creates and registers a new BLoC [`Store<B>`] inside this runtime, making it accessible
     /// via [`Self::use_store`] / [`UiContext::use_store`] with zero provider tree nesting.
+    #[track_caller]
     pub fn create_store<B: Bloc>(&self, initial_state: B::State) -> Store<B> {
         self.stores.borrow_mut().create_store::<B>(initial_state)
     }
@@ -371,6 +373,7 @@ impl Runtime {
     /// Creates and registers a new BLoC [`Store<B>`] with debug inspection enabled
     /// (recording `Debug`-formatted events and state snapshots under `#[cfg(debug_assertions)]`
     /// for `scion mcp` `get_stores`).
+    #[track_caller]
     pub fn create_debug_store<B>(&self, initial_state: B::State) -> Store<B>
     where
         B: Bloc,
@@ -825,7 +828,9 @@ impl Runtime {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     pub fn hot_snapshot(&self) -> crate::hot::HotSnapshot {
         let signals = self.signals.borrow();
-        self.hot.borrow().snapshot(&|scope| self.hot_component(scope), |id, codec| codec.encode(signals.value_any(id)?))
+        // A secret does not travel: the code that comes next may show it somewhere else.
+        let shown = |id| signals.value_any(id).filter(|_| !signals.is_secret(id));
+        self.hot.borrow().snapshot(&|scope| self.hot_component(scope), |id, codec| codec.encode(shown(id)?))
     }
 
     /// Puts the values of `snapshot` back into this freshly built runtime's matching signals and
@@ -891,9 +896,7 @@ impl Runtime {
         for id in timers {
             self.cancel_timer(id);
         }
-        FRAME_LOOPS.with(|l| l.borrow_mut().clear());
-        ONE_SHOTS.with(|l| l.borrow_mut().clear());
-        PLAY_ENDS.with(|ends| ends.borrow_mut().clear());
+        drop_requested();
         self.play_ends.clear();
         cancelled
     }
@@ -1674,11 +1677,7 @@ impl Runtime {
         self.install_requested_play_ends();
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
-        self.signals.borrow().set_building(false);
-        if std::mem::take(&mut self.takes_over) {
-            let root = self.signals.borrow().root_scope();
-            self.dispose_leftovers(&root);
-        }
+        self.settle_root();
         // Woken `async` tasks run first, so what they write lands in this flush.
         let spawned = self.signals.borrow_mut().take_spawned();
         for (scope, future) in spawned {
@@ -1687,7 +1686,8 @@ impl Runtime {
             }
         }
         let main = self.stores.borrow().waker();
-        self.executor.poll_ready(main);
+        let signals = Rc::clone(&self.signals);
+        self.executor.poll_ready(main, || signals.borrow().is_forgotten);
         self.install_requested_frame_loops();
         // Focus requests wait for the mounts below: a host cannot focus a view it has not created.
         let is_focus = |op: &MutationOp| matches!(op, MutationOp::SetFocus { .. });
@@ -2689,11 +2689,24 @@ thread_local! {
     static PLAY_ENDS: RefCell<Vec<(PlayId, PlayEnd)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Drops what was asked for on this thread and not installed yet. It belongs to the thread and not to a runtime, so the
+/// next one would run it.
+pub(crate) fn drop_requested() {
+    let loops = FRAME_LOOPS.with(RefCell::take);
+    let ones = ONE_SHOTS.with(RefCell::take);
+    let ends = PLAY_ENDS.with(RefCell::take);
+    // Outside of the borrows: what one holds may ask for another when it goes.
+    drop((loops, ones, ends));
+}
+
 /// Schedules a one-shot callback on the [`VirtualClock`] after `delay_ms` from anywhere on the UI
 /// thread (an event handler, a reactive patch, or a screen transition). Installed on the next
 /// flush; does zero per-frame work while waiting, and is cancelled if the [`UiContext::keyed`]
 /// child that started it ends first.
 pub fn after_ms(delay_ms: u64, callback: impl FnOnce() + 'static) {
+    if is_forgotten() {
+        return;
+    }
     let scope = active_scope();
     let owner = scope.clone();
     let mut callback = Some(callback);
@@ -2710,6 +2723,9 @@ pub fn after_ms(delay_ms: u64, callback: impl FnOnce() + 'static) {
 /// anywhere on the UI thread before the play starts. A rebuild of the screen drops it, and so does
 /// the end of the [`UiContext::keyed`] child that asked.
 pub fn on_play_end(id: PlayId, callback: impl FnOnce(bool) + 'static) {
+    if is_forgotten() {
+        return;
+    }
     let scope = active_scope();
     let run = move |finished| {
         if scope.as_ref().is_some_and(|scope| !scope.is_live()) {
@@ -2744,6 +2760,9 @@ pub fn on_play_end(id: PlayId, callback: impl FnOnce(bool) + 'static) {
 ///
 /// A loop started from inside a [`UiContext::keyed`] child, such as a routed screen, ends with it.
 pub fn frame_loop(mut callback: impl FnMut(u64) -> bool + 'static) {
+    if is_forgotten() {
+        return;
+    }
     let scope = active_scope();
     let run = move |now| {
         if scope.as_ref().is_some_and(|scope| !scope.is_live()) {
@@ -2803,6 +2822,19 @@ impl<'a> UiContext<'a> {
         self.runtime.create_keyed_signal(self.current_parent, initial)
     }
 
+    /// [`Self::create_signal`] for what a component of the framework keeps for itself, such as the rows that a list shows at
+    /// the moment. It is the same signal when the app is built again for the dark, and nobody would miss it: where a
+    /// line makes another number of them by then, each starts again, and the screen keeps what was typed on it.
+    ///
+    /// Not for what a control is bound to, and not for an app: there, what was written may belong to something else now.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn component_state<T: 'static>(&self, initial: T) -> Signal<T> {
+        let signal = self.create_signal(initial);
+        self.runtime.signals.borrow_mut().of_component(signal.id());
+        signal
+    }
+
     /// [`Runtime::register_hot_extra`] from inside a build.
     #[cfg(any(debug_assertions, feature = "devtools"))]
     pub fn register_hot_extra(
@@ -2822,6 +2854,7 @@ impl<'a> UiContext<'a> {
     }
 
     /// Creates and registers a new BLoC [`Store<B>`] inside the runtime.
+    #[track_caller]
     pub fn create_store<B: Bloc>(&mut self, initial_state: B::State) -> Store<B> {
         self.runtime.create_store::<B>(initial_state)
     }
@@ -2979,7 +3012,27 @@ impl<'a> UiContext<'a> {
         save: impl Fn(&T) -> String + 'static,
         read: impl FnOnce(&str) -> Option<T>,
     ) {
-        let replaced = self.runtime.signals.borrow_mut().keep(signal, save, read, false);
+        self.keep(signal, save, read, Way::Needed);
+    }
+
+    fn keep<T: 'static>(
+        &self,
+        signal: Signal<T>,
+        save: impl Fn(&T) -> String + 'static,
+        read: impl FnOnce(&str) -> Option<T>,
+        way: Way,
+    ) {
+        let mut signals = self.runtime.signals.borrow_mut();
+        if self.runtime.is_in_private(self.current_parent) {
+            signals.hide(signal.id());
+            return;
+        }
+        // For a box that is marked private once what is in it is built.
+        if let Some(parent) = self.current_parent {
+            signals.bound(parent, signal.id());
+        }
+        let replaced = signals.keep(signal, save, read, way);
+        drop(signals);
         // Outside the borrow: a value may hold what writes a signal when it goes.
         drop(replaced);
     }
@@ -2989,19 +3042,23 @@ impl<'a> UiContext<'a> {
     /// back all the same.
     #[doc(hidden)]
     pub fn restores_if_it_fits<T: Restore>(&self, signal: Signal<T>) {
-        let replaced = self.runtime.signals.borrow_mut().keep(signal, T::save, T::restore, true);
-        drop(replaced);
+        self.keep(signal, T::save, T::restore, Way::Light);
     }
 
     /// [`Self::restores`] for a signal that starts from a suggestion which moves by itself, such as the date of today or
-    /// the next free hour. What somebody chose comes back though the suggestion is another one by then; when nobody chose
-    /// anything, today's suggestion stands. Give it the suggestion itself, not what the signal holds: a tree that is built
-    /// again has the choice in it already.
+    /// the next free hour. What somebody chose comes back though the suggestion is another one by then, also when it was
+    /// the suggestion of that day; when nobody chose anything, today's suggestion stands. To choose is to write the
+    /// signal, whoever does it.
     ///
     /// Not for a field that shows a stored record: that one is only right over the same record.
-    pub fn restores_over<T: Restore + PartialEq + 'static>(&self, signal: Signal<T>, suggestion: T) {
-        let save = move |value: &T| if *value == suggestion { None::<String>.save() } else { Some(value.save()).save() };
-        self.restores_as(signal, save, |saved| T::restore(&<Option<String>>::restore(saved)??));
+    pub fn restores_over<T: Restore>(&self, signal: Signal<T>) {
+        self.keep(signal, T::save, T::restore, Way::OverSuggestion);
+    }
+
+    /// Has the screen start afresh when `signal` came back with something that `is_right` does not allow: a control knows
+    /// its range, and eight seats may be five by now. Call it after the signal was bound.
+    pub fn allows<T: 'static>(&self, signal: Signal<T>, is_right: impl FnOnce(&T) -> bool) {
+        self.runtime.signals.borrow_mut().allow(signal, is_right);
     }
 
     /// Keeps `signal` out of what comes back with the screen, also when a control is bound to it. For what the app stores
@@ -3026,6 +3083,10 @@ impl<'a> UiContext<'a> {
     pub fn restore_screen(&self, name: String, is_written: impl Fn() -> bool + 'static) {
         if let Some(scope) = self.runtime.scope() {
             scope.set_screen(Rc::new(is_written));
+            // Another build of the app left something on it, and it belongs to no line of this one.
+            if self.runtime.signals.borrow().root_scope().take_left_by_another(&name) {
+                scope.say_afresh();
+            }
             scope.set_name(name);
         }
     }
@@ -3082,8 +3143,13 @@ impl<'a> UiContext<'a> {
     /// rt.flush_mutations();
     /// assert_eq!(runs.get_untracked(), 2);
     /// ```
+    ///
+    /// Its first run is no change. It does not write over what the user had put into a field and what came back with the
+    /// screen: an effect that clears the city when another country is chosen leaves both when the app is opened again.
     pub fn use_effect(&mut self, effect: impl Fn() + 'static) {
+        self.runtime.signals.borrow_mut().is_first_run = true;
         self.hook_node(effect);
+        self.runtime.signals.borrow_mut().is_first_run = false;
     }
 
     /// A hidden, layout-free node ([`HOOK_TAG`]) whose reactive closure is `run`, so hooks reuse
@@ -3104,6 +3170,7 @@ impl<'a> UiContext<'a> {
     }
 
     /// Creates and registers a new debug-inspectable BLoC [`Store<B>`] inside the runtime.
+    #[track_caller]
     pub fn create_debug_store<B>(&self, initial_state: B::State) -> Store<B>
     where
         B: Bloc,
@@ -3268,7 +3335,9 @@ impl<'a> UiContext<'a> {
     /// ```
     pub fn slider(&mut self, value: Signal<f32>, range: std::ops::RangeInclusive<f32>) -> NodeBuilder<'_> {
         self.restores(value);
+        self.allows(value, |at| range.contains(at));
         self.control(WidgetKind::Slider, ControlStyle::slider(range))
+            .bound_to(value)
             .reactive(move |patch| patch.set_control_value(value.get()))
             .on_value_changed(move |new| {
                 value.set_if_changed(new);
@@ -3279,7 +3348,7 @@ impl<'a> UiContext<'a> {
     /// [`NodeBuilder::a11y_label`].
     pub fn switch(&mut self, on: Signal<bool>) -> NodeBuilder<'_> {
         self.restores(on);
-        self.switch_part(on)
+        self.switch_part(on).bound_to(on)
     }
 
     /// [`Self::switch`] for a component that uses one to talk to the host. It does not come back with the screen.
@@ -3371,7 +3440,7 @@ impl<'a> UiContext<'a> {
         let id = self
             .runtime
             .alloc_node(WidgetKind::TextInput, self.current_parent);
-        self.runtime.text_bindings.insert(id, binding);
+        self.runtime.bind_text(id, binding);
         NodeBuilder {
             runtime: self.runtime,
             id,
@@ -3389,7 +3458,7 @@ impl<'a> UiContext<'a> {
         let id = self
             .runtime
             .alloc_node(WidgetKind::RichTextInput, self.current_parent);
-        self.runtime.text_bindings.insert(id, binding);
+        self.runtime.bind_text(id, binding);
         NodeBuilder {
             runtime: self.runtime,
             id,
@@ -4215,19 +4284,33 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Marks what this field holds as a secret that the user may see, such as a tax number. It is not saved with the
-    /// screen when the app leaves it, and no tool repeats it. On a container it marks each field in it, so it can follow
-    /// a component that puts a label over its field. A field that masks its text, or whose [`Self::content_type`] is a
+    /// screen when the app leaves it, and no tool repeats it. On a container it marks everything in it, also what is
+    /// built in it later: each field, and what each switch, choice and date in it is bound to. So it can follow a
+    /// component that puts a label over its field. A field that masks its text, or whose [`Self::content_type`] is a
     /// password, a code or a card, is one already.
     pub fn private(self) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.is_private = true;
+        }
         let mut below = vec![self.id];
         while let Some(id) = below.pop() {
             let Some(node) = self.runtime.nodes.get_mut(id) else { continue };
             below.extend(node.children.iter().copied());
+            self.runtime.signals.borrow_mut().hide_under(id);
             if self.runtime.text_bindings.contains_key(&id) {
                 node.is_secret = true;
                 self.runtime.note_secret(id);
             }
         }
+        self
+    }
+
+    /// Says that this component is bound to `signal`, for one that asked for it before it had a node. A component that
+    /// is marked [`Self::private`] is then a secret as a field is.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn bound_to<T: 'static>(self, signal: Signal<T>) -> Self {
+        self.runtime.signals.borrow_mut().bound(self.id, signal.id());
         self
     }
 

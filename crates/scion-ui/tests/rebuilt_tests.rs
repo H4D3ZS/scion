@@ -1,0 +1,167 @@
+//! The app is built again in the same process, for the dark or another text size, and by then a component makes another number
+//! of signals than before: a list has other rows in its window after the phone was turned, or there is one component more. What
+//! a component keeps for itself is no reason to take away what somebody typed beside it.
+
+use std::collections::BTreeSet;
+
+use scion_core::{EventKind, EventPayload, WidgetKind};
+use scion_ui::gestures::ReorderableList;
+use scion_ui::prelude::*;
+use scion_ui::virtualize::{virtual_grid, virtual_list, virtual_list_variable};
+
+const ROW: f32 = 40.0;
+const ITEMS: usize = 900;
+
+fn dark(rt: &mut Runtime) -> Runtime {
+    rt.set_viewport(Viewport { dark_mode: !rt.viewport().dark_mode, ..rt.viewport() });
+    assert!(rt.needs_restyle());
+    rt.successor()
+}
+
+/// Tells everything that scrolls that it is `y` down, as a host does.
+fn scroll(rt: &mut Runtime, y: f32) {
+    let handlers: Vec<u64> = rt.nodes().filter_map(|(_, node)| node.event_handlers.get(&EventKind::Scroll).copied()).collect();
+    assert!(!handlers.is_empty());
+    for handler in handlers {
+        rt.dispatch_event(handler, EventPayload::Scroll { x: 0.0, y });
+    }
+    rt.flush_mutations();
+}
+
+/// The items on the screen, by what their cells say.
+fn shown(rt: &Runtime) -> BTreeSet<usize> {
+    rt.nodes().filter_map(|(_, node)| node.text.as_deref()?.strip_prefix("item ")?.parse().ok()).collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum List { Plain, Grid, Variable, Sorted }
+
+/// A search field above a list, in a window of this height.
+fn page(rt: &mut Runtime, list: List, window: f32, columns: usize) -> Signal<String> {
+    let search = rt.build(|cx| {
+        let search = cx.use_state(String::new());
+        let cell = |cx: &mut UiContext<'_>, item: Signal<usize>| {
+            cx.reactive_text(move || format!("item {}", item.get()));
+        };
+        cx.screen(|cx| {
+            cx.text_input(search);
+            match list {
+                List::Plain => _ = virtual_list(cx, || ITEMS, ROW, 0.0, window, cell),
+                List::Grid => _ = virtual_grid(cx, || ITEMS, columns, ROW, 0.0, window, cell),
+                List::Variable => _ = virtual_list_variable(cx, || ITEMS, |_| ROW, ROW, 0.0, window, None, cell),
+                List::Sorted => _ = ReorderableList::new(ROW, window).gap(0.0).mount(cx, || (0..ITEMS).collect(), |_, _| {}, cell),
+            }
+        });
+        search
+    });
+    rt.flush_mutations();
+    search
+}
+
+/// Somebody searches, scrolls and turns the phone. Later it goes dark.
+#[test]
+fn a_list_with_another_window_leaves_what_was_typed_and_shows_the_rows_it_is_scrolled_to() {
+    for list in [List::Plain, List::Grid, List::Variable, List::Sorted] {
+        for (window, columns) in [(700.0, 2), (240.0, 2), (400.0, 3)] {
+            let mut rt = Runtime::new();
+            page(&mut rt, list, 400.0, 2).set("milk".into());
+            scroll(&mut rt, 50.0 * ROW);
+            let in_a_row = if matches!(list, List::Grid) { 2 } else { 1 };
+            assert!(shown(&rt).contains(&(50 * in_a_row)), "{list:?}: {:?}", shown(&rt));
+
+            let mut rt = dark(&mut rt);
+            let search = page(&mut rt, list, window, columns);
+            // Once more, for what an effect has written.
+            rt.flush_mutations();
+            assert_eq!(search.get_untracked(), "milk", "{list:?}, {window} and {columns}: what was typed is gone");
+            assert!(!rt.started_afresh(), "{list:?}, {window} and {columns}");
+            let in_a_row = if matches!(list, List::Grid) { columns } else { 1 };
+            let last = 50 + (window / ROW) as usize;
+            let missing: Vec<usize> = (50 * in_a_row..last * in_a_row).filter(|item| !shown(&rt).contains(item)).collect();
+            assert!(missing.is_empty(), "{list:?}, {window} and {columns}: not on the screen: {missing:?}\nbut {:?}", shown(&rt));
+
+            // And it scrolls on.
+            scroll(&mut rt, 70.0 * ROW);
+            assert!(shown(&rt).contains(&(70 * in_a_row)), "{list:?}: {:?}", shown(&rt));
+        }
+    }
+}
+
+type Build = fn(&mut UiContext<'_>, Signal<usize>, Signal<String>, Theme);
+
+/// Components that keep something for themselves. What they are bound to is made once, by the page.
+const COMPONENTS: [(&str, Build); 7] = [
+    ("a carousel", |cx, active, _, theme| {
+        carousel(cx, 3, 200.0, active, theme, |cx| {
+            for slide in 0..3 {
+                cx.text(format!("slide {slide}"));
+            }
+        });
+    }),
+    ("a password field", |cx, _, text, theme| _ = password_field(cx, "Password", "", text, theme)),
+    ("a picker", |cx, choice, _, theme| _ = select_picker(cx, "From", &["Everyday", "Savings"], choice, theme)),
+    ("comments", |cx, _, _, theme| {
+        let reply = Comment::new("Ben", "B", "Me too", "1m");
+        comment_thread(cx, &[Comment::new("Ada", "A", "I like it", "2m").with_replies(vec![reply])], theme);
+    }),
+    ("a table", |cx, _, _, theme| {
+        let rows = [vec!["Milk".to_owned()], vec!["Bread".to_owned()]];
+        data_table(cx, &[TableColumn::text("Name")], &rows, theme);
+    }),
+    ("a sheet", |cx, _, _, theme| {
+        let open = cx.component_state(true);
+        BottomSheet::new(theme).mount(cx, open, |cx| {
+            cx.text("Sheet");
+        });
+    }),
+    ("a list", |cx, _, _, _| {
+        virtual_list(cx, || 90, ROW, 0.0, 300.0, |cx, item| {
+            cx.reactive_text(move || format!("item {}", item.get()));
+        });
+    }),
+];
+
+/// A component is there once. It is used, and then the phone goes dark and there are two of it: the page has loaded more.
+#[test]
+fn one_component_more_leaves_what_was_typed() {
+    let app = |rt: &mut Runtime, build: Build, times: usize| {
+        let note = rt.build(|cx| {
+            let note = cx.use_state(String::new());
+            let (number, text) = (cx.use_state(0_usize), cx.use_state(String::new()));
+            cx.screen(|cx| {
+                cx.text_input(note);
+                for _ in 0..times {
+                    build(cx, number, text, Theme::light());
+                }
+            });
+            note
+        });
+        rt.flush_mutations();
+        note
+    };
+    let mut lost = Vec::new();
+    for (name, build) in COMPONENTS {
+        for (before, after) in [(1, 2), (2, 1)] {
+            let mut rt = Runtime::new();
+            app(&mut rt, build, before).set("dear Ada".into());
+            // Everything in it that can be used, is: tapped, and scrolled.
+            let taps: Vec<u64> = rt.nodes().filter_map(|(_, node)| node.event_handlers.get(&EventKind::Tap).copied()).collect();
+            for handler in taps {
+                rt.dispatch_event(handler, EventPayload::Click);
+                rt.flush_mutations();
+            }
+            let scrollers: Vec<u64> = rt.nodes().filter_map(|(_, node)| node.event_handlers.get(&EventKind::Scroll).copied()).collect();
+            for handler in scrollers {
+                rt.dispatch_event(handler, EventPayload::Scroll { x: 400.0, y: 800.0 });
+                rt.flush_mutations();
+            }
+            let mut rt = dark(&mut rt);
+            let note = app(&mut rt, build, after);
+            if note.get_untracked() != "dear Ada" {
+                lost.push(format!("{name}, {before} before and {after} after"));
+            }
+            assert!(rt.nodes().any(|(_, node)| node.kind == WidgetKind::TextInput));
+        }
+    }
+    assert!(lost.is_empty(), "what was typed beside it is gone:\n{}", lost.join("\n"));
+}

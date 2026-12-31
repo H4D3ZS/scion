@@ -23,11 +23,10 @@ use std::marker::PhantomData;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
-use slotmap::SlotMap;
 
 use crate::clock::VirtualClock;
-use crate::id::{SignalId, StoreId, TimerId, store_id_to_u64};
-use crate::scope::HookKind;
+use crate::id::{Arena, SignalId, StoreId, TimerId, store_id_to_u64};
+use crate::scope::{HookKind, line_of};
 #[cfg(debug_assertions)]
 use crate::secrets::mask_debug;
 use crate::signal::{Signal, SignalStore, SignalStoreExt};
@@ -651,7 +650,7 @@ struct StoreEntry {
 
 /// Type-erased BLoC store arena owned by [`crate::Runtime`].
 pub(crate) struct StoreRegistry {
-    slots: SlotMap<StoreId, StoreEntry>,
+    slots: Arena<StoreId, StoreEntry>,
     /// The stores of each type, in the order they were created.
     by_type: HashMap<TypeId, Vec<StoreId>>,
     observers: Vec<Box<dyn StoreObserver>>,
@@ -668,7 +667,7 @@ impl StoreRegistry {
         clock_hub: Rc<RefCell<ClockHub>>,
     ) -> Self {
         Self {
-            slots: SlotMap::with_key(),
+            slots: Arena::default(),
             by_type: HashMap::new(),
             observers: Vec::new(),
             signals,
@@ -709,15 +708,17 @@ impl StoreRegistry {
     }
 
     /// The store that the running hook made in the tree before this one.
-    fn kept_store<B: Bloc>(&mut self) -> Option<Store<B>> {
+    fn kept_store<B: Bloc>(&mut self, line: u64) -> Option<Store<B>> {
         let scope = self.signals.borrow().hook_scope();
-        let id = std::iter::from_fn(|| scope.kept_store(TypeId::of::<B>())).find(|id| self.slots.contains_key(*id))?;
-        self.note_created::<B>(id);
+        let id = std::iter::from_fn(|| scope.kept_store(line)).find(|id| self.slots.contains_key(*id))?;
+        self.note_created::<B>(id, line);
         Some(Store::from_id(id))
     }
 
+    #[track_caller]
     pub(crate) fn create_store<B: Bloc>(&mut self, initial_state: B::State) -> Store<B> {
-        if let Some(kept) = self.kept_store::<B>() {
+        let line = line_of(TypeId::of::<B>(), std::panic::Location::caller());
+        if let Some(kept) = self.kept_store::<B>(line) {
             return kept;
         }
         let id = self.slots.insert(StoreEntry {
@@ -729,17 +730,17 @@ impl StoreRegistry {
             #[cfg(debug_assertions)]
             event_formatter: None,
         });
-        self.note_created::<B>(id);
+        self.note_created::<B>(id, line);
         Store::from_id(id)
     }
 
     /// Makes `id` the store [`Self::try_use_store`] finds, and gives it to the open scope.
-    fn note_created<B: Bloc>(&mut self, id: StoreId) {
+    fn note_created<B: Bloc>(&mut self, id: StoreId, line: u64) {
         let of_type = self.by_type.entry(TypeId::of::<B>()).or_default();
         of_type.retain(|other| *other != id);
         of_type.push(id);
         let signals = self.signals.borrow();
-        signals.hook_scope().made_store(TypeId::of::<B>(), id);
+        signals.hook_scope().made_store(line, id);
         if let Some(scope) = signals.scope() {
             scope.own_store(id);
         }
@@ -773,13 +774,15 @@ impl StoreRegistry {
         dropped
     }
 
+    #[track_caller]
     pub(crate) fn create_debug_store<B>(&mut self, initial_state: B::State) -> Store<B>
     where
         B: Bloc,
         B::State: fmt::Debug,
         B::Event: fmt::Debug,
     {
-        if let Some(kept) = self.kept_store::<B>() {
+        let line = line_of(TypeId::of::<B>(), std::panic::Location::caller());
+        if let Some(kept) = self.kept_store::<B>(line) {
             return kept;
         }
         let id = self.slots.insert(StoreEntry {
@@ -799,7 +802,7 @@ impl StoreRegistry {
                     .unwrap_or_else(|| "<unavailable>".to_string())
             })),
         });
-        self.note_created::<B>(id);
+        self.note_created::<B>(id, line);
         Store::from_id(id)
     }
 

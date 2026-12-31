@@ -11,12 +11,10 @@ use std::panic::Location;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 
-use slotmap::SlotMap;
-
-use crate::id::{NodeId, NodeMap, SignalId};
+use crate::id::{Arena, NodeId, NodeMap, SignalId};
 use crate::account::Part;
-use crate::restore::{Kept, SavedValue};
-use crate::scope::{HookKind, Scope};
+use crate::restore::{Kept, SavedValue, Way, stands_for};
+use crate::scope::{HookKind, Scope, line_of};
 
 thread_local! {
     static ACTIVE_STORE: RefCell<Option<Weak<RefCell<SignalStore>>>> = const { RefCell::new(None) };
@@ -151,17 +149,50 @@ struct SignalSlot {
     /// Shared so a reader can let go of the store while its closure runs.
     value: Option<Rc<dyn Any>>,
     subscribers: BTreeSet<NodeId>,
-    /// The scope it was made in, and which hook of it that was.
+    /// The scope it was made in, by which line and what kind of hook, and which one of that line it is.
     made_in: Scope,
+    line: u64,
     place: u64,
+    kind: HookKind,
     made_at: &'static Location<'static>,
     /// How it is written down when the app leaves the screen, for one that comes back
     /// ([`UiContext::restores`](crate::UiContext::restores)).
     kept: Option<Kept>,
-    /// What it held before it was given what was saved, in case that has to be taken back.
-    started_as: Option<Rc<dyn Any>>,
+    /// Whether somebody else held it before this tree, and what this tree starts it from, in case it is taken back.
+    given: Given,
+    start: Option<Rc<dyn Any>>,
+    /// It was written since it was made.
+    is_written: bool,
     /// It was bound to a field that takes a secret, or the app keeps it elsewhere.
     is_never_written: bool,
+    is_secret: bool,
+    /// A component of the framework keeps it for itself ([`UiContext::component_state`](crate::UiContext::component_state)).
+    is_component: bool,
+}
+
+/// Where the value of a signal is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Given {
+    /// From the hook that made it, or from the user since.
+    No,
+    /// From the tree before.
+    Handed,
+    /// From another process.
+    Saved,
+}
+
+impl SignalSlot {
+    /// Whether there is something in it that would be missed: what a user put there, or the app wrote.
+    fn is_touched(&self) -> bool {
+        if self.kind != HookKind::State || self.is_component {
+            return false;
+        }
+        match (&self.kept, &self.value) {
+            (Some(kept), _) if kept.is_light => false,
+            (Some(kept), Some(value)) if !self.is_never_written => kept.is_touched(&**value, self.is_written),
+            _ => self.is_written,
+        }
+    }
 }
 
 /// A future on its way to the executor, with the scope it was started in.
@@ -170,7 +201,7 @@ pub(crate) type Spawned = (Option<Scope>, Pin<Box<dyn Future<Output = ()>>>);
 /// Internal reactive signal arena and fine-grained dependency graph owned by [`crate::Runtime`].
 #[derive(Default)]
 pub(crate) struct SignalStore {
-    slots: SlotMap<SignalId, SignalSlot>,
+    slots: Arena<SignalId, SignalSlot>,
     node_subscriptions: NodeMap<BTreeSet<SignalId>>,
     dirty_nodes: BTreeSet<NodeId>,
     tracking_stack: Vec<NodeId>,
@@ -180,8 +211,14 @@ pub(crate) struct SignalStore {
     root: Scope,
     /// Counts the trees that were built over this state.
     tree: u32,
+    /// The signals that were bound to a control under a node, for a node that is marked private afterwards.
+    bound_under: NodeMap<Vec<SignalId>>,
     /// What the app keeps for a person outside of all this, and how it is cleared.
     pub(crate) parts: Vec<Part>,
+    /// Values that were taken back, dropped once the store is free: one may hold what writes a signal when it goes.
+    over: Vec<Rc<dyn Any>>,
+    /// An effect runs for the first time.
+    pub(crate) is_first_run: bool,
     /// The person signed out: nothing in here is written down or handed on any more.
     pub(crate) is_forgotten: bool,
     /// Started with [`spawn`], taken by the next flush.
@@ -317,6 +354,19 @@ pub(crate) fn forget_active() -> Option<Vec<Part>> {
     Some(store.parts.clone())
 }
 
+/// Whether the person who used the app on this thread has signed out, and the next one is not there yet.
+pub(crate) fn is_forgotten() -> bool {
+    active_store().as_ref().and_then(Weak::upgrade).is_some_and(|store| store.borrow().is_forgotten)
+}
+
+/// Says out loud, in a debug build, why something that was left does not come back.
+pub(crate) fn say(what: &str) {
+    #[cfg(debug_assertions)]
+    eprintln!("[scion] {what}");
+    #[cfg(not(debug_assertions))]
+    let _ = what;
+}
+
 pub(crate) fn install_default_store(store: &Rc<RefCell<SignalStore>>) {
     ACTIVE_STORE.with(|cell| {
         *cell.borrow_mut() = Some(Rc::downgrade(store));
@@ -361,33 +411,47 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
     fn hook<T: 'static>(&self, kind: HookKind, value: T) -> (Signal<T>, Option<T>) {
         let made_at = Location::caller();
         let mut store = self.borrow_mut();
-        let (scope, of) = (store.hook_scope(), TypeId::of::<T>());
-        let kept = std::iter::from_fn(|| scope.kept_signal(kind, of)).find(|id| store.slots.contains_key(*id));
+        let scope = store.hook_scope();
+        let line = line_of((kind, TypeId::of::<T>()), made_at);
+        let kept = std::iter::from_fn(|| scope.kept_signal(line)).find(|id| store.slots.contains_key(*id));
         let (id, unused) = match kept {
+            Some(id) if kind == HookKind::State => {
+                let start: Rc<dyn Any> = Rc::new(value);
+                if let Some(slot) = store.slots.get_mut(id) {
+                    (slot.given, slot.start) = (Given::Handed, Some(start));
+                }
+                (id, None)
+            }
             Some(id) => (id, Some(value)),
             None => {
                 let slot = SignalSlot {
                     value: Some(Rc::new(value)),
                     subscribers: BTreeSet::new(),
                     made_in: scope.clone(),
+                    line,
                     place: 0,
+                    kind,
                     made_at,
                     kept: None,
-                    started_as: None,
+                    given: Given::No,
+                    start: None,
+                    is_written: false,
                     is_never_written: false,
+                    is_secret: false,
+                    is_component: false,
                 };
                 (store.slots.insert(slot), None)
             }
         };
-        let place = scope.made_signal(kind, of, id, made_at);
+        let place = scope.made_signal(line, id);
         if let Some(slot) = store.slots.get_mut(id) {
             (slot.place, slot.made_at) = (place, made_at);
         }
-        // A second row. The first may have been given what another row held.
-        if scope.is_repeated(place) {
-            let is_given = |row: &SignalId| store.slots.get(*row).is_some_and(|slot| slot.place == place && slot.started_as.is_some());
+        // A second row. The first may have been given what another row held in another process.
+        if scope.is_repeated(line) {
+            let is_given = |row: &SignalId| store.slots.get(*row).is_some_and(|slot| slot.line == line && slot.given == Given::Saved);
             if let Some(first) = scope.hook_signals().into_iter().find(is_given) {
-                store.does_not_fit(first, &scope);
+                store.does_not_fit(first, &scope, "makes several signals now");
             }
         }
         if let Some(scope) = store.scopes.last() {
@@ -446,19 +510,27 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
 
     fn set<T: 'static>(&self, signal: Signal<T>, value: T) {
         let mut store = self.borrow_mut();
+        if store.came_back(signal.id) {
+            return;
+        }
         let Some(slot) = store.slots.get_mut(signal.id) else { return };
         slot.value = Some(Rc::new(value));
+        slot.is_written = true;
         store.mark_subscribers_dirty(signal.id);
     }
 
     fn set_if_changed<T: PartialEq + 'static>(&self, signal: Signal<T>, value: T) -> bool {
         let mut store = self.borrow_mut();
+        if store.came_back(signal.id) {
+            return false;
+        }
         let Some(slot) = store.slots.get_mut(signal.id) else { return false };
         if let Some(current) = slot.value.as_ref().and_then(|v| v.downcast_ref::<T>())
             && *current == value {
                 return false;
             }
         slot.value = Some(Rc::new(value));
+        slot.is_written = true;
         store.mark_subscribers_dirty(signal.id);
         true
     }
@@ -466,7 +538,11 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
     fn update<T: 'static>(&self, signal: Signal<T>, f: impl FnOnce(&mut T)) {
         let boxed = {
             let mut store = self.borrow_mut();
+            if store.came_back(signal.id) {
+                return;
+            }
             let Some(slot) = store.slots.get_mut(signal.id) else { return };
+            slot.is_written = true;
             slot.value
                 .take()
                 .expect("re-entrant update() on the same Signal")
@@ -514,15 +590,15 @@ impl SignalStore {
             return false;
         }
         slot.value = Some(Rc::from(value));
+        slot.is_written = true;
         self.mark_subscribers_dirty(id);
         true
     }
 }
 
 impl SignalStore {
-    /// Has `signal` written down with its scope from now on, and gives it what was saved in its place. What it holds
-    /// now is what it starts from; a signal that was handed to a tree built again started earlier. The first who asks
-    /// in a tree says how it is written.
+    /// Has `signal` written down with its scope from now on, and gives it what was saved in its place, or has what it was
+    /// handed from the tree before fit the control of this one. The first who asks in a tree says how it is written.
     ///
     /// The caller drops what comes back once the store is free.
     pub(crate) fn keep<T: 'static>(
@@ -530,64 +606,241 @@ impl SignalStore {
         signal: Signal<T>,
         save: impl Fn(&T) -> String + 'static,
         read: impl FnOnce(&str) -> Option<T>,
-        is_light: bool,
-    ) -> Option<Rc<dyn Any>> {
+        way: Way,
+    ) -> Vec<Rc<dyn Any>> {
         let tree = self.tree;
-        let slot = self.slots.get_mut(signal.id).filter(|slot| !slot.is_never_written)?;
-        if let Some(kept) = &mut slot.kept {
-            if kept.tree != tree {
-                kept.asked_again(tree, save);
-            }
-            return None;
+        let Some(slot) = self.slots.get_mut(signal.id).filter(|slot| !slot.is_never_written) else { return Vec::new() };
+        if slot.kept.as_ref().is_some_and(|kept| kept.tree == tree) {
+            return Vec::new();
         }
-        let mut kept = Kept::new(slot.value.as_deref()?.downcast_ref::<T>()?, tree, save);
-        kept.is_light = is_light;
         let scope = slot.made_in.clone();
-        let saved = scope.take_saved_value(slot.place);
-        let (is_loop, restored) = (scope.is_repeated(slot.place), saved.map(|saved| kept.restored(saved)));
-        slot.kept = Some(kept);
-        let value = restored?.filter(|_| !is_loop).and_then(|text| read(&text));
-        let Some(value) = value else {
-            self.does_not_fit(signal.id, &scope);
-            return None;
+        let handed = (slot.given == Given::Handed).then(|| slot.start.clone()).flatten();
+        // Made in this tree, or it is asked for again without having been made again: then it starts from what it holds.
+        let starts_as = handed.clone().or_else(|| slot.value.clone());
+        let Some(kept) = starts_as.as_deref().and_then(|start| start.downcast_ref::<T>()).map(|start| Kept::new(start, tree, save, way))
+        else {
+            return Vec::new();
         };
-        let old = slot.value.replace(Rc::new(value));
-        slot.started_as.clone_from(&old);
-        self.mark_subscribers_dirty(signal.id);
-        old
+        let initial = kept.initial;
+        if let Some(before) = slot.kept.replace(kept) {
+            let (Some(start), Some(value)) = (handed, slot.value.clone()) else {
+                // Asked for by a part that is built later. What it holds is right, and it started where it started.
+                if let Some(kept) = &mut slot.kept {
+                    kept.initial = before.initial;
+                }
+                return Vec::new();
+            };
+            if way == Way::OverSuggestion {
+                // Nobody chose anything, so it is the suggestion of today.
+                return if slot.is_written { Vec::new() } else { self.give(signal.id, start) };
+            }
+            let was = before.text(&*value);
+            let Some(chosen) = was.filter(|_| before.is_touched(&*value, slot.is_written)) else {
+                if before.initial != initial {
+                    self.root_or_screen(&scope).note_moved();
+                }
+                return self.give(signal.id, start);
+            };
+            // What was chosen is what it starts from by now, such as a setting that was stored.
+            if stands_for(&chosen) == initial {
+                return self.give(signal.id, start);
+            }
+            if before.initial != initial {
+                self.does_not_fit(signal.id, &scope, "starts from something else than before");
+                return Vec::new();
+            }
+            return match read(&chosen) {
+                Some(value) => self.give(signal.id, Rc::new(value)),
+                None => {
+                    self.does_not_fit(signal.id, &scope, "holds what is no choice any more");
+                    Vec::new()
+                }
+            };
+        }
+
+        let Some(saved) = scope.take_saved_value(slot.place) else { return Vec::new() };
+        let is_loop = scope.is_repeated(slot.line);
+        let is_moved = way != Way::OverSuggestion && saved.initial != initial;
+        let Some(text) = saved.text else {
+            // Nobody touched it, and what else was typed may have been typed because of it.
+            if is_moved {
+                self.does_not_fit(signal.id, &scope, "starts from something else than when this screen was left");
+            }
+            return Vec::new();
+        };
+        if way != Way::OverSuggestion && stands_for(&text) == initial {
+            return Vec::new();
+        }
+        if is_moved {
+            self.does_not_fit(signal.id, &scope, "starts from something else than when this screen was left");
+            return Vec::new();
+        }
+        let Some(value) = (!is_loop).then_some(text).and_then(|text| read(&text)) else {
+            self.does_not_fit(signal.id, &scope, "cannot read what was left");
+            return Vec::new();
+        };
+        (slot.given, slot.is_written) = (Given::Saved, true);
+        slot.start.clone_from(&slot.value);
+        self.give(signal.id, Rc::new(value))
     }
 
-    /// What was saved for `id` belongs to something else, or cannot be read.
-    fn does_not_fit(&mut self, id: SignalId, scope: &Scope) {
+    /// Whether `id` holds what a user had put there and got back, while an effect runs that is as new as its screen.
+    fn came_back(&self, id: SignalId) -> bool {
+        self.is_first_run
+            && self.slots.get(id).is_some_and(|slot| {
+                let is_new = slot.made_in.is_building() || self.root.is_building();
+                is_new && slot.given != Given::No && slot.kept.is_some() && slot.is_touched()
+            })
+    }
+
+    /// Puts `value` into `id`. The caller drops what was there.
+    fn give(&mut self, id: SignalId, value: Rc<dyn Any>) -> Vec<Rc<dyn Any>> {
+        let old = self.slots.get_mut(id).and_then(|slot| slot.value.replace(value));
+        self.mark_subscribers_dirty(id);
+        old.into_iter().collect()
+    }
+
+    /// Refuses `signal` if it was given something that `is_right` does not allow: a control knows its range, and the one
+    /// who made the signal does not.
+    pub(crate) fn allow<T: 'static>(&mut self, signal: Signal<T>, is_right: impl FnOnce(&T) -> bool) {
+        let Some(slot) = self.slots.get(signal.id).filter(|slot| slot.given != Given::No) else { return };
+        let is_wrong = slot.value.as_deref().and_then(|value| value.downcast_ref::<T>()).is_some_and(|value| !is_right(value));
+        if is_wrong {
+            let scope = slot.made_in.clone();
+            self.does_not_fit(signal.id, &scope, "holds what its control does not allow any more");
+        }
+    }
+
+    /// What was given to `id` belongs to something else, or cannot be read.
+    fn does_not_fit(&mut self, id: SignalId, scope: &Scope, why: &str) {
         let Some(slot) = self.slots.get_mut(id) else { return };
         // What is around screens is no form: each of its values stands for itself.
         if scope.is_around_screens() || slot.kept.as_ref().is_some_and(|kept| kept.is_light) {
-            if let Some(start) = slot.started_as.take() {
-                slot.value = Some(start);
-                self.mark_subscribers_dirty(id);
-            }
+            self.take_back(id);
             return;
         }
-        #[cfg(debug_assertions)]
-        eprintln!("[scion] {} starts from something else than when this screen was left, or cannot read it: the screen starts afresh", slot.made_at);
+        say(&format!("{} {why}: the screen starts afresh", slot.made_at));
         self.refuse(scope);
     }
 
-    /// Something saved does not fit in `scope`. A child is built once more; what is outside of every child cannot be,
-    /// so everything takes back what it was given.
+    /// Has `id` start as if it had never been given anything.
+    fn take_back(&mut self, id: SignalId) {
+        if let Some(slot) = self.slots.get_mut(id).filter(|slot| slot.given != Given::No)
+            && let Some(start) = slot.start.take()
+        {
+            let old = slot.value.replace(start);
+            (slot.given, slot.is_written) = (Given::No, false);
+            self.over.extend(old);
+            self.mark_subscribers_dirty(id);
+        }
+    }
+
+    /// Something does not fit in `scope`. A child is built once more; what is outside of every child cannot be, so
+    /// everything takes back what it was given.
     fn refuse(&mut self, scope: &Scope) {
-        scope.refuse(&self.root);
+        self.root_or_screen(scope).set_refused();
         if self.root.is_refused() {
-            let given: Vec<SignalId> =
-                self.slots.iter().filter(|(_, slot)| slot.started_as.is_some()).map(|(id, _)| id).collect();
-            for id in given {
-                if let Some(slot) = self.slots.get_mut(id) {
-                    slot.value = slot.started_as.take();
-                    self.mark_subscribers_dirty(id);
-                }
-            }
+            self.take_all_back();
             self.root.start_afresh();
         }
+    }
+
+    /// Has every signal start as if it had never been given anything. What is built after the root was refused was still
+    /// given what waited for it, so this is done once more at the end.
+    pub(crate) fn take_all_back(&mut self) {
+        let given: Vec<SignalId> = self.slots.iter().filter(|(_, slot)| slot.given != Given::No).map(|(id, _)| id).collect();
+        given.into_iter().for_each(|id| self.take_back(id));
+    }
+
+    /// The part around `scope` that comes back whole or not at all.
+    fn root_or_screen(&self, scope: &Scope) -> Scope {
+        scope.whole(&self.root)
+    }
+
+    /// Whether somebody would miss something of `scope`, or of what is in it.
+    pub(crate) fn is_touched(&self, scope: &Scope) -> bool {
+        let is_touched = |id: &SignalId| self.slots.get(*id).is_some_and(SignalSlot::is_touched);
+        scope.hook_signals().iter().any(is_touched)
+            || scope.waits_for_something()
+            || scope.all_children().iter().any(|(_, _, child)| self.is_touched(child))
+    }
+
+    /// The builder of `scope` has run. What was left there and found no place refuses the screen: a field that is gone, a
+    /// line that makes another number of rows, a list that does. Nobody can say to whom it would belong now.
+    pub(crate) fn settle(&mut self, scope: &Scope) {
+        let is_around = scope.is_around_screens();
+        let mut why = None;
+        for line in scope.changed_lines() {
+            let mut missed = line.signals.iter().filter_map(|id| self.slots.get(*id)).filter(|slot| slot.is_touched());
+            let at = missed.next().map(|slot| slot.made_at.to_string());
+            // A store has no start to compare with, so one that would go to somebody else is refused. One that is gone is gone.
+            let is_moved_store = line.is_store && line.now > 0;
+            if is_around || at.is_none() && !is_moved_store {
+                line.signals.into_iter().for_each(|id| self.take_back(id));
+                continue;
+            }
+            let at = at.unwrap_or_else(|| "a line".to_owned());
+            why = Some(format!("{at} made {} before and makes {} now", line.was, line.now));
+        }
+        if !is_around && scope.children_of_changed_lists().iter().any(|child| self.is_touched(child)) {
+            why = Some("a line makes another number of lists than before, and something was typed in one".to_owned());
+        }
+        if !is_around && let Some(what) = scope.homeless() {
+            why = Some(what);
+        }
+        if scope.take_moved() && self.is_touched(scope) {
+            why = Some("something it started from has changed, and there is something in it".to_owned());
+        }
+        if let Some(why) = why {
+            say(&format!("{why}: the screen starts afresh"));
+            self.refuse(scope);
+        }
+    }
+
+    /// What the tree before gave to the signals of `scope`, once it is certain that it stays. The caller drops it.
+    #[must_use]
+    pub(crate) fn settled(&mut self, scope: Option<&Scope>) -> Vec<Rc<dyn Any>> {
+        let tree = self.tree;
+        let mut over = std::mem::take(&mut self.over);
+        // A control that is built later compares with the start.
+        let is_over = |slot: &&mut SignalSlot| slot.kept.as_ref().is_none_or(|kept| kept.tree == tree);
+        match scope {
+            None => over.extend(self.slots.values_mut().filter(is_over).filter_map(|slot| slot.start.take())),
+            Some(scope) => {
+                for id in scope.hook_signals() {
+                    over.extend(self.slots.get_mut(id).filter(is_over).and_then(|slot| slot.start.take()));
+                }
+            }
+        }
+        over
+    }
+
+    /// Remembers that a control under `node` is bound to `id`.
+    pub(crate) fn bound(&mut self, node: NodeId, id: SignalId) {
+        let bound = self.bound_under.entry(node).or_default();
+        if !bound.contains(&id) {
+            bound.push(id);
+        }
+    }
+
+    /// Makes what the controls under `node` are bound to a secret.
+    pub(crate) fn hide_under(&mut self, node: NodeId) {
+        for id in self.bound_under.get(&node).cloned().unwrap_or_default() {
+            self.hide(id);
+        }
+    }
+
+    /// Makes `id` a secret, for life.
+    pub(crate) fn hide(&mut self, id: SignalId) {
+        self.never_write(id);
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.is_secret = true;
+        }
+    }
+
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub(crate) fn is_secret(&self, id: SignalId) -> bool {
+        self.slots.get(id).is_some_and(|slot| slot.is_secret)
     }
 
     /// Whether what is outside of every child is being built.
@@ -595,22 +848,28 @@ impl SignalStore {
         self.root.set_building(is_building);
     }
 
+    /// Whether the first flush of this tree is still to come.
+    pub(crate) fn is_building_all(&self) -> bool {
+        self.root.is_building()
+    }
+
     /// Never writes `id` down, whatever it is bound to later.
+    pub(crate) fn of_component(&mut self, id: SignalId) {
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.is_component = true;
+        }
+    }
+
     pub(crate) fn never_write(&mut self, id: SignalId) {
         if let Some(slot) = self.slots.get_mut(id) {
             slot.is_never_written = true;
         }
     }
 
-    /// What there is to write down of `id`, and its place in its scope.
-    pub(crate) fn saved_value(&self, id: SignalId) -> Option<(u64, SavedValue)> {
+    /// What there is to write down of `id`: its line, its place, and what it holds or that nobody has touched it.
+    pub(crate) fn saved_value(&self, id: SignalId) -> Option<(u64, u64, SavedValue)> {
         let slot = self.slots.get(id).filter(|slot| !slot.is_never_written)?;
-        Some((slot.place, slot.kept.as_ref()?.saved(slot.value.as_deref()?)?))
-    }
-
-    /// Whether nobody would miss `id`.
-    pub(crate) fn is_light(&self, id: SignalId) -> bool {
-        self.slots.get(id).and_then(|slot| slot.kept.as_ref()).is_some_and(|kept| kept.is_light)
+        Some((slot.line, slot.place, slot.kept.as_ref()?.saved(slot.value.as_deref()?, slot.is_written)?))
     }
 
     /// The line of the app that made `id`.
@@ -635,6 +894,7 @@ impl SignalStore {
         self.node_subscriptions.clear();
         self.dirty_nodes.clear();
         self.screen_announced = None;
+        self.bound_under.clear();
         for slot in self.slots.values_mut() {
             slot.subscribers.clear();
         }
@@ -714,6 +974,7 @@ impl SignalStore {
 
     pub(crate) fn remove_node(&mut self, node_id: NodeId) {
         self.clear_node_subscriptions(node_id);
+        self.bound_under.remove(&node_id);
         self.dirty_nodes.remove(&node_id);
     }
 

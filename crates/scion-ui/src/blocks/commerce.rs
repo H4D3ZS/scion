@@ -973,7 +973,7 @@ impl ProductDetail {
     /// Creates closed detail state for `count` listings.
     #[track_caller]
     pub fn new(cx: &mut UiContext<'_>, count: usize) -> Self {
-        Self::from_signals(cx.create_signal(false), cx.create_signal(0), count)
+        Self::from_signals(cx.component_state(false), cx.component_state(0), count)
     }
 
     /// Builds the state from caller-owned `open` / `index` signals (e.g. created on a `Runtime`

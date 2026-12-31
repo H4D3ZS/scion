@@ -1,12 +1,13 @@
 //! Children that follow a list while the app runs ([`UiContext::keyed`]).
 
 use std::any::Any;
+use std::collections::HashMap;
 
 use super::{NodeBuilder, Runtime, UiContext};
 use crate::id::NodeId;
 use crate::mutation::{MutationOp, WidgetKind};
 use crate::node::ContainerKind;
-use crate::scope::Scope;
+use crate::scope::{ListPlace, Scope, line_of};
 use crate::signal::{SignalStoreExt, enter_scope};
 
 /// The children of one keyed container, whatever its keys are.
@@ -23,7 +24,36 @@ struct Keyed<K, F, B> {
     build: B,
     live: Vec<Child<K>>,
     /// The scope around the container, and which of its keyed containers this one is.
-    place: (Scope, u32),
+    place: (Scope, ListPlace),
+}
+
+/// The keys a list wants, each once, and where each of them goes. Ten thousand rows are found by their text; keys without
+/// one are compared with each other.
+struct Wanted<K> {
+    keys: Vec<K>,
+    by_text: HashMap<String, usize>,
+}
+
+impl<K: PartialEq + 'static> Wanted<K> {
+    fn new(all: Vec<K>) -> Self {
+        let mut wanted = Self { keys: Vec::with_capacity(all.len()), by_text: HashMap::new() };
+        for key in all {
+            if wanted.place(&key).is_none() {
+                if let Some(text) = crate::restore::key_text(&key) {
+                    wanted.by_text.insert(text, wanted.keys.len());
+                }
+                wanted.keys.push(key);
+            }
+        }
+        wanted
+    }
+
+    fn place(&self, key: &K) -> Option<usize> {
+        match crate::restore::key_text(key) {
+            Some(text) => self.by_text.get(&text).copied(),
+            None => self.keys.iter().position(|other| other == key),
+        }
+    }
 }
 
 struct Child<K> {
@@ -44,18 +74,13 @@ where
             let _tracking = rt.signals.push_tracking(container);
             (self.keys)()
         };
-        let mut wanted: Vec<K> = Vec::with_capacity(keys.len());
-        for key in keys {
-            if !wanted.contains(&key) {
-                wanted.push(key);
-            }
-        }
-        if wanted.iter().eq(self.live.iter().map(|child| &child.key)) {
+        let wanted = Wanted::new(keys);
+        if wanted.keys.iter().eq(self.live.iter().map(|child| &child.key)) {
             return;
         }
 
         let (mut live, gone): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.live).into_iter().partition(|child| wanted.contains(&child.key));
+            std::mem::take(&mut self.live).into_iter().partition(|child| wanted.place(&child.key).is_some());
         for child in gone {
             for id in child.nodes {
                 rt.remove_node(id);
@@ -63,11 +88,11 @@ where
             rt.end_scope(&child.scope);
         }
 
-        live.sort_by_key(|child| wanted.iter().position(|key| *key == child.key));
+        live.sort_by_cached_key(|child| wanted.place(&child.key));
         rt.reorder_children(container, live.iter().flat_map(|child| child.nodes.iter().copied()).collect());
 
         let mut kept = live.into_iter().peekable();
-        for key in &wanted {
+        for key in &wanted.keys {
             let child = match kept.next_if(|child| child.key == *key) {
                 Some(child) => child,
                 None => self.build_child(rt, container, key),
@@ -92,14 +117,15 @@ where
 {
     fn build_child(&self, rt: &mut Runtime, container: NodeId, key: &K) -> Child<K> {
         let before = rt.nodes.get(container).map_or(0, |node| node.children.len());
-        let (around, number) = &self.place;
-        let kept = around.kept_child(*number, |k: &dyn Any| k.downcast_ref::<K>() == Some(key));
+        let (around, list) = &self.place;
+        let kept = around.kept_child(*list, |k: &dyn Any| k.downcast_ref::<K>() == Some(key));
         let is_kept = kept.is_some();
         let mut scope = kept.unwrap_or_default();
         if is_kept {
             scope.begin_again();
         }
         let mut nodes = self.build_in(rt, container, key, &scope, !is_kept, before);
+        rt.signals.borrow_mut().settle(&scope);
         // What was saved of it does not fit any more. Half of a form is worse than none.
         if scope.is_refused() {
             for id in nodes {
@@ -113,19 +139,24 @@ where
         if is_kept {
             rt.dispose_leftovers(&scope);
         }
+        // With the root it is certain once everything is built.
+        if !rt.signals.borrow().is_building_all() {
+            let over = rt.signals.borrow_mut().settled(Some(&scope));
+            drop(over);
+        }
         rt.children_added = true;
         Child { key: key.clone(), nodes, scope }
     }
 
     /// Runs the builder in `scope` and answers with the nodes it made.
     fn build_in(&self, rt: &mut Runtime, container: NodeId, key: &K, scope: &Scope, is_new: bool, before: usize) -> Vec<NodeId> {
-        let (around, number) = &self.place;
+        let (around, list) = &self.place;
         // A kept one was in the container of the tree before, whose id means something else in this one.
-        scope.put_in(container, around, *number);
+        scope.put_in(container, around, *list);
         if is_new && let Some(name) = crate::restore::key_text(key) {
             scope.set_name(name);
         }
-        around.made_child(*number, Box::new(key.clone()), scope.clone());
+        around.made_child(*list, key.clone(), scope.clone());
         scope.set_building(true);
         {
             let _scope = enter_scope(scope);
@@ -187,6 +218,7 @@ impl UiContext<'_> {
     /// assert_eq!(rt.get_node(stack).unwrap().children.len(), 1);
     /// assert_eq!(rt.signal_count(), 2, "the list and the counter of upload 2");
     /// ```
+    #[track_caller]
     pub fn keyed<K: Clone + PartialEq + 'static>(
         &mut self,
         container: ContainerKind,
@@ -198,8 +230,8 @@ impl UiContext<'_> {
             node.layout.container = container;
         }
         let around = self.runtime.signals.borrow().hook_scope();
-        let number = around.made_container();
-        self.runtime.keyed.insert(id, Box::new(Keyed { keys, build, live: Vec::new(), place: (around, number) }));
+        let list = around.made_list(line_of("list", std::panic::Location::caller()));
+        self.runtime.keyed.insert(id, Box::new(Keyed { keys, build, live: Vec::new(), place: (around, list) }));
         self.runtime.re_evaluate_reactive_node(id);
         NodeBuilder { runtime: self.runtime, id }
     }
@@ -243,6 +275,7 @@ impl UiContext<'_> {
     /// assert_eq!(shown(&rt), 2, "the section was worked out again");
     /// assert_eq!(rt.get_node(list).unwrap().children.len(), 1, "still one child, rebuilt");
     /// ```
+    #[track_caller]
     pub fn dynamic<K: Clone + PartialEq + 'static>(
         &mut self,
         container: ContainerKind,

@@ -34,8 +34,7 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
 - Call `restores` **right after the hook**: the saved value is there when it returns, so what you compute next is right.
 - What `cx.dynamic` and `cx.keyed` are keyed on has to come back too, or what is under the key is not found. A revision counter needs `restores`.
 - **A screen comes back whole or not at all.** When one of its values no longer fits, all of the screen starts afresh: a field whose record has
-  changed since, a choice whose option is gone. `cx.started_afresh()` tells you, so that you can say it. **Not after an update of the app, yet**: what was
-  typed before it is gone as well, and `cx.started_afresh()` answers `false` at once. A correction is being tested.
+  changed since, a choice whose option is gone, another build of the app. `cx.started_afresh()` tells you, so that you can say it.
 - A value has the line of your code that made its signal for a name. So **rows need `cx.keyed`**: a signal made in a `for` has the same line for
   each row, nobody can say which row of today it belongs to, and the screen starts afresh. A helper that makes signals needs `#[track_caller]`.
 - What starts from a suggestion that moves, such as today, starts from something else the next time: `cx.restores_over(date, today)`. A signal that
