@@ -7,13 +7,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::disk::{self, Disk};
@@ -51,6 +52,9 @@ pub enum StorageFault {
         /// What stood in the way.
         reason: String,
     },
+    /// Something else has saved this document since it was read here: another window, or an extension of the app.
+    /// Saving would undo that without a word, so nothing is saved until it is read again.
+    ChangedElsewhere,
     /// The last change is in memory and not on the disk. The next save tries again.
     NotSaved {
         /// What the disk said.
@@ -70,6 +74,7 @@ impl StorageFault {
         match self {
             Self::SetAside { .. } => "Your saved data could not be read",
             Self::Locked { .. } => "Changes are not being saved",
+            Self::ChangedElsewhere => "This was changed in another place",
             Self::NotSaved { .. } => "Your last change is not saved",
             Self::NotErased { .. } => "An old copy could not be deleted",
         }
@@ -87,6 +92,9 @@ impl std::fmt::Display for StorageFault {
                 f,
                 "What was saved before is safe but could not be opened. Free some space, then close and reopen the app. ({reason})"
             ),
+            Self::ChangedElsewhere => {
+                write!(f, "Your last change is not saved. Close and reopen the app to go on from the newer one.")
+            }
             Self::NotSaved { reason } => {
                 write!(f, "Free some space on this device. The next change you make tries again. ({reason})")
             }
@@ -140,8 +148,8 @@ pub struct SaveFile {
     version: u32,
     upgrade: Option<fn(u32, Value) -> Option<Value>>,
     access: RefCell<Access>,
-    /// Whether the version on the disk is known to be ours, so a save need not write it again.
-    stamped: Cell<bool>,
+    /// Stands for the document as this handle saw it last. `None` before it has read or written one.
+    seen: Cell<Option<u64>>,
 }
 
 impl SaveFile {
@@ -170,7 +178,7 @@ impl SaveFile {
             version,
             upgrade: None,
             access: RefCell::new(Access::Open),
-            stamped: Cell::new(false),
+            seen: Cell::new(None),
         }
     }
 
@@ -189,9 +197,16 @@ impl SaveFile {
     /// let file = SaveFile::new(app_data_path(""), "trips", "trips.version", 3).upgrade(|from, mut saved| {
     ///     match from {
     ///         // 1 had one name; 2 has a list of travellers.
-    ///         1 => saved["travellers"] = json!([saved["traveller"].take()]),
+    ///         1 => {
+    ///             let trip = saved.as_object_mut()?; // `saved["name"] = ..` panics on another shape, at every start
+    ///             let traveller = trip.remove("traveller")?;
+    ///             trip.insert("travellers".into(), json!([traveller]));
+    ///         }
     ///         // 2 counted money in units; 3 counts in hundredths.
-    ///         2 => saved["budget"] = json!(saved["budget"].as_i64()? * 100),
+    ///         2 => {
+    ///             let budget = saved.get("budget")?.as_i64()? * 100;
+    ///             saved.as_object_mut()?.insert("budget".into(), json!(budget));
+    ///         }
     ///         _ => return None,
     ///     }
     ///     Some(saved)
@@ -206,35 +221,33 @@ impl SaveFile {
 
     /// Reads the document. One that cannot be read is copied beside itself before this returns.
     pub fn load<T: DeserializeOwned>(&self) -> Loaded<T> {
-        // Asked for as anything at all, which fails only if the file as a whole is damaged.
-        match self.kv.get::<IgnoredAny>(self.key) {
-            Ok(Some(_)) => {}
-            Ok(None) => return Loaded::Missing,
+        // Read once, so that what is judged, what is given back and what a save is compared with are the same.
+        let mut map = match self.kv.load() {
+            Ok(map) => map,
             Err(StorageError::Serde(e)) => return self.set_aside(&e.to_string(), Access::StartOver),
             Err(e) => return self.lock(&e.to_string()),
-        }
-        match self.kv.get::<u32>(self.version_key) {
-            Ok(Some(found)) if found < self.version && self.upgrade.is_some() => {
-                return match self.upgraded(found) {
-                    Ok(document) => Loaded::Found(document),
-                    Err(StorageError::Io(e)) => self.lock(&e.to_string()),
-                    Err(e) => self.set_aside(&format!("it was written by version {found} of the format: {e}"), Access::Open),
-                };
+        };
+        self.seen.set(Some(fingerprint(map.get(self.key))));
+        let Some(document) = map.remove(self.key) else { return Loaded::Missing };
+        // Before 2026-12-31 the document was written before its version. A save that died in between has only the
+        // first, and is judged by whether it can be read.
+        let found = match map.remove(self.version_key).map_or(Ok(self.version), serde_json::from_value) {
+            Ok(found) => found,
+            Err(e) => return self.set_aside(&e.to_string(), Access::Open),
+        };
+        let written_by = || format!("it was written by version {found} of the format");
+        let document = if found == self.version {
+            document
+        } else {
+            match self.upgraded(found, document) {
+                Some(document) => document,
+                None => return self.set_aside(&written_by(), Access::Open),
             }
-            Ok(Some(found)) if found != self.version => {
-                return self.set_aside(&format!("it was written by version {found} of the format"), Access::Open);
-            }
-            // Before 2026-12-31 the document was written before its version. A save that died in between has only
-            // the first, and is judged by whether it can be read.
-            Ok(found) => self.stamped.set(found.is_some()),
-            Err(StorageError::Serde(e)) => return self.set_aside(&e.to_string(), Access::Open),
-            Err(e) => return self.lock(&e.to_string()),
-        }
-        match self.kv.get::<T>(self.key) {
-            Ok(Some(document)) => Loaded::Found(document),
-            Ok(None) => Loaded::Missing,
-            Err(StorageError::Serde(e)) => self.set_aside(&e.to_string(), Access::Open),
-            Err(e) => self.lock(&e.to_string()),
+        };
+        match serde_json::from_value(document) {
+            Ok(document) => Loaded::Found(document),
+            Err(e) if found == self.version => self.set_aside(&e.to_string(), Access::Open),
+            Err(e) => self.set_aside(&format!("{}: {e}", written_by()), Access::Open),
         }
     }
 
@@ -242,42 +255,51 @@ impl SaveFile {
     ///
     /// # Errors
     ///
-    /// [`StorageFault::NotSaved`] when the disk refused, and [`StorageFault::Locked`] when writing
-    /// would destroy a save nobody has read. Either way the disk holds what it held before.
+    /// [`StorageFault::NotSaved`] when the disk refused, [`StorageFault::Locked`] when writing would destroy a save
+    /// nobody has read, and [`StorageFault::ChangedElsewhere`] when another handle saved since this one read. The disk
+    /// holds what it held before.
     pub fn save<T: Serialize>(&self, document: &T) -> Result<(), StorageFault> {
         let start_over = match &*self.access.borrow() {
             Access::Locked(fault) => return Err(fault.clone()),
             Access::StartOver => true,
             Access::Open => false,
         };
-        let written = if start_over { self.replace_file(document) } else { self.replace_document(document) };
-        written.map_err(|e| StorageFault::NotSaved { reason: e.to_string() })?;
+        let not_saved = |e: StorageError| StorageFault::NotSaved { reason: e.to_string() };
+        if start_over {
+            self.replace_file(document).map_err(not_saved)?;
+            self.seen.set(serde_json::to_value(document).ok().map(|document| fingerprint(Some(&document))));
+        } else if !self.replace_document(document).map_err(not_saved)? {
+            return Err(StorageFault::ChangedElsewhere);
+        }
         self.access.replace(Access::Open);
-        self.stamped.set(true);
         Ok(())
     }
 
-    /// The document of version `from`, brought to this one step by step.
-    fn upgraded<T: DeserializeOwned>(&self, from: u32) -> Result<T, StorageError> {
-        let no_step = || StorageError::Serde(serde::de::Error::custom("no step to the next version"));
-        let step = self.upgrade.ok_or_else(no_step)?;
-        let mut document = self.kv.get::<Value>(self.key)?.ok_or_else(no_step)?;
+    /// The document of version `from`, brought to this one step by step. `None` when it is from later, and when there is
+    /// no way from there.
+    fn upgraded(&self, from: u32, mut document: Value) -> Option<Value> {
+        let step = self.upgrade.filter(|_| from < self.version)?;
         for version in from..self.version {
-            document = step(version, document).ok_or_else(no_step)?;
+            document = step(version, document)?;
         }
-        Ok(serde_json::from_value(document)?)
+        Some(document)
     }
 
     /// The document and its version in one write: a process that ended between two would leave a new document that
-    /// says it is an old one, and the next start would upgrade it once more.
-    fn replace_document<T: Serialize>(&self, document: &T) -> Result<(), StorageError> {
-        if self.stamped.get() {
-            return self.kv.set(self.key, document);
-        }
+    /// says it is an old one, and the next start would upgrade it once more. `false`, with nothing written, when the
+    /// document is no longer the one this handle saw.
+    fn replace_document<T: Serialize>(&self, document: &T) -> Result<bool, StorageError> {
         let mut map = self.kv.load()?;
-        map.insert(self.key.to_owned(), serde_json::to_value(document)?);
+        if self.seen.get().is_some_and(|seen| seen != fingerprint(map.get(self.key))) {
+            return Ok(false);
+        }
+        let document = serde_json::to_value(document)?;
+        let written = fingerprint(Some(&document));
+        map.insert(self.key.to_owned(), document);
         map.insert(self.version_key.to_owned(), serde_json::to_value(self.version)?);
-        self.kv.save(&map)
+        self.kv.save(&map)?;
+        self.seen.set(Some(written));
+        Ok(true)
     }
 
     /// Replaces a file `scion::storage` will not touch because it cannot read it. The new one is
@@ -323,6 +345,13 @@ impl SaveFile {
         self.access.replace(Access::Locked(fault.clone()));
         Loaded::Unusable(fault)
     }
+}
+
+/// Stands for a document, or for none.
+fn fingerprint(document: Option<&Value>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    document.map(Value::to_string).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Copies the save in `dir` to a sibling named for the moment, never over an earlier copy.

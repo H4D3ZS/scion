@@ -194,3 +194,28 @@ fn a_save_that_dies_after_its_first_write_is_not_upgraded_twice() {
     let _ = file.save(&document);
     assert_eq!(open(&dir).upgrade(step).load(), Loaded::Found(vec![500u32]));
 }
+
+/// Two windows, or the app and its extension. Both saves said that they worked, and the first was gone.
+#[test]
+fn a_handle_that_has_not_seen_the_last_save_may_not_save() {
+    let dir = dir("elsewhere");
+    let (first, second) = (open(&dir), open(&dir));
+    first.save(&vec![0u32]).unwrap();
+    assert_eq!((first.load(), second.load()), (Loaded::Found(vec![0u32]), Loaded::Found(vec![0u32])));
+    first.save(&vec![0u32, 1]).unwrap();
+    assert_eq!(second.save(&vec![0u32, 2]), Err(StorageFault::ChangedElsewhere));
+    assert_eq!(open(&dir).load(), Loaded::Found(vec![0u32, 1]), "the first save is there");
+    // It reads again and goes on from there. A setting beside the document is nobody's conflict.
+    assert_eq!(second.load(), Loaded::Found(vec![0u32, 1]));
+    kv_at(&*dir).set("other", &1u32).unwrap();
+    second.save(&vec![0u32, 1, 2]).unwrap();
+    second.save(&vec![0u32, 1, 2, 3]).unwrap();
+    assert_eq!(first.save(&vec![9u32]), Err(StorageFault::ChangedElsewhere));
+
+    // Nobody had saved anything when both began.
+    let dir = self::dir("elsewhere-new");
+    let (first, second) = (open(&dir), open(&dir));
+    assert_eq!((first.load::<Vec<u32>>(), second.load::<Vec<u32>>()), (Loaded::Missing, Loaded::Missing));
+    first.save(&vec![1u32]).unwrap();
+    assert_eq!(second.save(&vec![2u32]), Err(StorageFault::ChangedElsewhere));
+}
