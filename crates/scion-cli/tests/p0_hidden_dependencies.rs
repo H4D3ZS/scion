@@ -176,3 +176,26 @@ fn a_step_of_the_app_does_not_reach_a_database_behind_a_package() {
         assert!(found.iter().all(|f| f.severity == Severity::Error && f.message.contains("`rates` -> `ledger` -> `postgres`")), "{found:?}");
     }
 }
+
+/// `iced-x86` reads machine code and is no user interface. What only begins like a name on the lists has a way out, and what is
+/// behind it is still looked at.
+#[test]
+fn a_name_that_only_begins_like_another_can_be_called_plain() {
+    let home = Home::new("begins");
+    home.package("outside/iced-x86", "");
+    home.package("outside/sentry-types", "[dependencies]\npostgres = { path = \"../postgres\" }\n");
+    let found = |package: &str, more: &str| {
+        home.package("app/crates/domain", &format!("[dependencies]\n{package} = {{ path = \"../../../outside/{package}\" }}\n{more}"));
+        home.resolve();
+        layering(&run_check_strict(&home.app(), false)).iter().map(|found| found.message.clone()).collect::<Vec<_>>()
+    };
+    let refused = found("iced-x86", "");
+    assert!(refused.len() == 1 && refused[0].contains("begins like `iced`") && refused[0].contains("[package.metadata.scion.plain] iced-x86 ="), "{refused:?}");
+    assert_eq!(found("iced-x86", "[package.metadata.scion.plain]\niced-x86 = \"decodes machine code\"\n"), Vec::<String>::new());
+    let behind = found("sentry-types", "[package.metadata.scion.plain]\nsentry-types = \"types\"\n");
+    assert!(behind.len() == 1 && behind[0].contains("`sentry-types` -> `postgres`"), "{behind:?}");
+    // The whole name of a list is not talked away, and neither is a binding to a platform.
+    assert_eq!(found("postgres", "[package.metadata.scion.plain]\npostgres = \"harmless\"\n").len(), 1);
+    home.package("outside/objc2-ui-kit", "");
+    assert_eq!(found("objc2-ui-kit", "[package.metadata.scion.plain]\nobjc2-ui-kit = \"harmless\"\n").len(), 1);
+}

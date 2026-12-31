@@ -18,7 +18,7 @@ const FRAMEWORK: &[&str] = &[
 /// `objc2` for `objc2-ui-kit`.
 const NATIVE: &[&str] = &[
     "objc", "objc2", "block2", "jni", "ndk", "android-activity", "web-sys", "js-sys", "wasm-bindgen", "cocoa",
-    "core-foundation", "core-graphics", "uikit-sys", "icrate", "security-framework", "android-logger",
+    "core-foundation", "core-graphics", "uikit-sys", "icrate", "security-framework", "android-logger", "dbus", "zbus",
 ];
 const PLATFORM: &str = "a binding to the platform's own API";
 pub(super) const FRAMEWORK_PART: &str = "part of the Scion framework";
@@ -31,7 +31,7 @@ const HTTP: &[&str] = &[
     "reqwest", "ureq", "hyper", "isahc", "surf", "attohttpc", "minreq", "curl", "awc", "h2", "h3", "quinn",
     "tungstenite", "tokio-tungstenite", "tonic", "graphql-client", "axum", "actix-web", "warp", "rocket", "tide",
     "poem", "salvo", "tiny-http", "ehttp", "gloo-net", "async-tungstenite", "wreq", "octocrab", "cynic", "oauth2",
-    "aws-config", "aws-sdk", "pingora", "async-graphql",
+    "aws-config", "aws-sdk", "pingora", "async-graphql", "fastwebsockets", "quiche", "worker",
 ];
 
 const SERVICE: &str = "a client for a service on the network";
@@ -41,7 +41,7 @@ const SERVICES: &[&str] = &[
     "async-imap", "async-nats", "async-openai", "async-stripe", "azure", "bollard", "capnp-rpc", "consul", "etcd-client",
     "firebase", "google-cloud", "grpcio", "imap", "iroh", "jsonrpsee", "kube", "lapin", "lettre", "libp2p", "nats",
     "paho-mqtt", "rdkafka", "rskafka", "rumqttc", "rusoto", "russh", "sentry", "serenity", "ssh2", "stripe-rust",
-    "supabase", "suppaftp", "tarpc", "teloxide",
+    "supabase", "suppaftp", "tarpc", "teloxide", "ftp", "git2", "gix", "pnet", "snmp", "socks", "telnet", "zmq",
 ];
 
 /// Database drivers, embedded stores and the layers over them.
@@ -52,7 +52,7 @@ const DATABASE: &[&str] = &[
     "polodb", "cozo", "bonsaidb", "firestore", "deadpool", "bb8", "r2d2", "object-store", "keyring",
     "cacache", "clickhouse", "confy", "connectorx", "couchdb", "datafusion", "delta-kernel", "gloo-storage", "influxdb",
     "influxdb2", "klickhouse", "leveldb", "meilisearch-sdk", "memcache", "memcached-rs", "oracle", "postgrest",
-    "prisma-client-rust", "rusty-leveldb", "sanakirja", "tiberius", "tikv-client",
+    "prisma-client-rust", "rusty-leveldb", "sanakirja", "tiberius", "tikv-client", "microkv", "unqlite",
 ];
 
 /// Other user interfaces.
@@ -61,14 +61,14 @@ const SCREENS: &[&str] = &[
     "makepad-widgets", "ratatui", "crossterm", "winit", "wgpu",
     "ash", "bevy", "cosmic-text", "femtovg", "ggez", "glium", "glow", "glutin", "godot", "kiss3d", "macroquad", "metal",
     "miniquad", "nannou", "native-windows-gui", "orbtk", "piston", "pixels", "rfd", "sdl2", "sdl3", "skia-safe",
-    "termion", "termwiz", "three-d", "tiny-skia",
+    "termion", "termwiz", "three-d", "tiny-skia", "raylib",
 ];
 
-pub(super) const CONNECTIONS: &str = "a library for network connections";
+pub(super) const CONNECTIONS: &str = "a library that waits on the system: for connections, processes or signals";
 
 /// What everything that opens a connection is built on, whatever its own name is. By the whole name:
 /// `rustls-pki-types` holds types and nothing else.
-const SOCKETS: &[&str] = &["socket2", "mio", "async-io", "rustls", "native-tls", "hickory-resolver"];
+const SOCKETS: &[&str] = &["socket2", "mio", "async-io", "rustls", "native-tls", "hickory-resolver", "openssl", "boring", "polling", "smoltcp"];
 
 /// What a package tells crates.io that it is for, in the `categories` of its manifest. The names above are the
 /// ones somebody thought of. This finds the ones nobody did.
@@ -81,29 +81,31 @@ const CATEGORIES: &[(&str, &str)] = &[
     ("gui", INTERFACE),
 ];
 
+/// What the package called `name` is, if a domain crate may not use it, and the name in the lists that says so.
+fn known(name: &str) -> Option<(&'static str, &'static str)> {
+    let name = name.replace('_', "-");
+    let begins = |known: &&&str| name.strip_prefix(**known).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
+    let whole = |known: &&&str| **known == name;
+    if let Some(known) = FRAMEWORK.iter().find(whole) {
+        return Some((FRAMEWORK_PART, known));
+    }
+    if let Some(known) = SOCKETS.iter().find(whole) {
+        return Some((CONNECTIONS, known));
+    }
+    let lists = [(NATIVE, PLATFORM), (HTTP, NETWORK), (SERVICES, SERVICE), (DATABASE, DATA), (SCREENS, INTERFACE)];
+    // `postgres-types` begins like `postgres`, and is on no list itself.
+    let by_whole = lists.iter().find_map(|(list, what)| Some((*what, *list.iter().find(whole)?)));
+    by_whole.or_else(|| lists.iter().find_map(|(list, what)| Some((*what, *list.iter().find(begins)?))))
+}
+
 /// What the package called `name` is, if a domain crate may not use it.
 pub(super) fn outside_domain(name: &str) -> Option<&'static str> {
-    let name = name.replace('_', "-");
-    let is_one_of = |names: &[&str]| {
-        names.iter().any(|known| name.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
-    };
-    if FRAMEWORK.contains(&name.as_str()) {
-        Some(FRAMEWORK_PART)
-    } else if is_one_of(NATIVE) {
-        Some(PLATFORM)
-    } else if is_one_of(HTTP) {
-        Some(NETWORK)
-    } else if is_one_of(SERVICES) {
-        Some(SERVICE)
-    } else if is_one_of(DATABASE) {
-        Some(DATA)
-    } else if is_one_of(SCREENS) {
-        Some(INTERFACE)
-    } else if SOCKETS.contains(&name.as_str()) {
-        Some(CONNECTIONS)
-    } else {
-        None
-    }
+    known(name).map(|(what, _)| what)
+}
+
+/// Whether `name` is on a list by its whole name.
+pub(super) fn is_listed(name: &str) -> bool {
+    known(name).is_some_and(|(_, known)| known == name.replace('_', "-"))
 }
 
 /// Whether a crate of `layer` may not use `what`. A project that has no infra crate has not asked for its
@@ -179,16 +181,16 @@ pub(super) struct Reach<'a> {
     pub(super) plain: &'a BTreeSet<String>,
 }
 
-/// Where a manifest says that a package is harmless although its category says otherwise, and why:
-/// `biblatex = "reads text, no database"`. It has no say over a package that is known by name.
+/// Where a manifest says that a package is harmless although its category or the beginning of its name says otherwise, and
+/// why: `biblatex = "reads text, no database"`. It has no say over a package that is on a list by its whole name.
 pub(super) const PLAIN_KEY: &str = "package.metadata.scion.plain.";
 
 /// Something a layer may not have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Barred {
     pub(super) what: &'static str,
-    /// The category it is known by, if its name says nothing.
-    pub(super) category: Option<&'static str>,
+    /// Why it was taken for that, if it is on no list by its whole name.
+    pub(super) guess: Option<String>,
 }
 
 impl Reach<'_> {
@@ -200,10 +202,16 @@ impl Reach<'_> {
 
     /// What `package` is, if this crate may not use it itself.
     pub(super) fn barred(&self, package: &str) -> Option<Barred> {
-        let by_name = outside_domain(package).map(|what| Barred { what, category: None });
+        let is_plain = self.plain.contains(package);
+        let by_name = known(package).and_then(|(what, known)| {
+            // Everything that begins like a binding to a platform is one: `objc2-ui-kit`.
+            let is_guess = what != PLATFORM && known != package.replace('_', "-");
+            let guess = is_guess.then(|| format!("begins like `{known}`"));
+            (!is_guess || !is_plain).then_some(Barred { what, guess })
+        });
         let by_category = || {
-            let &(what, category) = self.said.get(package).filter(|_| !self.plain.contains(package))?;
-            Some(Barred { what, category: Some(category) })
+            let &(what, category) = self.said.get(package).filter(|_| !is_plain)?;
+            Some(Barred { what, guess: Some(format!("puts itself in the category `{category}`")) })
         };
         by_name.or_else(by_category).filter(|found| is_barred(self.layer, self.apart, found.what))
     }
