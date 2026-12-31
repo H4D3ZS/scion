@@ -716,6 +716,9 @@ impl Run {
     }
 }
 
+/// Written by hand in `plugins/` of Scion, with a native half: `scion plugin add` takes them from there and generates nothing.
+const WITH_SCION: [&str; 4] = ["storekit2", "play-billing", "revenuecat", "fcm"];
+
 /// What the catalogue says of an entry beyond its other fields: each is a line of `catalog.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Caveats {
@@ -910,7 +913,7 @@ impl PluginEntry {
             Standing::Verified { evidence: evidence.clone() }
         } else if let Some(standing) = self.ran() {
             standing
-        } else if self.tier == PluginTier::TierA || self.slug == BUILT_IN || crate::generator::is_written(self) {
+        } else if self.tier == PluginTier::TierA || self.slug == BUILT_IN || WITH_SCION.contains(&self.slug.as_str()) || crate::generator::is_written(self) {
             Standing::Partial
         } else {
             Standing::Missing

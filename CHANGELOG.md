@@ -137,6 +137,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   and an event that repeats is `unsupported`, because its id does not say which date. An app that has them already gets the new
   halves with `scion plugin add contacts calendar --force`, which writes their crates anew.
 - A finished package without the class of a plugin does not ship.
+- `scion plugin info` no longer calls StoreKit 2, Play Billing, RevenueCat and Firebase messaging *missing*: they come with Scion and are *partial*.
 - A plugin outside the app, in an app behind a symbolic link such as `/var` on a Mac, no longer has Gradle read the whole disk for Java.
 - A call that the app stopped before it began does nothing and is `not_executed`, on Android too.
 - A standing in the catalogue says where something ran. `verified` takes a phone or the real service, and no entry has it.

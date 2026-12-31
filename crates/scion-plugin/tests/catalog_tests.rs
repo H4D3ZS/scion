@@ -365,7 +365,7 @@ fn every_entry_has_a_standing() {
             *defects.entry(defect.key()).or_default() += 1;
         }
     }
-    let expected = [("delegated", 14), ("missing", 82), ("partial", 46), ("ran", 3), ("ran-ios", 5)];
+    let expected = [("delegated", 14), ("missing", 78), ("partial", 50), ("ran", 3), ("ran-ios", 5)];
     assert_eq!(counts, BTreeMap::from(expected));
     assert_eq!(counts.values().sum::<usize>(), 150);
     assert_eq!(defects, BTreeMap::new(), "the 24 entries that were wrong are corrected");
@@ -498,6 +498,20 @@ fn a_caveat_the_entry_contradicts_is_refused() {
     // An entry that names its library has its coordinates.
     let error = refused("slug = \"adapty\"\n", "slug = \"adapty\"\ndefects = [\"coordinates\"]\n").unwrap_err();
     assert!(error.contains("'coordinates' is listed and the entry names a library"), "{error}");
+}
+
+/// Four of them were called missing, "nobody has written the native half", two lines above the note that they are written.
+#[test]
+fn what_comes_with_scion_is_not_missing() {
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut written = 0;
+    for dir in std::fs::read_dir(plugins).unwrap().flatten().map(|entry| entry.path()).filter(|dir| dir.join("native").is_dir()) {
+        let slug = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let entry = catalog().get(&slug).unwrap_or_else(|| panic!("{slug} is not in the catalogue"));
+        assert_ne!(entry.standing(), Standing::Missing, "{slug} is written, in {}", dir.display());
+        written += 1;
+    }
+    assert!(written >= 4, "only {written} were looked at");
 }
 
 /// The README may not say more of the catalogue than the catalogue says of itself.
