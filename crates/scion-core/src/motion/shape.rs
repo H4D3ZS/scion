@@ -452,7 +452,7 @@ mod tests {
         assert!((start.x - 10.0).abs() < 0.05 && (start.y - 10.0).abs() < 0.05, "it sets out where it was: {start:?}");
         let label = card.seen(5);
         assert!((label.x - 20.0).abs() < 0.05 && (label.y - 45.0).abs() < 0.05, "{label:?}");
-        let mut frames = 0;
+        let (mut frames, mut cropped) = (0, 0);
         while !card.engine.is_idle() {
             for n in [2, 5] {
                 let (seen, laid_out) = (card.seen(n), card.items.iter().find(|item| item.node == node(n)).unwrap().after);
@@ -462,15 +462,19 @@ mod tests {
             let picture = card.seen(3);
             assert!((picture.width / picture.height - 2.0).abs() < 0.01, "{picture:?}");
             // It fills its place and shows nothing beside it.
-            let [left, top, right, bottom] = crop.expect("while it is on its way");
-            let place = (picture.width * (1.0 - left - right), picture.height * (1.0 - top - bottom));
             let (was, will) = (card.items[1].before, card.items[1].after);
+            cropped += usize::from(crop.is_some_and(|crop| crop.iter().any(|side| *side > 0.01)));
+            // The card may have its size a little before it is in its place. Then the picture is as it is laid out, and whole.
+            let is_there = (picture.width - will.width).abs() < 0.5 && (picture.height - will.height).abs() < 0.5;
+            assert!(crop.is_some() || is_there, "{picture:?} is shown whole in frame {frames}");
+            let [left, top, right, bottom] = crop.unwrap_or_default();
+            let place = (picture.width * (1.0 - left - right), picture.height * (1.0 - top - bottom));
             assert!(place.0 >= was.width - 1.0 && place.0 <= will.width + 1.0, "{place:?}");
             assert!(place.1 >= was.height - 1.0 && place.1 <= will.height + 1.0, "{place:?}");
             crop = card.engine.step(1.0 / 60.0).crops().iter().find(|(id, _)| *id == node(3)).and_then(|(_, crop)| *crop);
             frames += 1;
         }
-        assert!(frames > 10 && crop.is_none(), "it is whole at the end");
+        assert!(frames > 10 && cropped > 5 && crop.is_none(), "{cropped} of {frames} frames, and whole at the end");
         for item in &card.items {
             let pose = card.engine.pose(item.node).unwrap().transform();
             assert_eq!(pose, MotionTransform::default(), "nothing is left of it");
