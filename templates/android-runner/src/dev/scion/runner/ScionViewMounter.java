@@ -4450,7 +4450,8 @@ public final class ScionViewMounter {
 
     private final HashMap<Long, WantedImage> wantedImages = new HashMap<>();
     private final HashMap<Long, ScionSymbol> symbols = new HashMap<>();
-    private final HashMap<Long, Long> imageTokens = new HashMap<>();
+    /** Which request each view waits for. A worker looks, too, before it decodes. */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Long> imageTokens = new java.util.concurrent.ConcurrentHashMap<>();
     private long nextImageToken;
     private boolean prunedImageDisk;
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -4530,7 +4531,9 @@ public final class ScionViewMounter {
         final Bitmap standIn = keptPicture(name, wPx, hPx, wanted.mode, false);
         view.setImageBitmap(standIn);
         final java.lang.ref.WeakReference<ImageView> weakView = new java.lang.ref.WeakReference<>(view);
-        decodeOffMain(wanted, name, wPx, hPx, wanted.mode, bmp -> {
+        // A list that is thrown asks for many pictures that nobody comes to see.
+        final PictureWanted isWanted = () -> Long.valueOf(token).equals(imageTokens.get(id));
+        decodeOffMain(wanted, name, wPx, hPx, wanted.mode, isWanted, bmp -> {
             Long current = imageTokens.get(id);
             if (current == null || current != token) {
                 return;
@@ -4587,13 +4590,18 @@ public final class ScionViewMounter {
         return best;
     }
 
+    private interface PictureWanted {
+        boolean still();
+    }
+
     private interface PictureReady {
         void ready(Bitmap picture);
     }
 
     /** Reads and decodes a picture for a place on a worker, keeps it, and tells {@code then} on the main thread. */
     private void decodeOffMain(
-            WantedImage wanted, String name, final int tw, final int th, final int mode, final PictureReady then) {
+            WantedImage wanted, String name, final int tw, final int th, final int mode, final PictureWanted isWanted,
+            final PictureReady then) {
         final int kind = wanted.kind;
         final String payload = wanted.payload;
         final File cacheDir = new File(activity.getCacheDir(), "scion-images");
@@ -4603,6 +4611,9 @@ public final class ScionViewMounter {
         IMAGE_POOL.execute(() -> {
             if (prune) {
                 pruneImageDisk(cacheDir);
+            }
+            if (!isWanted.still()) {
+                return;
             }
             byte[] bytes =
                     kind == 0
@@ -4640,7 +4651,7 @@ public final class ScionViewMounter {
             }
             final String name = pictureName(one.getValue());
             if (keptPicture(name, across, down, 0, true) == null && preparedPictures.add(name)) {
-                decodeOffMain(one.getValue(), name, across, down, 0, bmp -> preparedPictures.remove(name));
+                decodeOffMain(one.getValue(), name, across, down, 0, () -> true, bmp -> preparedPictures.remove(name));
             }
             if (--left == 0) {
                 return;

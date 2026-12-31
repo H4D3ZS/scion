@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
@@ -65,6 +65,15 @@ enum Origin {
 struct Pending {
     token: u64,
     view: Weak<UIImageView>,
+    /// What the worker looks at before it decodes.
+    is_wanted: Arc<AtomicBool>,
+}
+
+/// Whatever ends the waiting: another picture for the cell, a view that is gone, the picture itself.
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.is_wanted.store(false, Ordering::Relaxed);
+    }
 }
 
 /// The `.placeholder_color(..)` of a node.
@@ -218,9 +227,17 @@ fn decode(bytes: &[u8], target: Place) -> Option<Decoded<SendImage>> {
 struct Job {
     /// The view that waits for it; `None` when it is made before one asks.
     waits: Option<(u64, u64)>,
+    /// Whether that view still does. A list that is thrown asks for many pictures that nobody comes to see.
+    is_wanted: Option<Arc<AtomicBool>>,
     /// The source, as the cache knows it.
     id: String,
     place: Place,
+}
+
+impl Job {
+    fn is_wanted(&self) -> bool {
+        self.is_wanted.as_ref().is_none_or(|wanted| wanted.load(Ordering::Relaxed))
+    }
 }
 
 fn deliver(job: Job, image: Option<Decoded<SendImage>>) {
@@ -229,7 +246,7 @@ fn deliver(job: Job, image: Option<Decoded<SendImage>>) {
     }
     PIPELINE.with(|cell| {
         let mut pipeline = cell.borrow_mut();
-        let Job { waits, id, place } = job;
+        let Job { waits, id, place, .. } = job;
         if waits.is_none() {
             pipeline.prepared.remove(&id);
         }
@@ -273,7 +290,11 @@ fn work(origin: Origin, job: Job, prune: bool) {
         if prune {
             prune_disk();
         }
+        if !job.is_wanted() {
+            return;
+        }
         let target = job.place;
+        let still = job.clone();
         let main = move |image: Option<Decoded<SendImage>>| {
             let job = job.clone();
             DispatchQueue::main().exec_async(move || deliver(job, image));
@@ -292,7 +313,7 @@ fn work(origin: Origin, job: Job, prune: bool) {
                     }
                     return main(decode(&bytes, target));
                 }
-                fetch(url, move |bytes| main(bytes.and_then(|b| decode(&b, target))));
+                fetch(url, move |bytes| main(bytes.filter(|_| still.is_wanted()).and_then(|b| decode(&b, target))));
             }
         }
     });
@@ -361,7 +382,7 @@ pub(crate) fn prepare_in(root: &UIView) {
             let Some((origin, id)) = origin(source) else { continue };
             let is_there = matches!(pipeline.memory.find(&id, place), Some(Kept::Sharp(_)));
             if !is_there && pipeline.prepared.insert(id.clone()) {
-                jobs.push((origin, Job { waits: None, id, place }));
+                jobs.push((origin, Job { waits: None, is_wanted: None, id, place }));
             }
         }
         drop(pipeline);
@@ -402,15 +423,16 @@ fn load(
         } else {
             pipeline.next_token += 1;
             let token = pipeline.next_token;
-            pipeline.pending.insert(node, Pending { token, view: Weak::from(view) });
-            Some((node, token))
+            let is_wanted = Arc::new(AtomicBool::new(true));
+            pipeline.pending.insert(node, Pending { token, view: Weak::from(view), is_wanted: Arc::clone(&is_wanted) });
+            Some((node, token, is_wanted))
         };
         let prune = waits.is_some() && !std::mem::replace(&mut pipeline.pruned_disk, true);
         drop(pipeline);
         view.setImage(shown.as_deref());
         refresh_placeholder(view, node);
-        if waits.is_some() {
-            work(origin, Job { waits, id, place: target }, prune);
+        if let Some((node, token, is_wanted)) = waits {
+            work(origin, Job { waits: Some((node, token)), is_wanted: Some(is_wanted), id, place: target }, prune);
         }
     });
     true

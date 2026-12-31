@@ -33,8 +33,37 @@ use crate::typography::{TextStyle, Typography};
 /// Semantic tag asking the mounter for a scroll event on every scroll tick (not just at rest).
 pub const LIVE_SCROLL_TAG: &str = "scion:live-scroll";
 
-/// Rows built beyond each edge of the viewport.
+/// Rows built beyond each edge of the viewport, on average: most of them are on the side the list moves to.
 pub const OVERSCAN_ROWS: usize = 3;
+
+/// Which way a list moves, and so on which side its spare rows are of use: a row that comes into sight has had the more time to
+/// be built and to have its picture decoded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Heading {
+    is_down: bool,
+    /// The furthest it went that way.
+    at: f32,
+}
+
+impl Default for Heading {
+    /// A list begins at its top, and there is one way to go.
+    fn default() -> Self {
+        Self { is_down: true, at: 0.0 }
+    }
+}
+
+impl Heading {
+    /// Notes that the list is scrolled to `y`, and answers how many spare rows belong above what is seen. One that turns has to come
+    /// back by a row first: a finger that rests is never quite still.
+    pub(crate) fn above(&mut self, y: f32, pitch: f32) -> usize {
+        if (self.is_down && y >= self.at) || (!self.is_down && y <= self.at) {
+            self.at = y;
+        } else if (y - self.at).abs() > pitch {
+            *self = Self { is_down: y > self.at, at: y };
+        }
+        if self.is_down { 1 } else { 2 * OVERSCAN_ROWS - 1 }
+    }
+}
 
 /// The ring-buffer row shown by pool slot `slot` when the window starts at row `first`.
 #[must_use]
@@ -100,6 +129,7 @@ fn recycler<'a>(
     let handler_slots = slots.clone();
     let first = cx.component_state(0usize);
     let on_start = Rc::clone(&on_rebind);
+    let heading = Cell::new(Heading::default());
     cx.scroll_view(ScrollAxis::Vertical, move |cx| {
         let slots = slots.clone();
         let rows_for_height = content_rows.clone();
@@ -133,7 +163,9 @@ fn recycler<'a>(
         let EventPayload::Scroll { y, .. } = payload else {
             return;
         };
-        let start = window_start(y, pitch, OVERSCAN_ROWS);
+        let mut way = heading.get();
+        let start = window_start(y, pitch, way.above(y, pitch));
+        heading.set(way);
         if start == first.get_untracked() {
             return;
         }
@@ -704,6 +736,30 @@ mod tests {
         let mut sorted = b.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (3..11).collect::<Vec<_>>(), "window is contiguous");
+    }
+
+    /// With as many on either side, a row had three rows of time to get its picture, and the three above were of no use to anybody.
+    #[test]
+    fn the_spare_rows_are_on_the_side_the_list_moves_to() {
+        const ROW: f32 = 50.0;
+        let pool = pool_size(400.0, ROW, OVERSCAN_ROWS);
+        let mut heading = Heading::default();
+        // How many whole rows are there above and below what is seen.
+        let mut spare = |y: f32| {
+            let start = window_start(y, ROW, heading.above(y, ROW));
+            ((y / ROW).floor() as usize - start, start + pool - ((y + 400.0) / ROW).ceil() as usize)
+        };
+        for y in [1_000.0, 1_030.0, 1_500.0] {
+            let (above, below) = spare(y);
+            assert!(above == 1 && below >= 5, "going down at {y}: {above} above and {below} below");
+        }
+        assert_eq!(spare(1_470.0).0, 1, "a finger that rests is never quite still");
+        assert_eq!(spare(1_500.0).0, 1);
+        for y in [1_440.0, 1_400.0, 1_449.0, 900.0] {
+            let (above, below) = spare(y);
+            assert!(above == 5 && below >= 1, "going up at {y}: {above} above and {below} below");
+        }
+        assert_eq!(spare(980.0).0, 1, "and down again");
     }
 
     #[test]
