@@ -687,11 +687,8 @@ impl TextViews {
             text_layout::lay_out(&string, font, &entry.setting, width).height
         };
         let units: Vec<u16> = entry.text.encode_utf16().collect();
-        let broken = lines.lines.iter().take(shown.saturating_sub(usize::from(shown < lines.lines.len()))).find_map(|line| {
-            // SAFETY: a valid line; its range lies inside the string.
-            let range = unsafe { line.line.string_range() };
-            word_across(&units, usize::try_from(range.location + range.length).ok()?)
-        });
+        let whole = shown.saturating_sub(usize::from(shown < lines.lines.len()));
+        let broken = lines.ends.iter().take(whole).find_map(|end| word_across(&units, *end));
         Some(Fit {
             needs: (lines.width as f32 + across, height as f32 + down),
             lines: lines.lines.len(),

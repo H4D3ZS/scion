@@ -165,6 +165,16 @@ pub(crate) fn seen(viewport: Viewport) -> Viewport {
     })
 }
 
+/// Where the host ends the lines of `text` in a view `width` points wide, in units of UTF-16. For the test that compares them with
+/// those of a `UILabel`.
+#[must_use]
+pub fn line_ends(text: &str, size: f64, weight: u16, width: f64) -> Vec<usize> {
+    let traits = scion_layout::TextTraits::default();
+    let (font, setting) = (crate::fonts::font(&traits, size, weight), crate::text_layout::Setting::new(&traits, size, false));
+    let string = crate::text_layout::attributed(text, &font, None, &setting);
+    crate::text_layout::lay_out(&string, &font, &setting, width).ends
+}
+
 /// Whether [`run`] was called.
 #[cfg(scion_mac)]
 pub(crate) fn is_running() -> bool {

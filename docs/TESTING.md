@@ -88,7 +88,7 @@ name and reason of each ignored test.
 | `mac_push` | the same, and it hands the delegate what Apple's push service would | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push` |
 | `what_the_library_brings_reaches_the_runner` | fetches Google's messaging library, 1.5 MB | `cargo test -p scion-plugin-fcm --test jvm -- --ignored` |
 | `xcode_builds_every_kind_of_extension`, `xcode_reads_the_app_intents_out_of_the_app` | have Xcode build, unsigned | `cargo test -p scion-cli --test release_tests -- --ignored xcode_` |
-| `mac_answers` | presses UIKit's own tabs and segments in a window on this Mac, some of which the app refuses, and turns dark under an open alert | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_answers` |
+| `mac_answers` | in a window on this Mac: ends the lines of some fifty texts where a `UILabel` ends them, presses UIKit's own tabs and segments, some of which the app refuses, and turns dark under an open alert | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_answers` |
 | `what_a_with_and_a_delivery_cost` | prints timings of the event ingress and asserts nothing about them | `cargo test --release -p scion-core --lib what_a_with_and_a_delivery_cost -- --ignored --nocapture` |
 | `frame_cost_by_node_count` | prints timings and asserts nothing about them | `cargo test --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture` |
 | `print_the_calls` | prints the runner calls that `p6_runner_calls.rs` reads, for an audit, and asserts nothing | `cargo test -p scion-android --test p6_runner_calls -- --ignored --nocapture` |

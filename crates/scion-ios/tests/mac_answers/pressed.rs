@@ -162,8 +162,11 @@ fn build(rt: &mut Runtime) {
 
 pub fn run() -> ! {
     // Light, whatever this Mac is.
-    later(1000, || wear(UIUserInterfaceStyle::Light));
-    later(1800, || {
+    later(1000, || {
+        wear(UIUserInterfaceStyle::Light);
+        crate::lines::check();
+    });
+    later(2500, || {
         let bar = bar();
         // One after the other, each on a turn of its own, as a finger would.
         press_tab(&bar, "Night");

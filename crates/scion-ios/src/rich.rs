@@ -14,7 +14,7 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     NSBaselineOffsetAttributeName, NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName,
-    NSLayoutManager, NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment,
+    NSLayoutManager, NSLineBreakMode, NSLineBreakStrategy, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment,
     NSStrikethroughColorAttributeName, NSStrikethroughStyleAttributeName, NSTextContainer,
     NSTextStorage, NSUnderlineStyleAttributeName, UIGestureRecognizer, UILabel,
     UITapGestureRecognizer,
@@ -52,6 +52,8 @@ pub(crate) fn attributed(spans: &[RichSpan], base: BaseStyle) -> Retained<NSAttr
     let setting = Setting::new(&base.traits, base.size, base.rtl);
     let paragraph = NSMutableParagraphStyle::new();
     paragraph.setAlignment(setting.align);
+    // As a label has it that is given no style. A new style has none.
+    paragraph.setLineBreakStrategy(NSLineBreakStrategy::Standard);
     let mut rise = 0.0;
     if let Some(height) = setting.line_height {
         paragraph.setMinimumLineHeight(height);
@@ -125,6 +127,15 @@ pub(crate) fn link_at(label: &UILabel, point: CGPoint) -> Option<String> {
     let bounds: CGRect = label.bounds();
     let storage = NSTextStorage::new();
     storage.setAttributedString(&text);
+    // SAFETY: `length` is not nought; a null range pointer is allowed; the attribute is given a value of its type.
+    unsafe {
+        if text.attribute_atIndex_effectiveRange(NSParagraphStyleAttributeName, 0, std::ptr::null_mut()).is_none() {
+            // The label breaks its lines like this by itself, and the finger is where the label shows the link.
+            let paragraph = NSMutableParagraphStyle::new();
+            paragraph.setLineBreakStrategy(NSLineBreakStrategy::Standard);
+            storage.addAttribute_value_range(NSParagraphStyleAttributeName, &paragraph, NSRange::new(0, length));
+        }
+    }
     let layout = NSLayoutManager::new();
     storage.addLayoutManager(&layout);
     let container = NSTextContainer::initWithSize(NSTextContainer::alloc(), bounds.size);
