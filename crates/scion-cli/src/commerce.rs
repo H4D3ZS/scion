@@ -24,6 +24,19 @@ const FAKE_STORE: &str = "fake-store";
 /// What a developer asks for.
 pub(crate) const STORE_SLUG: &str = "store";
 pub(crate) const NO_CHECKOUT: &str = "`store` comes with Scion, and this app has Scion from a registry or from git. Depend on a checkout of it by its path";
+/// What `scion plugin info store` says: it is a crate over two plugins, and no entry of the catalogue.
+pub(crate) const ABOUT: &str = "\
+Purchases and subscriptions over the App Store and Google Play (store)
+
+One Rust API over StoreKit 2 and Google Play Billing, a paywall in every state, and a fake store for tests. No purchase has been made
+in a real store yet.
+
+Install:
+  scion plugin add store
+
+The recipe, with what goes into scion.toml:
+  scion docs --section purchases
+";
 /// The two plugins with a native half that `scion plugin add store` registers.
 pub(crate) const HALVES: [&str; 2] = ["storekit2", "play-billing"];
 

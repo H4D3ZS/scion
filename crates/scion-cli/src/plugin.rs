@@ -1261,12 +1261,16 @@ fn search_command(args: &[String]) -> Result<String, String> {
         let json = serde_json::to_string_pretty(&hits).map_err(|e| e.to_string())?;
         return Ok(format!("{json}\n"));
     }
+    // What Scion makes without a plugin, or with a package over two, is no row of the catalogue.
+    let made = crate::task_context::made_with(&words.join(" ")).map(|made| format!("{made}\n")).unwrap_or_default();
     if hits.is_empty() {
-        return Ok("No plugins match.\n".to_string());
+        return Ok(if made.is_empty() { "No plugins match.\n".to_string() } else { made });
     }
-    let mut out = format!(
-        "{:<22} {:<4} {:<11} {:<15} {:<17} {}\n",
-        "SLUG", "TIER", "STANDING", "OVERHEAD", "PLATFORMS", "SUMMARY"
+    let mut out = made;
+    let _ = writeln!(
+        out,
+        "{:<22} {:<4} {:<11} {:<15} {:<17} SUMMARY",
+        "SLUG", "TIER", "STANDING", "OVERHEAD", "PLATFORMS"
     );
     for e in &hits {
         let _ = writeln!(
@@ -1301,6 +1305,9 @@ fn info_command(args: &[String]) -> Result<String, String> {
     let &[slug] = &slugs[..] else {
         return Err(format!("expected one slug\n{USAGE}"));
     };
+    if slug == crate::commerce::STORE_SLUG {
+        return Ok(crate::commerce::ABOUT.to_owned());
+    }
     let entry = lookup(slug)?;
     let mut out = format!(
         "{} ({})\n{}\n\nCategory:   {}\nTier:       {} ({})\nPlatforms:  {}\nCrate:      {}\nStanding:   {}\n",
@@ -1397,6 +1404,11 @@ fn add_command(args: &[String]) -> Result<String, String> {
         }
     }
     out.push_str("Updated Cargo.toml and scion.toml.\n");
+    if fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|cargo| cargo.lines().any(|line| table_header(line) == Some("workspace.dependencies"))) {
+        let sells = slugs.contains(&crate::commerce::STORE_SLUG).then(|| crate::commerce::STORE.to_owned());
+        let crates: Vec<String> = sells.into_iter().chain(added.iter().map(|plugin| plugin.crate_name.clone())).collect();
+        let _ = writeln!(out, "A screen in a crate of its own takes one of these in its Cargo.toml: {}", crates.iter().map(|name| format!("`{name}.workspace = true`")).collect::<Vec<_>>().join(", "));
+    }
     out.push_str(&crate::lockfile::after_a_change(dir));
     Ok(out)
 }
@@ -1741,8 +1753,7 @@ pub fn add_plugins(
     let slugs: Vec<&str> = slugs.iter().flat_map(|slug| if *slug == crate::commerce::STORE_SLUG { crate::commerce::HALVES.to_vec() } else { vec![*slug] }).collect();
     if sells {
         let store = first_party(&root, &cargo, "store").ok_or(crate::commerce::NO_CHECKOUT)?;
-        let line = format!("{} = {{ path = \"{}\" }}", crate::commerce::STORE, relative_path(&root, &store));
-        cargo = insert_key(&cargo, "dependencies", crate::commerce::STORE, &line);
+        cargo = depend_on(&cargo, crate::commerce::STORE, &relative_path(&root, &store));
         if !scion.lines().any(|line| table_header(line) == Some("store.products")) {
             append_section(&mut scion, crate::commerce::FIRST_PRODUCTS);
         }
@@ -1803,8 +1814,7 @@ pub fn add_plugins(
         };
         let manifest = parse_plugin_manifest(&manifest)?;
 
-        let dependency = format!("{crate_name} = {{ path = \"{path}\" }}");
-        cargo = insert_key(&cargo, "dependencies", &crate_name, &dependency);
+        cargo = depend_on(&cargo, &crate_name, &path);
         let registered = parse_registered_plugins(&scion)?;
         let existing = registered.iter().find(|p| p.slug == entry.slug);
         for (table, section) in registration(entry, &crate_name, &path, &manifest) {
@@ -1973,6 +1983,18 @@ fn dependency_keys(src: &str, section: &str, name: &str) -> Option<BTreeMap<Stri
         }
     }
     (!keys.is_empty()).then_some(keys)
+}
+
+/// `cargo` with a dependency on the crate at `path`. An app whose screens are crates of their own has its paths in
+/// `[workspace.dependencies]`, where each of those crates can take it from too.
+fn depend_on(cargo: &str, name: &str, path: &str) -> String {
+    let line = format!("{name} = {{ path = \"{path}\" }}");
+    let shared = cargo.lines().any(|line| table_header(line) == Some("workspace.dependencies"));
+    if !shared || dependency_keys(cargo, "dependencies", name).is_some() {
+        return insert_key(cargo, "dependencies", name, &line);
+    }
+    let cargo = insert_key(cargo, "workspace.dependencies", name, &line);
+    insert_key(&cargo, "dependencies", name, &format!("{name}.workspace = true"))
 }
 
 /// Adds `line` to `[section]` of TOML `src` unless the section already sets `key`. Creates the

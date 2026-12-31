@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::api_index::{self, ApiItem, Capability, WIRED};
 
 const USAGE: &str = "usage: scion api search <words> [--limit N] [--json]
-       scion api show <item> [--json]          item: tab_dock, NodeBuilder::on_tap, or a full path
+       scion api show <item..> [--json]        item: tab_dock, NodeBuilder::on_tap, or a full path; several give a line each
        scion api platforms [name] [--json]     iOS / Android / Web support (name: event, sdk, haptics, ...)
        scion api dump                          the raw index (packaging)";
 
@@ -297,6 +297,22 @@ fn no_index() -> String {
 fn miss(symbol: &str) -> String {
     let near = nearest_names(symbol, 5);
     let mut out = format!("no such API: `{symbol}`");
+    // It may be there and be no name of the API: a package that an app adds, or what a command makes.
+    if let Some(made) = crate::task_context::made_with(symbol) {
+        let _ = write!(out, "\n{made}");
+        return out;
+    }
+    // The type is there and has no such member: it has others, and functions take it. `ToastQueue::mount` is `toast_host`.
+    let owner = split_symbol(symbol).0.map(resolve).unwrap_or_default().into_iter().find(|i| matches!(i.kind.as_str(), "struct" | "enum" | "trait"));
+    if let Some(owner) = owner {
+        let _ = write!(out, "\n{} has: {}", owner.path, members(owner).join(" "));
+        let takes = |i: &&ApiItem| i.kind == "fn" && i.path.starts_with("scion::prelude::") && contains_word(&i.signature, owner.name());
+        let taking: Vec<&str> = index().items.iter().filter(takes).map(ApiItem::name).take(6).collect();
+        if !taking.is_empty() {
+            let _ = write!(out, "\nand is given to: {}", taking.join(" "));
+        }
+        return out;
+    }
     if near.is_empty() {
         out.push_str("\nnothing close; try `scion api search <words>`");
     } else {
@@ -327,6 +343,9 @@ pub fn search_report(query: &str, limit: usize) -> Result<Value, String> {
     }
     let results: Vec<Value> = found.iter().take(limit).map(|i| brief(i)).collect();
     let mut report = json!({ "total": found.len(), "results": results });
+    if let Some(made) = crate::task_context::made_with(query) {
+        report["made_with"] = json!(made);
+    }
     if partial {
         report["partial"] = json!("nothing matches every word; these match the most");
     }
@@ -347,6 +366,35 @@ pub fn show_report(symbol: &str) -> Result<Value, String> {
         return Ok(json!({ "total": found.len(), "ambiguous": matches }));
     }
     Ok(json!({ "items": found.into_iter().map(details).collect::<Vec<_>>() }))
+}
+
+/// The `show` answer for several items: how each is written and what it does, on one line. Whole answers with their
+/// examples are for one item at a time.
+pub fn show_lines(symbols: &[&str]) -> Result<String, String> {
+    if index().items.is_empty() {
+        return Err(no_index());
+    }
+    let (mut out, mut unknown) = (String::new(), String::new());
+    for symbol in symbols {
+        let found = resolve(symbol);
+        if found.is_empty() {
+            let _ = writeln!(unknown, "{}", miss(symbol));
+        }
+        for item in found.iter().take(MAX_SHOWN) {
+            // A variant is written as its enum has it, beside the others.
+            let owner = item.path.rsplit_once("::").filter(|_| item.kind == "variant").map(|(owner, _)| owner);
+            let shown = owner.and_then(|owner| index().items.iter().find(|i| i.path == owner)).unwrap_or(item);
+            let line = crate::task_context::api_line(shown);
+            if !out.contains(&line) {
+                out.push_str(&line);
+            }
+        }
+        if found.len() > MAX_SHOWN {
+            let _ = writeln!(out, "// {} more are called `{symbol}`: `scion api show {symbol}`", found.len() - MAX_SHOWN);
+        }
+    }
+    // What was found is worth reading beside what was not.
+    if unknown.is_empty() { Ok(out) } else { Err(format!("{out}{}", unknown.trim_end())) }
 }
 
 fn details(item: &ApiItem) -> Value {
@@ -479,6 +527,9 @@ fn render(report: &Value) -> String {
         if report.get("partial").is_some() {
             let _ = writeln!(out, "{}:", text(report, "partial"));
         }
+        if report.get("made_with").is_some() {
+            let _ = writeln!(out, "{}", text(report, "made_with"));
+        }
         render_briefs(&mut out, results);
         let shown = results.as_array().map_or(0, Vec::len);
         let _ = writeln!(out, "{shown} of {} matches; `scion api show <path>` for one", report["total"]);
@@ -552,6 +603,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             word => words.push(word),
         }
     }
+    if let ["show", first, second, ref more @ ..] = words[..]
+        && !as_json
+    {
+        print!("{}", show_lines(&[&[first, second], more].concat())?);
+        return Ok(());
+    }
     let report = match words[..] {
         ["search", ref query @ ..] if !query.is_empty() => search_report(&query.join(" "), limit),
         ["show", item] => show_report(item),
@@ -584,6 +641,9 @@ pub fn mcp_tool(args: &Value) -> Result<Value, String> {
     match (args.get("action").and_then(Value::as_str).unwrap_or("search"), query) {
         ("platforms", name) => platforms_report(name),
         ("search", Some(query)) => search_report(query, limit),
+        ("show", Some(query)) if query.contains(char::is_whitespace) && !query.contains('<') => {
+            show_lines(&query.split_whitespace().collect::<Vec<_>>()).map(|lines| json!({ "lines": lines }))
+        }
         ("show", Some(query)) => show_report(query),
         ("search" | "show", None) => Err("scion_api requires a string `query`".to_string()),
         (other, _) => Err(format!("unknown action `{other}`: search, show or platforms")),

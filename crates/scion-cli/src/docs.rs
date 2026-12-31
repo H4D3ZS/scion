@@ -429,7 +429,7 @@ production = "https://cdn.example.com/lippie"
 const UI_CRAFT_TOPIC: &str = r##"# Project Scion — Topic: ui-craft (skill: scion-ui-craft)
 
 ## API
-- Tokens: `ThemeStyle` semantic colors (`surface`, `surface_elevated`, `ink_primary`, `ink_secondary`, `accent`, `success`, `danger`, `border_hairline`); 4/8pt spacing (`4,8,12,16,24,32`); 3-tier type (Title/Body/Meta).
+- Tokens: fields of the `Theme` (`theme.surface`, `theme.surface_elevated`, `theme.ink`, `theme.ink_secondary`, `theme.accent`, `theme.success`, `theme.danger`, `theme.hairline`); 4/8pt spacing (`4,8,12,16,24,32`); 3-tier type (Title/Body/Meta).
 - Async screen states: `cx.shimmer()` (Loading), Empty CTA, inline Error retry (a failed refetch keeps the cached `Ready` data), `virtual_list(..)` or `VirtualList::builder(..)` (Populated).
 - Motion: `rt.set_transform(node, Transform{..})`/`.transform(..)` (`DirtyKind::PaintOnly`), `SpringSpec`, `.on_pan_motion(..)`, `.hero(key)` + `hero::morph(from, to)`, `.haptic(..)` (a tap, a switch or a slider's step, on iOS and Android).
 
@@ -440,8 +440,8 @@ const UI_CRAFT_TOPIC: &str = r##"# Project Scion — Topic: ui-craft (skill: sci
 - No emoji as UI icons; `tabular-nums` on dynamic prices/counters; `>= 44x44` hit targets (`scion verify`/`identity`); CTAs in the thumb zone, on a screen with `.avoid_keyboard(KeyboardBehavior::PadBottom)` when inputs exist.
 
 ## Parity
-- React Native: StyleSheet/NativeWind tokens -> `ThemeStyle`; `FlatList` -> `virtual_list` / `VirtualList::builder`; Reanimated -> `SetTransform` + `SpringSpec`.
-- Flutter: `ThemeData`/`ColorScheme` -> `ThemeStyle`; `ListView.builder` -> `virtual_list` / `VirtualList::builder`; `Hero` -> `.hero(key)` + `hero::morph`.
+- React Native: StyleSheet/NativeWind tokens -> the fields of `Theme`; `FlatList` -> `virtual_list` / `VirtualList::builder`; Reanimated -> `SetTransform` + `SpringSpec`.
+- Flutter: `ThemeData`/`ColorScheme` -> `Theme`; `ListView.builder` -> `virtual_list` / `VirtualList::builder`; `Hero` -> `.hero(key)` + `hero::morph`.
 
 ## Migration
 ```rust

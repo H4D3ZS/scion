@@ -18,12 +18,15 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | E0599 no method named `new` found for `Query` taking `cx` | Queries are hooks: `let q = cx.use_query::<T>();` inside the build. |
 | E0507 cannot move out of `label`, a captured variable in an `Fn` closure | Handlers and `reactive_text` run many times: clone inside (`sink.set(label.clone())`) or read a signal. |
 | E0277 the trait bound `T: Clone` is not satisfied (on `signal.get()`) | Borrow with `.with(\|v\| v.title.clone())`, or derive `Clone` for `T`. |
+| E0277 `Rc<..>` / `NodeId` cannot be sent between threads, in a callback of `scion::sdk` | The system answers on another thread. Take `let post = cx.ui_poster();` while you build, and in the callback `post(Box::new(move \|\| answer.set(..)))`. A `Signal` may cross, `cx` and `Rc` may not. |
+| E0599 / E0277 `Failure` or `NativeFailure` doesn't implement `Display` | On purpose: "no answer" must not read like "no". In a function that returns `Result<_, Failure>`, `?` takes both. For the user: `match` the kind, or `why.message()`. |
+| E0433 `scion::sdk` or one of its modules not found | The module is off: `scion add <module>` turns it on for the whole app. |
 | E0433 unresolved `serde` | Add `serde = { version = "1", features = ["derive"] }` to the `Cargo.toml` of the crate that derives. |
 | E0599 no variant `FadeInUp` found for enum `Preset` | The prelude's `Preset` is the theme; write `scion::motion::Preset::FadeInUp(16.0)`. |
 | Panic: index out of bounds inside a `VirtualList` row | Spare rows are built past the end of the list. Use `items.get(index.get())`, not `items[index.get()]`. |
 | Panic: `update() on a Signal inside its own with()` | Read what you need first (`let v = s.get();`), then call `update`. |
 | SCION006 `unsafe` outside the FFI modules | Remove it; app code never needs `unsafe`. |
-| SCION008 secret stored with `storage::kv()` | Never persist tokens in `kv()`; keep them in memory (see the freeze checklist about `SecureStorage`). |
+| SCION008 secret stored with `storage::kv()` | `scion add secure-store`, then `scion::sdk::secure_store::set("session", &token)`: the Keychain or the Keystore. Never `kv()`. |
 | SCION009 raw hex color literal in a UI module | Use theme tokens: `theme.accent`, `theme.ink`, `theme.surface`, `theme.danger`, ... |
 | SCION010 money field typed as float | `price_cents: i64`; format at the edge: `format!("${}.{:02}", c / 100, c % 100)`. |
 | SCION011 `.lazy_list(..)` or `.lazy_list_templated(..)` in a screen | Use `virtual_list(..)` or `VirtualList::builder(..)`. A `.template_id(1)` no longer silences it, and never fixed it: `cx.lazy_list` is deprecated and draws no rows on any host. |
@@ -37,7 +40,7 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | verify `horizontal_overflow` | Drop fixed widths; use `.width(Dimension::Percent(100.0))`, `.flex_grow(1.0)` with `.min_width(Dimension::Px(0.0))`, or `.wrap()` on rows. `button(..)` is 100% wide: in a row, give it `.width(Dimension::Auto)`. |
 | verify `touch_target_too_small` | `.min_height(theme.min_hit)` (and `.min_width` for icon buttons). A `switch` takes touches around it, inside its container only: give the row 44pt and centre it. |
 | verify `text_truncation` | Never fix a text node's height; let it measure (Dynamic Type is audited up to 3.1x). |
-| verify `value_cut` / `word_broken` | An amount without its end is another amount, and a word in two pieces is hard to read. A row gives way by itself, so something forbids it: a `.height(..)` on the row or on a card around it (use `.min_height(..)`), `.flex_wrap(false)`, or a width of the text's own. Buttons: `row_or_column` with `Fit`. See "Words stay whole" in `responsive.md`. |
+| verify `value_cut` / `word_broken` | An amount without its end is another amount, and a word in two pieces is hard to read. A row gives way by itself, so something forbids it: a `.height(..)` on the row or on a card around it (use `.min_height(..)`), `.flex_wrap(false)`, or a width of the text's own. Buttons: `row_or_column` with `Fit`. See `text-fit.md`. |
 | verify `sibling_overlap` / `interactive_overlap` | Remove fixed sizes or negative margins in `Row`/`Column`; overlap only inside `Stack` (ZStack). |
 | verify `zero_area` | Look for a 100% wide sibling, such as `button(..)`, and give it `.width(Dimension::Auto)`. Give empty decorative views a size or remove them. A text that is empty on purpose needs `.a11y_hidden(true)`. |
 | verify `missing_a11y_label` | `.a11y_label("Close")` on icon-only controls. |

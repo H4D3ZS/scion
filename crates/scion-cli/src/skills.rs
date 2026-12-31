@@ -59,12 +59,20 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
                 body: include_str!("../bundled/skills/scion/references/responsive.md"),
             },
             BundledReference {
+                name: "text-fit.md",
+                body: include_str!("../bundled/skills/scion/references/text-fit.md"),
+            },
+            BundledReference {
                 name: "tabs.md",
                 body: include_str!("../bundled/skills/scion/references/tabs.md"),
             },
             BundledReference {
                 name: "navigation.md",
                 body: include_str!("../bundled/skills/scion/references/navigation.md"),
+            },
+            BundledReference {
+                name: "starting-again.md",
+                body: include_str!("../bundled/skills/scion/references/starting-again.md"),
             },
             BundledReference {
                 name: "theme.md",
@@ -97,6 +105,18 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             BundledReference {
                 name: "native-capabilities.md",
                 body: include_str!("../bundled/skills/scion/references/native-capabilities.md"),
+            },
+            BundledReference {
+                name: "notifications.md",
+                body: include_str!("../bundled/skills/scion/references/notifications.md"),
+            },
+            BundledReference {
+                name: "purchases.md",
+                body: include_str!("../bundled/skills/scion/references/purchases.md"),
+            },
+            BundledReference {
+                name: "widgets.md",
+                body: include_str!("../bundled/skills/scion/references/widgets.md"),
             },
             BundledReference {
                 name: "platform-view.md",
@@ -343,60 +363,65 @@ pub fn install_selected(
     Ok(installed)
 }
 
-/// Generates the lean root `AGENTS.md` (strictly under 100 lines): core invariants, build/verify
-/// commands, and progressive-disclosure triggers telling agents which skill to read when.
+/// Generates the lean root `AGENTS.md` (strictly under 100 lines): how to begin, the rules that `scion check` enforces, the
+/// shape of the code, and when a skill is worth opening. It is read before every task, so what is here is not said again:
+/// `scion docs --task` leaves out what it finds in this file.
 pub fn generate_agents_md() -> String {
-    let mut s = String::new();
-    s.push_str(
+    let mut s = String::from(
         r#"# AGENTS.md — Project Scion app
 
-100% Safe Rust app driving authentic native OS views (UIKit / Android Views) at
-runtime through one geometry authority (`scion-layout` / `taffy`). No Swift/Kotlin
-transpilation, no DSL, no proc-macros, no nested generic widget types.
+A 100% Safe Rust app that drives native views (UIKit, Android) at runtime. `taffy` lays them out. No Swift or
+Kotlin for screens, no DSL, no proc-macros, no nested generic widget types.
 
-## Non-negotiable invariants (CI + `scion check` enforce)
-- `#![forbid(unsafe_code)]` in every crate; `#![warn(missing_docs)]`.
-- Zero proc-macros. Zero `.unwrap()` / `.expect()` in non-test code (use `?` / match).
-- Money is `i64` minor units with checked arithmetic — never `f32`/`f64` (SCION010).
-- No raw hex colors in UI; use `ThemeStyle` tokens (SCION009). No emoji as UI icons.
-- Every async screen handles all four `Query<T>` states, and builds its list with
-  `virtual_list` / `VirtualList::builder` (SCION011). `cx.lazy_list` draws no rows.
-- `domain-*` crates are pure Rust: no `scion_*`, IO, or DTO imports (SCION012).
-- Secrets/PII in `Redacted<T>`, persisted only via `SecureStorage` (SCION008).
+## Start every task here
+1. `scion docs --task "<the task>"`: the closest compiled recipe, exact signatures, platform limits, and what Scion
+   does not have. This file and that answer are enough for most tasks. Open a skill only where the last section says so.
+2. `scion api show <name> <name> ..` gives a line for each name you are not sure of, `scion api search <words>` finds one.
+   Never search the framework's source: that takes minutes and finds less.
+3. A new screen: `scion new feature <name>` (a crate, its screen, a test, a tab) or `scion new screen <name> --feature <feature>`.
+   Something of the phone: `scion add <module>`. Something of a service: `scion plugin add <slug>`.
+4. Something fails: `scion docs --error <log>` has the fix.
 
-## Build & verify (run before every PR)
+## Rules (`scion check` enforces those with a number)
+- `use scion::prelude::*;` is the one import. Screens live in `crates/features/<name>/src/screens/`, the theme in
+  `crates/design-tokens`, routes and tabs in `crates/app-shell`.
+- No `unsafe` (SCION006): `#![forbid(unsafe_code)]`, or `deny` in the crate with `android_entry!`. No `.unwrap()` / `.expect()` outside
+  tests (SCION017), no `#[allow]` without a `reason` (SCION019), no blocking call in `async` code (SCION020).
+- Containers take a child closure: `cx.vstack(|cx| ..)`, `card(cx, theme, |cx| ..)`. Widgets are functions, `button(cx, .., theme)`;
+  a `Name::new(..)` builder has the optional settings and ends in `.mount(cx, ..)`.
+- `cx.reactive_text(move || ..)` for text that changes, `.reactive(move |patch| ..)` for any other property. Async work:
+  `cx.spawn(async move { .. })`, or a `Query`, whose four states all have to be drawn (SCION011).
+- A list is `VirtualList::builder(..)` or `virtual_list` (SCION011). `cx.lazy_list` draws no rows.
+- Money is `i64` minor units with checked arithmetic, never `f32`/`f64` (SCION010): `format!("${}.{:02}", c / 100, c % 100)`.
+- Colors, spacing, radii and type come from the `Theme`: `theme.ink`, `theme.ink_secondary`, `theme.accent`, `theme.surface`,
+  `theme.danger`, `theme.m`, `theme.radius_card`, `TextStyle::title(theme)`. No hex literal in a screen (SCION009), no emoji as an icon.
+- Every control is 44pt high (`theme.min_hit`) and has a label. No fixed width of a phone: let rows wrap or grow.
+- A secret is `Redacted<T>` and kept with `scion::sdk::secure_store` (`scion add secure-store`), never in `storage::kv()` (SCION008).
+- `domain-*` crates are pure Rust: no `scion_*`, IO or DTO imports (SCION012). Dependencies point inward: `domain-*` <- `app-*`
+  <- `infra-*` <- `ui-*` and apps.
+- Copy is real: no "Lorem ipsum", "TODO" or "Oops! Something went wrong".
+
+"#,
+    );
+    s.push_str(&crate::task_context::standing());
+    s.push_str(
+        r#"
+## Verify
 ```
-cargo clippy --workspace --all-targets --no-deps -- -D warnings   # 0 warnings
-cargo test --workspace                                            # all green
-scion check                                                       # PASS, 0 diagnostics
-scion verify                                                      # "passed": true, P99 < 2.0 ms
-scion identity --tolerance 0.5                                    # cross-platform parity
+cargo test -p feature-<name>       # what you changed; `cargo test --workspace` before a pull request
+scion check                        # 0 diagnostics
+scion verify --summary             # every route on phones and tablets, light, dark and large type: "passed": true
 ```
+`scion identity` audits Scion's own reference app, not this one.
 
-## Architecture (Clean Architecture / DDD, inward-only deps)
-`domain-*` (pure) ← `app-*` (`Store<B>`/`Query<T>`/`Effect`, `app-ports` traits)
-← `infra-*` (`TryFrom<Dto>` anti-corruption) ← `ui-*` + `apps/*` (thin views).
+## Skills, in `.agents/skills/<name>/SKILL.md` and `.claude/skills/`: open one only for this
+- `scion`: the whole guide, one reference for each topic, when the answer to your task was not enough.
+- `scion-ui-craft`: a screen has to look better than its recipe, or needs transitions, springs and gestures.
+- `scion-rust-ddd`: laying out crates, domain types, a `Store<B>` with ports.
+- `scion-ai-patterns`: a language model in the app. `scion-ship-audit`: a release, TestFlight, Play.
+- `migrate-from-react-native`, `migrate-from-flutter`: porting an app.
 
-## Progressive disclosure — read the skill before you do the work
-Skills are installed under `.agents/skills/<name>/SKILL.md` and `.claude/skills/`.
-- Starting a task → `scion docs --task "<the task>"`: the closest compiled recipe, exact signatures,
-  platform limits, and what Scion does not have. `--error <log>` adds the fix for a failure.
-- Unsure a name exists → `scion api search <words>` / `scion api show <name>`; it exits 1 and
-  lists the nearest real names when it does not.
-- Writing any app code (a screen, a store, a fetch) → read `scion` first. Its `references/` hold one
-  topic each: compiled recipes, `errors-and-fixes.md` (rustc / scion check / scion verify output to
-  fixes) and six theme recipes in `themes/`. Open only the one you need.
-- Writing or changing a UI screen or component → read `scion-ui-craft`
-  (its `references/motion-and-gestures.md` for transitions/springs/gestures).
-- Laying out crates, modeling domain types, or writing a `Store<B>` → read
-  `scion-rust-ddd` (its `references/bloc-and-ports.md` for BLoC/port patterns).
-- Wiring any LLM / on-device AI feature → read `scion-ai-patterns`
-  (its `references/mobile-memory-and-ota.md` for sizing + OTA trust boundary).
-- Cutting a release / TestFlight / Play upload → read `scion-ship-audit`.
-- Porting a React Native / Expo app → read `migrate-from-react-native`.
-- Porting a Flutter app → read `migrate-from-flutter`.
-
-Reinstall or refresh these with `scion skills install` (`scion skills list` to see all).
+`scion skills install` brings them up to date.
 "#,
     );
     s

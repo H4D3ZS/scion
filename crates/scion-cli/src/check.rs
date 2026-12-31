@@ -1602,7 +1602,7 @@ fn fixed_width_literal(code: &str) -> Option<f32> {
 
 /// SCION009 — flags raw hex color literals (`0xRRGGBB[AA]` or `"#rrggbb[aa]"`) inside UI
 /// screen/component modules, outside theme/token definitions. Colors must come from
-/// `ThemeStyle` semantic tokens.
+/// fields of `Theme`.
 fn flag_raw_hex_colors(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
     if !is_ui_module(rel) || is_theme_module(rel) {
         return;
@@ -1624,7 +1624,7 @@ fn flag_raw_hex_colors(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiag
                     code: "SCION009".to_string(),
                     file: rel.to_string(),
                     message: format!(
-                        "raw hex color literal `0x{digits}` in a UI module; use a semantic `ThemeStyle` token instead"
+                        "raw hex color literal `0x{digits}` in a UI module; use a field of the `Theme` instead, such as `theme.accent`"
                     ),
                 });
             }
@@ -1649,7 +1649,7 @@ fn flag_raw_hex_colors(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiag
                 code: "SCION009".to_string(),
                 file: rel.to_string(),
                 message: format!(
-                    "raw hex color string `\"#{}\"` in a UI module; use a semantic `ThemeStyle` token instead",
+                    "raw hex color string `\"#{}\"` in a UI module; use a field of the `Theme` instead, such as `theme.accent`",
                     &content[start..j]
                 ),
             });

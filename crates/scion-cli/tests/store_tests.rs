@@ -50,6 +50,25 @@ fn one_word_adds_both_stores_and_the_crate_over_them() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// The screens of a scaffolded app are crates of their own, and the dependency was written only where no screen is.
+#[test]
+fn a_workspace_gets_the_store_where_every_crate_can_take_it() {
+    let root = app("workspace");
+    let path = root.join("Cargo.toml");
+    let cargo = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("[workspace]\nmembers = []\n\n[workspace.dependencies]\nserde = \"1\"\n\n{cargo}")).unwrap();
+    add(&root, &["store"]);
+    let cargo = fs::read_to_string(&path).unwrap();
+    let (shared, own) = cargo.split_once("[package]").unwrap();
+    for name in ["scion-plugin-store", "scion-plugin-storekit2", "scion-plugin-play-billing"] {
+        assert!(shared.contains(&format!("{name} = {{ path = ")) && own.contains(&format!("{name}.workspace = true")), "{cargo}");
+    }
+    assert_eq!(discover_plugins(&root).unwrap().len(), 2);
+    add(&root, &["store"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), cargo, "a second time changes nothing");
+    let _ = fs::remove_dir_all(root);
+}
+
 /// The plugins that come with Scion are in `plugins/` of its checkout, where an app has plugins of its own.
 #[test]
 fn an_app_in_this_checkout_has_only_the_plugins_it_registers() {

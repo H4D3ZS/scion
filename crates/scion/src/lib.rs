@@ -63,6 +63,13 @@ pub use scion_platform::storage;
     feature = "sdk-transfers"
 ))]
 pub mod sdk {
+    /// How a question to the phone can fail: the photo picker, the camera, biometrics and the others that call back.
+    #[cfg(any(
+        feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker",
+        feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-media-library",
+        feature = "sdk-audio", feature = "sdk-video"
+    ))]
+    pub use scion_platform::sdk::SdkError;
     #[cfg(feature = "sdk-haptics")]
     pub use scion_platform::sdk::haptics;
     #[cfg(feature = "sdk-permissions")]

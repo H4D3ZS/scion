@@ -157,6 +157,12 @@ fn generated_agents_md_is_under_100_lines_and_covers_invariants_and_triggers() {
     ] {
         assert!(agents.contains(needle), "AGENTS.md missing `{needle}`");
     }
+    // Every name of a theme in it is one, and nobody is sent to a guide before the first task.
+    for field in agents.split("`theme.").skip(1).filter_map(|rest| rest.split('`').next()) {
+        assert_eq!(scion_cli::api::resolve(&format!("Theme::{field}")).len(), 1, "theme.{field}");
+    }
+    assert!(!agents.contains("ThemeStyle") && !agents.contains("read `scion` first"));
+    assert!(agents.len() < 8_000, "it is read before every task: {} bytes", agents.len());
     // Progressive-disclosure triggers naming every skill.
     for skill in ALL_SKILLS {
         assert!(agents.contains(skill), "AGENTS.md missing trigger for `{skill}`");

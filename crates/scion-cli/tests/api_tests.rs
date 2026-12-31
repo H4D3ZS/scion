@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use scion_cli::api::{index, nearest_names, platforms_report, resolve, search, search_report, show_report, support};
+use scion_cli::api::{index, nearest_names, platforms_report, resolve, search, search_report, show_lines, show_report, support};
 use scion_cli::api_index::{MISSING, WIRED};
 use scion_cli::mcp::McpServer;
 use scion_cli::sdk_modules::module_names;
@@ -121,6 +121,11 @@ fn every_sdk_module_and_motion_modifier_has_platform_rows() {
     // What only one platform has of a module that both have.
     assert!(platforms_report(Some("push")).unwrap().to_string().contains("Android needs the `fcm` plugin"));
     assert!(platforms_report(Some("camera")).unwrap().to_string().contains("video capture on iOS only"));
+    // A host that writes a shorter path before `install(` was read as one that has nothing. Three modules looked absent.
+    for (module, android) in [("push", "wired"), ("filesystem", "wired"), ("transfers", "wired"), ("app_group", "unsupported")] {
+        let row = platforms_report(Some(module)).unwrap().to_string();
+        assert!(row.contains(&format!("sdk {module}: iOS: wired; Android: {android}")), "{row}");
+    }
     assert!(platforms_report(Some("teleport")).is_err());
 }
 
@@ -179,4 +184,37 @@ fn event_tools_return_only_what_changed_unless_asked_for_the_tree() {
     let miss = call("scion_api", json!({ "action": "show", "query": "tab_dok" }));
     assert_eq!(miss["isError"], true);
     assert!(miss["content"][0]["text"].as_str().unwrap().contains("tab_dock"), "{miss}");
+}
+
+/// Ten names took ten questions.
+#[test]
+fn several_names_get_a_line_each_and_one_that_is_not_there_hides_none() {
+    let lines = show_lines(&["ChartBar::new", "NodeBuilder::max_lines"]).unwrap();
+    assert_eq!(lines.lines().count(), 2, "{lines}");
+    assert!(lines.contains("ChartBar::new(label: impl Into<String>, value: f32) -> Self"), "{lines}");
+    let error = show_lines(&["bar_chart", "swipeable_row"]).unwrap_err();
+    assert!(error.contains("bar_chart<'a>(") && error.contains("no such API: `swipeable_row`") && error.contains("swipe_action_row"), "{error}");
+}
+
+/// The nearest names of `ToastQueue::mount` were five other types that have a `mount`.
+#[test]
+fn a_member_that_is_not_there_brings_those_that_are() {
+    let error = show_report("ToastQueue::mount").unwrap_err();
+    assert!(error.contains("ToastQueue has: ") && error.contains(" create ") && error.contains("toast_host"), "{error}");
+    assert!(show_report("NotAType::mount").unwrap_err().contains("nearest real names"));
+}
+
+/// A paywall is no name of the API, and Scion has one.
+#[test]
+fn a_name_that_a_package_has_leads_to_the_package() {
+    assert!(show_report("paywall").unwrap_err().contains("scion plugin add store"));
+    assert!(search_report("home screen widget", 5).unwrap()["made_with"].as_str().unwrap().contains("--kind widget"));
+    assert!(search_report("virtual list", 5).unwrap().get("made_with").is_none());
+}
+
+/// Every module that calls back fails with one type. It was listed below the first of them, and needed that one's feature.
+#[test]
+fn the_error_of_the_phone_has_one_path() {
+    let found = resolve("SdkError");
+    assert_eq!(found.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), ["scion::sdk::SdkError"]);
 }

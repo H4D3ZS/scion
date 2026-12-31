@@ -56,14 +56,21 @@ fn every_name_exists_and_every_answer_fits_and_repeats() {
 }
 
 /// Doctests compile every `rust` block of the guide except `rust,ignore`, so any recipe shown must
-/// be a block of the guide, and the one ignored block must be the one `sdk_recipe.rs` compiles.
+/// be a block of the guide, and every ignored block one that a test of its own compiles.
 #[test]
 fn every_recipe_shown_is_compiled() {
     let guide = skills::full_guide();
-    let compiled = include_str!("../../../scion/tests/sdk_recipe.rs");
+    let compiled = [
+        include_str!("../../../scion/tests/sdk_recipe.rs"),
+        include_str!("../../../scion/tests/notification_recipe.rs"),
+        include_str!("../../../scion/tests/widget_recipe.rs"),
+        include_str!("../../../../examples/store-paywall/tests/guide.rs"),
+    ];
     let ignored: Vec<&str> = guide.split("```rust,ignore\n").skip(1).filter_map(|b| b.split("```").next()).collect();
-    assert_eq!(ignored.len(), 1);
-    assert!(compiled.contains(ignored[0]));
+    assert!(ignored.len() >= 4, "{}", ignored.len());
+    for recipe in ignored {
+        assert!(compiled.iter().any(|file| file.contains(recipe)), "no file compiles this block:\n{recipe}");
+    }
     let mut shown = 0;
     for task in TASKS {
         let context = pack(task, 6000).context;
@@ -130,7 +137,7 @@ fn what_scion_lacks_comes_first_with_an_alternative_that_exists() {
 #[test]
 fn a_payment_plugin_comes_with_the_store_rule_for_it() {
     for (task, plugin, rules) in [
-        ("Sell a subscription with in-app purchases", "scion plugin add storekit2", ["3.1.1", "inside the app"]),
+        ("Sell a subscription with in-app purchases", "scion plugin add store`", ["3.1.1", "inside the app"]),
         ("Take card payments with Stripe for a pizza", "scion plugin add stripe", ["3.1.3(e)", "outside the app"]),
     ] {
         let context = pack(task, DEFAULT_BUDGET).context;
@@ -142,9 +149,62 @@ fn a_payment_plugin_comes_with_the_store_rule_for_it() {
     // The request that names both gets both rules, and with them the answer.
     let both = pack("Sell a premium subscription with Stripe", DEFAULT_BUDGET).context;
     assert!(both.contains("3.1.1") && both.contains("3.1.3(e)"), "{both}");
+    // Selling inside the app is not something Scion lacks.
+    assert_eq!(pack("Sell a premium subscription with Stripe", DEFAULT_BUDGET).unsupported, ["Card payments"]);
     for (words, plugins) in MISSING.iter().filter(|m| m.what.contains("urchases") || m.what.contains("ayments")).map(|m| (m.note, m.plugins)) {
         assert!(words.contains("Store rule"), "{plugins:?}");
     }
+}
+
+/// Three answers said that Scion had none of these, a week after it did.
+#[test]
+fn what_an_app_adds_or_a_command_makes_is_not_called_missing() {
+    for (task, sections, says) in [
+        ("Add a paywall with a monthly and a yearly subscription", ["purchases"], "scion plugin add store"),
+        ("A home screen widget that shows the next delivery", ["widgets"], "--kind widget"),
+        ("Remind the user of a delivery with a local notification", ["notifications"], "scion add notifications"),
+        ("Open a product from shop://product/42", ["navigation"], "fn parse_deep_link("),
+    ] {
+        let pack = pack(task, DEFAULT_BUDGET);
+        assert_eq!(pack.sections, sections, "{task}");
+        assert!(pack.unsupported.is_empty() && !pack.context.contains("Not in Scion"), "{task}: {}", pack.context);
+        assert!(pack.context.contains(says) && pack.context.contains("```rust"), "{task}: {}", pack.context);
+    }
+    for made in MADE {
+        assert!(section(made.section).is_some(), "{}", made.section);
+        for word in made.words {
+            assert!(!MISSING.iter().any(|m| m.words.contains(word)), "`{word}` is there and missing");
+            assert!(made_with(word).is_some_and(|text| text.contains(made.section)), "{word}");
+        }
+    }
+    assert_eq!(made_with("a list of orders"), None);
+}
+
+/// How the answer of a photo picker reaches the screen was cut from the answer about the photo picker, because the
+/// permission beside it answers at once.
+#[test]
+fn a_module_that_answers_later_brings_the_way_to_the_screen() {
+    let context = pack("Pick a photo from the photo library, and handle a refused permission", DEFAULT_BUDGET).context;
+    assert!(context.contains("cx.ui_poster()") && context.contains("SdkError::Denied"), "{context}");
+}
+
+/// The file that is read before the first task, and the answers to all of them.
+#[test]
+fn what_the_apps_agents_file_says_is_not_said_again() {
+    let app = std::env::temp_dir().join(format!("scion-told-{}", std::process::id()));
+    std::fs::create_dir_all(app.join("crates/home")).unwrap();
+    let request = Request { task: SIGNUP.into(), ..Request::default() };
+    let before = build(&request, Some(&app)).unwrap().context;
+    std::fs::write(app.join("AGENTS.md"), "# Ours\nNothing about Scion.\n").unwrap();
+    assert_eq!(build(&request, Some(&app)).unwrap().context, before, "a file of the team's own changes nothing");
+    std::fs::write(app.join("AGENTS.md"), skills::generate_agents_md()).unwrap();
+    let after = build(&request, Some(&app.join("crates/home"))).unwrap().context;
+    std::fs::remove_dir_all(&app).unwrap();
+    let agents = skills::generate_agents_md();
+    for block in [SHAPE, "## Nearly always needed", "Signal::get_untracked() -> T"] {
+        assert!(before.contains(block) && !after.contains(block) && agents.contains(block), "{block}");
+    }
+    assert!(after.contains("--example validated_form") && after.contains("## Recipe: form"), "{after}");
 }
 
 /// If one of these ever appears in the API, its row must go.

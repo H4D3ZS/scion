@@ -71,8 +71,8 @@ signatures, platform limits, and what Scion does not have. It names what it left
 
 ## Workflow
 
-1. Put screens in `src/screens/<name>.rs` (the UI lints run on `screens/` and `components/`)
-   and expose `pub fn build_app(rt: &mut Runtime)` from `src/lib.rs`.
+1. `scion new feature <name>` makes a crate with a screen, its test and a tab; `scion new screen <name> --feature <feature>` a screen in one
+   that is there. The UI lints run on `screens/` and `components/`.
 2. Start from the closest recipe; keep its imports and structure. Check a name no recipe shows with
    `scion api show <name>` (MCP: `scion_api`): exit code 1 means it does not exist, and the message
    lists the nearest real names. `scion api platforms` lists what each platform lacks.
@@ -403,7 +403,7 @@ enforces the width rule (SCION022) and the orientation rule (SCION023).
   `.layout_transition(SpringConfig::snappy())`, with a `.tag(..)` of its own on each list
   item. All of it collapses automatically under OS Reduce Motion. See "Motion" above.
 
-### Words stay whole at every type size (rules)
+### Text that is cut off, clipped or overlaps: words stay whole at every type size
 
 `scion verify` fails on an amount without its end (`value_cut`) and on a word broken inside (`word_broken`). A small phone at
 the usual size and a large one at 1.5x are the same problem, so decide by what fits and never by a type size.
@@ -434,6 +434,10 @@ the usual size and a large one at 1.5x are the same problem, so decide by what f
 - Write a figure of two parts with a space that does not break (`"1h\u{a0}30m"`).
 
 ### 6. Bottom tabs
+
+An app made by `scion new` has its tabs already, in `crates/app-shell`. **`scion new feature wishlist` adds one**: a crate with
+a screen and its test in `crates/features/wishlist`, and the tab in `TABS`. `scion new screen <name> --feature <feature>` adds a
+screen without a tab: give it a variant of `AppRoute` and `router.push` it. The bar below is for an app without a router.
 
 ```rust
 use scion::prelude::*;
@@ -500,13 +504,18 @@ impl Route for AppRoute {
         }
     }
 
-    // Saved navigation and deep links are rebuilt through this.
+    // Saved navigation is rebuilt through this.
     fn from_route_id(id: &str) -> Option<Self> {
         match id {
             "home" => Some(Self::Home),
             "cart" => Some(Self::Cart),
             other => other.strip_prefix("product/").and_then(|n| n.parse().ok()).map(Self::Product),
         }
+    }
+
+    // A link from outside. Without this one no link opens anything.
+    fn parse_deep_link(url: &str) -> Option<Self> {
+        Self::from_route_id(url.strip_prefix("shop://")?)
     }
 }
 
@@ -578,9 +587,26 @@ impl Route for AppRoute {
 # assert_eq!(AppRoute::every_route().len(), 6);
 ```
 
+A link such as `shop://product/42` opens what `parse_deep_link` makes of it, cold or warm, once the app owns the scheme.
+`scion.toml`:
+
+```toml
+[links]
+scheme = "shop"
+```
+
+A test follows one with `router.handle_deep_link("shop://product/42")`, which is false for a link no screen answers.
+
+**Behind a sign-in:** `router.gate(signed_in, AppRoute::SignIn)` right after the router is made, where `fn signed_in() -> bool` reads
+what you know of the session. While it says no, `SignIn` covers every screen and a link waits. Call `router.refresh_gate()` after each
+change, and `signed_out()` in the one place that signs somebody out, after what you keep yourself is deleted: it returns what is `left`
+(screens, reminders, a widget) and why. The token belongs in `scion::sdk::secure_store` (`scion add secure-store`), never in `storage::kv()`.
+
 `.prepare(|rt| ...)` puts the app's stores in the state a fixture is about, such as `ScreenState::Empty`.
 
-#### Starting again where the user left off
+What comes back after the system ended the app: `starting-again.md`.
+
+### Starting again where the user left off
 
 You do nothing. After the system ended the app in the background, the router has its tabs, its stacks and its modal screens
 again as soon as it is made, and each screen has what the user left in it. `Route::from_route_id` has to know every id that
@@ -896,7 +922,7 @@ NSCameraUsageDescription = "Scan receipts."
 NSLocationWhenInUseUsageDescription = "Show nearby stores."
 ```
 
-Then call the portable API (100% Safe Rust); a module links its OS framework only when enabled, so a default app links none:
+`scion add` also turns the module on for every crate of the app. Then call it, in Safe Rust; an app links only what it added:
 
 ```rust,ignore
 use scion::prelude::*;
@@ -914,65 +940,202 @@ pub fn sync_capabilities() -> Result<(), PlatformError> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Receipt {
-    pub path: Option<String>,
-    pub error: Option<String>,
-}
-
-pub struct ReceiptBloc;
-
-impl Bloc for ReceiptBloc {
-    type State = Receipt;
-    type Event = Result<String, String>;
-
-    fn reduce(state: &mut Receipt, event: Self::Event) -> Effect<Self::Event> {
-        *state = match event {
-            Ok(path) => Receipt { path: Some(path), error: None },
-            Err(error) => Receipt { path: None, error: Some(error) },
-        };
-        Effect::none()
-    }
-}
-
-/// Async capabilities (`biometrics::authenticate`, `location::current_position`, `push::on_token`,
-/// photos, documents, camera) call back on an OS thread. Never set a `Signal` there: dispatch
-/// through a `TaskHandle`, which is `Send` and reduces the event on the UI thread.
-pub fn build_app(rt: &mut Runtime) {
-    let receipt = rt.create_store::<ReceiptBloc>(Receipt::default());
-    let done = rt.async_task_handle(receipt);
-    rt.build(move |cx| {
-        let theme = Preset::Shadcn.resolve(cx);
-        PageScaffold::new(theme).mount(cx, move |cx| {
-            // Camera and video previews are PlatformViews.
-            cx.platform_view(sdk::camera::CAMERA_PREVIEW_SLOT)
-                .width(Dimension::Percent(100.0))
-                .height(Dimension::Px(220.0));
-            button(cx, "Take photo", ButtonVariant::Primary, theme).on_tap(move || {
-                let done = done.clone();
-                sdk::camera::capture_photo(Box::new(move |result| {
-                    done.dispatch(match result {
-                        Ok(photo) => Ok(photo.path.display().to_string()),
-                        Err(error) => Err(error.to_string()),
-                    });
-                }));
-            });
-            let shown = receipt.select(|r| r.error.clone().or_else(|| r.path.clone()).unwrap_or_default());
-            cx.reactive_text(move || shown.get()).test_id("receipt");
-        });
+/// Photos, documents, camera, location and biometrics answer on another thread, where neither `cx` nor an
+/// `Rc` may go. `post` brings the answer to the UI thread, where a signal may be set.
+pub fn receipt_screen(cx: &mut UiContext<'_>, theme: Theme) {
+    let photo = cx.use_state(None::<Vec<u8>>);
+    let problem = cx.use_state(String::new());
+    let post = cx.ui_poster();
+    // The live camera is a view of the platform.
+    cx.platform_view(sdk::camera::CAMERA_PREVIEW_SLOT)
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Px(220.0));
+    button(cx, "Take photo", ButtonVariant::Primary, theme).test_id("take").on_tap(move || {
+        let post = post.clone();
+        sdk::camera::capture_photo(Box::new(move |answer| {
+            let read = answer.map(|taken| std::fs::read(taken.path));
+            post(Box::new(move || match read {
+                Ok(Ok(bytes)) => photo.set(Some(bytes)),
+                Err(sdk::SdkError::Cancelled) => {}
+                Err(sdk::SdkError::Denied(_)) => problem.set("Allow the camera in Settings.".into()),
+                Ok(Err(why)) => problem.set(why.to_string()),
+                Err(why) => problem.set(why.to_string()),
+            }));
+        }));
     });
+    // Hidden until there is one. `ImageSource::Asset` is a file in `assets/`; a system symbol is `Icon::system(..)`.
+    cx.image(ImageSource::Bytes(Vec::new()))
+        .a11y_label("The receipt")
+        .width(120.0)
+        .height(120.0)
+        .corner_radius(theme.radius_card)
+        .reactive(move |patch| {
+            let bytes = photo.get();
+            patch.set_hidden(bytes.is_none());
+            patch.set_image(ImageSource::Bytes(bytes.unwrap_or_default()), ContentMode::Cover);
+        });
+    cx.reactive_text(move || problem.get()).test_id("problem").text_style(TextStyle::caption(theme));
 }
 ```
 
-Frameworks, permissions and a snippet per module: `website/.../guides/sdk-reference.mdx`. The 25 modules: `permissions`, `notifications` (what the phone shows by itself; no entitlement), `push` (from a server; brings `notifications`), `background_push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`, `background_tasks`, `transfers`, `app_group`.
+`scion add --list` says what each is for. The 25 modules: `permissions`, `notifications` (what the phone shows by itself; no entitlement), `push` (from a server; brings `notifications`), `background_push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`, `background_tasks`, `transfers`, `app_group`.
 
 Platform gaps:
 - Android returns an error: `camera::start_recording`, and `push::device_token` without the `fcm` plugin.
 - Does nothing: Android `push::set_badge` and `video::set_muted`; iOS `set_brightness(None)`; Android `browser::dismiss`.
 - Android `browser::open` opens the default browser, and passcode fallback needs API 30.
 - `background_tasks`: name the function that registers handlers in `android_entry!(build_app, launch = on_launch)`, and list the identifiers for iOS under `[sdk.usage]` as `BGTaskSchedulerPermittedIdentifiers = ["..."]`. A handler has storage and the network, `push`, `app_group` and `filesystem`, and no signals. The iOS Simulator runs no tasks.
-- Notifications, widgets, Live Activities, the share sheet and Siri: `docs/NOTIFICATIONS.md`. Register categories, channels and `push::on_response` in `on_launch`; await `push::authorize`, `push::schedule` and `push::device_token` in `cx.spawn`; a tap opens the `link` in the router by itself, so never navigate in `on_tap`.
+- Register categories, channels and `push::on_response` in `on_launch`; await `push::authorize`, `push::schedule` and `push::device_token` in `cx.spawn`; a tap opens the `link` in the router by itself, so never navigate in `on_tap`.
 - iOS gives a token only to a build signed with a profile that has Push Notifications. Nobody writes `aps-environment` down: it comes from that profile.
+
+### Notifications: remind the user, and open the right screen
+
+`scion add notifications` for what the phone shows by itself, on iOS and Android; no server and no entitlement. `scion add push` adds those from a
+server. Both are `sdk::push` in Rust. The phone keeps the time, also while the app is closed. A widget, a Live Activity or a share extension: `widgets.md`.
+
+> For development only until a second reading has passed: on Android another app can press the buttons of your notifications, and what waits for one
+> account reaches the next one after a sign-out.
+
+```rust,ignore
+use scion::prelude::*;
+use scion::sdk::push::{self, Ask, Authorization, Notification, Trigger};
+
+/// Reminds of a delivery an hour before it. `at_ms` is its time in milliseconds since 1970.
+pub async fn remind(order: u32, at_ms: i64) -> Result<Authorization, Failure> {
+    // The system asks once. Asked again, it answers what the user said then, and a refusal is `Ok(Denied)`.
+    let allowed = push::authorize(Ask::default()).await?;
+    if allowed != Authorization::Denied {
+        let note = Notification::new(format!("delivery-{order}"), "Your delivery is near", format!("Order {order} arrives in an hour."))
+            .when(Trigger::At(at_ms - 3_600_000)) // or `After(seconds)`, `Now`, `Daily`, `Weekly`
+            .link(format!("shop://order/{order}")); // a tap opens it in the router by itself
+        push::schedule(&note).await?;
+    }
+    Ok(allowed)
+}
+
+/// A button that sets the reminder, and what came of it.
+pub fn reminder(cx: &mut UiContext<'_>, order: u32, at_ms: i64, theme: Theme) {
+    let asked = cx.use_query::<Authorization>();
+    button(cx, "Remind me", ButtonVariant::Primary, theme).test_id("remind").on_tap(move || asked.reload(move || remind(order, at_ms)));
+    cx.reactive_text(move || match asked.state() {
+        QueryState::Idle | QueryState::Loading => String::new(),
+        QueryState::Ready(Authorization::Denied) | QueryState::Stale(Authorization::Denied) => "Allow notifications in Settings.".into(),
+        QueryState::Ready(_) | QueryState::Stale(_) => "We remind you an hour before.".into(),
+        QueryState::Error(why) => format!("No reminder: {why}"),
+    })
+    .test_id("reminder")
+    .text_style(TextStyle::body(theme));
+}
+```
+
+- `push::cancel("delivery-42")` takes one back, `push::cancel_all()` all of them; `push::pending().await` lists those that wait. iOS keeps 64, and the 65th is a failure.
+- **A link only navigates.** Anybody can send one: it must never pay, delete or sign in.
+- Buttons, a typed answer and Android's channels: `push::categories(..)`, `push::channels(..)` and `push::on_response(..)` go into one
+  function that runs before the app is built, `scion::android_entry!(build_app, launch = on_launch)`, and first in `main.rs`.
+- **From a server:** `push::device_token().await` at every launch, and send it with its `service`. On iOS it needs Push Notifications on for
+  the app ID and a profile made after that; on Android `scion plugin add fcm` and a `google-services.json`.
+
+### Sell inside the app: a paywall, subscriptions, unlocks, restore purchases
+
+`scion plugin add store` puts both stores, a paywall in every state and a fake store for tests behind one API.
+
+> No purchase has been made in a real store yet, and a purchase does not yet belong reliably to the account that paid when two accounts share
+> a phone or an Apple ID. Build and test with the fake store; read `docs/COMMERCE.md` of Scion before you sell.
+
+What is sold stands in `scion.toml`; the app, its server and `scion check` read the same lines:
+
+```toml
+[store.products]
+pro_monthly = "subscription pro P1M play=pro/monthly"   # opens `pro`; a base plan of the product `pro` at Play
+pro_yearly  = "subscription pro P1Y play=pro/yearly"
+lifetime    = "unlock pro"
+coins_100   = "consumable coins 100"                    # adds 100 to `coins`
+```
+
+```rust,ignore
+use scion::prelude::*;
+use scion_plugin_store::{Paywall, Store};
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Shadcn.resolve(cx);
+        // Once, at the top, and not in the paywall: a purchase of yesterday arrives when the app starts.
+        let store = Store::selling(cx, include_str!("../scion.toml"));
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            Paywall::new("pro", theme)
+                .title("Free delivery on every order")
+                .link("Terms", || { /* sdk::browser::open("https://example.com/terms", BrowserOptions::default()) */ })
+                .link("Privacy", || { /* the same */ })
+                .mount(cx, &store);
+        });
+    });
+}
+```
+
+- `Store` is cloned, not copied: `let store = store.clone();` before a closure that runs again, such as the one of a route.
+- The paywall has the plans with the store's prices, the button and **restore**. Apple wants the terms and the privacy policy beside a subscription.
+- May they in? `store.has("pro")`. How many are left? `store.balance("coins")`, and `store.spend("coins", 5, |end| ..)`: give what they are
+  for when `end` is `Ok(true)`, and not before. Your own paywall: `paywall_state(&store, "pro")`, `store.buy(..)`, `store.restore()`.
+- **"No answer" is not "no".** Such a purchase stays *inconclusive*, and nothing buys it again by itself.
+- A screen in a crate of its own takes `scion-plugin-store.workspace = true` in its `Cargo.toml`, and `&Store` as an argument.
+- **Store rule: what is used inside the app** (a feature, content, credits, a digital subscription) must be sold this way (App Store guideline
+  3.1.1; Google Play's payments policy), and not by card. Goods and services used outside the app must not. Some countries allow a link to
+  another way to pay: read the store's current rules.
+
+### Home screen widgets, Live Activities, the share sheet, Siri (iOS)
+
+Each is a program of its own that iOS starts, made from one Rust struct and a small Swift file that is yours. Only a build with Xcode has it:
+`scion open ios`, or `scion ship --stage` with `[ios] team_id`. Any other build says that it leaves it out. Android has none of these here.
+
+```sh
+scion add app-group                                              # the folder that the app and the widget share
+scion plugin add home-widgets                                    # asks iOS to draw it again
+scion open ios --new-extension next-delivery --kind widget       # also: live-activity, share, notification-service
+```
+
+The last one writes `src/next_delivery.rs` (what the widget shows), its SwiftUI file in `native/ios/extensions/next-delivery/`, and
+
+```toml
+[ios.extensions.next-delivery]
+kind = "widget"
+app_groups = ["group.com.example.shop"]
+state = "src/next_delivery.rs::NextDelivery"
+```
+
+Name the file in `src/lib.rs` (`pub mod next_delivery;`), and give the crate `serde`. The struct holds only what Swift reads the same way:
+text, numbers, `bool`, `Option`, `Vec`, and structs and plain enums of that file. Then, whenever it changes:
+
+```rust,ignore
+use scion::prelude::*;
+use scion::sdk::app_group;
+
+/// What the widget shows.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct NextDelivery {
+    /// The first line.
+    pub title: String,
+    /// The second line.
+    pub detail: String,
+    /// Where a tap leads: a deep link of the app.
+    pub link: Option<String>,
+}
+
+/// Gives the widget what it shows from now on. `Failure::Unsupported` on Android.
+pub fn show_next_delivery(order: u32, when: &str) -> Result<(), Failure> {
+    let next = NextDelivery {
+        title: format!("Order {order}"),
+        detail: format!("Arrives {when}"),
+        link: Some(format!("shop://order/{order}")),
+    };
+    app_group::show("next-delivery", &next)
+}
+```
+
+- `scion_plugin_home_widgets::HomeWidgetsPlugin::linked()?.reload(Some("next-delivery")).await` has iOS draw it now.
+- `app_group::show_timeline` gives what comes later too, each with its time, so that the widget changes without the app.
+- A Live Activity: `--kind live-activity` and `scion plugin add live-activities`. What the share sheet brought: `app_group::received()`.
+- Siri and Shortcuts need no Swift: `[ios.intents.track]` in `scion.toml` with `title`, `link = "shop://order/{number:int}"` and
+  `phrases = ["Track an order in {app}"]`.
 
 ### 15. Native SDK view inside a Scion screen (`PlatformView`)
 
@@ -1280,12 +1443,15 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | E0599 no method named `new` found for `Query` taking `cx` | Queries are hooks: `let q = cx.use_query::<T>();` inside the build. |
 | E0507 cannot move out of `label`, a captured variable in an `Fn` closure | Handlers and `reactive_text` run many times: clone inside (`sink.set(label.clone())`) or read a signal. |
 | E0277 the trait bound `T: Clone` is not satisfied (on `signal.get()`) | Borrow with `.with(\|v\| v.title.clone())`, or derive `Clone` for `T`. |
+| E0277 `Rc<..>` / `NodeId` cannot be sent between threads, in a callback of `scion::sdk` | The system answers on another thread. Take `let post = cx.ui_poster();` while you build, and in the callback `post(Box::new(move \|\| answer.set(..)))`. A `Signal` may cross, `cx` and `Rc` may not. |
+| E0599 / E0277 `Failure` or `NativeFailure` doesn't implement `Display` | On purpose: "no answer" must not read like "no". In a function that returns `Result<_, Failure>`, `?` takes both. For the user: `match` the kind, or `why.message()`. |
+| E0433 `scion::sdk` or one of its modules not found | The module is off: `scion add <module>` turns it on for the whole app. |
 | E0433 unresolved `serde` | Add `serde = { version = "1", features = ["derive"] }` to the `Cargo.toml` of the crate that derives. |
 | E0599 no variant `FadeInUp` found for enum `Preset` | The prelude's `Preset` is the theme; write `scion::motion::Preset::FadeInUp(16.0)`. |
 | Panic: index out of bounds inside a `VirtualList` row | Spare rows are built past the end of the list. Use `items.get(index.get())`, not `items[index.get()]`. |
 | Panic: `update() on a Signal inside its own with()` | Read what you need first (`let v = s.get();`), then call `update`. |
 | SCION006 `unsafe` outside the FFI modules | Remove it; app code never needs `unsafe`. |
-| SCION008 secret stored with `storage::kv()` | Never persist tokens in `kv()`; keep them in memory (see the freeze checklist about `SecureStorage`). |
+| SCION008 secret stored with `storage::kv()` | `scion add secure-store`, then `scion::sdk::secure_store::set("session", &token)`: the Keychain or the Keystore. Never `kv()`. |
 | SCION009 raw hex color literal in a UI module | Use theme tokens: `theme.accent`, `theme.ink`, `theme.surface`, `theme.danger`, ... |
 | SCION010 money field typed as float | `price_cents: i64`; format at the edge: `format!("${}.{:02}", c / 100, c % 100)`. |
 | SCION011 `.lazy_list(..)` or `.lazy_list_templated(..)` in a screen | Use `virtual_list(..)` or `VirtualList::builder(..)`. A `.template_id(1)` no longer silences it, and never fixed it: `cx.lazy_list` is deprecated and draws no rows on any host. |
@@ -1299,7 +1465,7 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | verify `horizontal_overflow` | Drop fixed widths; use `.width(Dimension::Percent(100.0))`, `.flex_grow(1.0)` with `.min_width(Dimension::Px(0.0))`, or `.wrap()` on rows. `button(..)` is 100% wide: in a row, give it `.width(Dimension::Auto)`. |
 | verify `touch_target_too_small` | `.min_height(theme.min_hit)` (and `.min_width` for icon buttons). A `switch` takes touches around it, inside its container only: give the row 44pt and centre it. |
 | verify `text_truncation` | Never fix a text node's height; let it measure (Dynamic Type is audited up to 3.1x). |
-| verify `value_cut` / `word_broken` | An amount without its end is another amount, and a word in two pieces is hard to read. A row gives way by itself, so something forbids it: a `.height(..)` on the row or on a card around it (use `.min_height(..)`), `.flex_wrap(false)`, or a width of the text's own. Buttons: `row_or_column` with `Fit`. See "Words stay whole" in `responsive.md`. |
+| verify `value_cut` / `word_broken` | An amount without its end is another amount, and a word in two pieces is hard to read. A row gives way by itself, so something forbids it: a `.height(..)` on the row or on a card around it (use `.min_height(..)`), `.flex_wrap(false)`, or a width of the text's own. Buttons: `row_or_column` with `Fit`. See `text-fit.md`. |
 | verify `sibling_overlap` / `interactive_overlap` | Remove fixed sizes or negative margins in `Row`/`Column`; overlap only inside `Stack` (ZStack). |
 | verify `zero_area` | Look for a 100% wide sibling, such as `button(..)`, and give it `.width(Dimension::Auto)`. Give empty decorative views a size or remove them. A text that is empty on purpose needs `.a11y_hidden(true)`. |
 | verify `missing_a11y_label` | `.a11y_label("Close")` on icon-only controls. |

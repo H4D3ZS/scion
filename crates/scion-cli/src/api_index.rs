@@ -1338,6 +1338,16 @@ pub const MISSING: &str = "unsupported";
 /// A host drops the op. The effect may still be reached another way, so this is not `MISSING`.
 pub const IGNORED: &str = "ignored";
 
+/// Whether a host gives a backend with `call`, however long the path before it is. A host also has functions called
+/// `install` of its own, which take nothing.
+fn gives(host: &str, call: &str) -> bool {
+    host.match_indices(call).any(|(at, _)| {
+        let inside = host[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        // `crate::transfers::install(env)` is one of those too.
+        !inside && !host[..at].ends_with("crate::") && !host[at + call.len()..].trim_start().starts_with(')')
+    })
+}
+
 /// Reads which host implements what from the hosts' own sources and the motion tables.
 pub fn build_capabilities(root: &Path) -> Result<Vec<Capability>, String> {
     let ios = Host::load(&root.join("crates/scion-ios/src"))?;
@@ -1361,7 +1371,7 @@ pub fn build_capabilities(root: &Path) -> Result<Vec<Capability>, String> {
         let code = String::from_utf8_lossy(&Source::new(read(&path)?).code).into_owned();
         // `secure_store` is served by the older `secure` storage backend.
         let install = if code.contains("fn install") {
-            Some(format!("scion_platform::sdk::{name}::install("))
+            Some(format!("{name}::install("))
         } else if code.contains("crate::secure") {
             Some("scion_platform::secure::install(".to_string())
         } else if code.contains("scion_core::background") {
@@ -1371,7 +1381,7 @@ pub fn build_capabilities(root: &Path) -> Result<Vec<Capability>, String> {
             None
         };
         let host = |host: &Host| match &install {
-            Some(call) => state(host.code.contains(call.as_str())),
+            Some(call) => state(gives(&host.code, call)),
             // No backend to install: the module is plain Rust.
             None => WIRED.to_string(),
         };

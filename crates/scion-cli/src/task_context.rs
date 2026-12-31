@@ -45,7 +45,8 @@ const FOOTER: usize = 520;
 /// above the default, or on request (`--section test`).
 const TESTS_FROM: usize = 3001;
 
-/// Names almost every accepted app used and the generated project does not show.
+/// Names almost every accepted app used and the generated project does not show. An app's `AGENTS.md` has them, and an answer
+/// repeats them only where there is none.
 const BASICS: &[&str] = &[
     "UiContext::text_input",
     "NodeBuilder::placeholder",
@@ -56,10 +57,17 @@ const BASICS: &[&str] = &[
     "Signal::with",
     "Signal::get_untracked",
     "UiContext::use_derived",
-    "form_field",
+    "UiContext::use_effect",
+    "NodePatch::set_hidden",
+    "Runtime::get_node",
+    "Runtime::enter_text",
+    "Runtime::advance_clock",
+    "Runtime::create_signal",
+    "Runtime::enter",
 ];
 
 /// What generated screens get wrong when they fail to compile (entry 0034): the code's shape.
+const SHAPE_TITLE: &str = "## Shape (what fails to compile)";
 const SHAPE: &str = "## Shape (what fails to compile)
 - Create every signal before the tree: `let n = cx.use_state(0i32);` then `cx.vstack(move |cx| ..)`. A closure (`on_tap`, `reactive`, `use_derived`) captures signals, never `cx`.
 - `signal.get()` is the value, not a reference: `score.get() > best.get()`, never `*score.get()`. Only `update(|n| *n += 1)` has a `&mut`.
@@ -83,6 +91,18 @@ fn shape_for(task: &str) -> String {
     format!("{SHAPE}- A whole screen from a plan: `scion compose --example {}`, `--schema`.\n", nearest_example(task))
 }
 
+/// What every task needs, for the file that somebody has read before the first one: the app's `AGENTS.md`.
+pub(crate) fn standing() -> String {
+    let lines = BASICS.iter().filter_map(|name| names().by_short.get(name)).map(|item| signature(item));
+    format!("{SHAPE}\n## Nearly always needed\n```text\n{}\n```\n", lines.collect::<Vec<_>>().join("\n"))
+}
+
+/// Whether the project at `root`, or the workspace around it, has an `AGENTS.md` with [`standing`] in it.
+fn told(root: Option<&Path>) -> bool {
+    let has = |dir: &Path| ["AGENTS.md", "AGENTS.scion.md"].iter().any(|name| std::fs::read_to_string(dir.join(name)).is_ok_and(|text| text.contains(SHAPE_TITLE)));
+    root.is_some_and(|root| root.ancestors().take(5).any(has))
+}
+
 /// Parts of the guide's core file: name, heading.
 const CORE_PARTS: &[(&str, &str)] = &[
     ("start", "## Start here"),
@@ -104,7 +124,12 @@ const GATED: &[(&str, &[&str])] = &[
     ),
     ("brownfield", &["brownfield", "existing", "embed", "swift", "kotlin"]),
     ("ios-deploy", &["deploy", "sign", "provisioning", "testflight", "install"]),
+    ("text-fit", &["cut", "clip", "clipped", "overlap", "truncated", "ellipsis", "squeezed", "wrap"]),
     ("native-capabilities", &[]),
+    // The words of `MADE` bring these.
+    ("notifications", &[]),
+    ("purchases", &[]),
+    ("widgets", &[]),
     ("errors-and-fixes", &[]),
     ("checks-and-tools", &[]),
     ("testing", &[]),
@@ -175,6 +200,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("still there", "storage kv"),
     ("reopen", "storage kv"),
     ("side by side", "split_pane master_detail"),
+    ("next to", "split_pane master_detail"),
 ];
 
 /// Words that name a device capability, per `scion::sdk` module. The module's own name counts too.
@@ -190,7 +216,7 @@ const CAPABILITY_WORDS: &[(&str, &[&str])] = &[
     ("media-library", &["gallery", "save to photos", "to the photo library", "to the gallery"]),
     ("audio", &["sound", "microphone", "music", "voice memo", "record audio"]),
     ("video", &["movie", "video clip", "videos"]),
-    ("secure-store", &["encrypted", "keychain", "keystore", "access code", "api key", "secret", "secrets", "auth token"]),
+    ("secure-store", &["encrypted", "keychain", "keystore", "access code", "api key", "secret", "secrets", "auth token", "access token", "session token", "token safe", "keep the token", "keeps the token"]),
     ("sqlite", &["sql", "database"]),
     ("haptics", &["haptic", "vibrate", "vibration", "vibrates"]),
     ("clipboard", &["pasteboard", "copies", "paste", "copy"]),
@@ -222,12 +248,8 @@ const NATIVE_VIEW: &str = "To show a native SDK view inside a screen, use `cx.pl
 const NATIVE_TARGET: &str = "It is a separate native target, which Scion does not build: write it in Swift or Kotlin in the native \
      project (`scion docs --section brownfield`).";
 
-/// The stores' rules, which decide between the two rows below. An app that takes the wrong one is
-/// rejected. Sources: `docs/evidence/framework-09/commerce`.
-const DIGITAL_GOODS: &str = "`scion plugin add store` has both stores and a paywall behind one API: `docs/COMMERCE.md`. **Store rule: what is used inside the app (a feature, content, credits, a digital subscription) \
-     must be sold this way** (App Store guideline 3.1.1; Google Play's payments policy), and not by card. Goods and services used \
-     outside the app must not. Offer a way to restore purchases on iOS. Some countries allow a link to another way to pay: read \
-     the store's current rules.";
+/// The stores' rule for the row below. An app that takes the wrong way is rejected; the recipe `purchases` has the rule for what is
+/// used inside the app. Sources: `docs/evidence/framework-09/commerce`.
 const PHYSICAL_GOODS: &str = "**Store rule: only for what is used outside the app** (shipped goods, food, tickets, rides; App Store \
      guideline 3.1.3(e)). A feature, content, credits or a digital subscription has to be an in-app purchase, or the app is \
      rejected. Charge on your server, never with a secret key in the app.";
@@ -246,12 +268,6 @@ const MISSING: &[Missing] = &[
         words: &["augmented reality", "arkit", "arcore", "in ar", "ar view"],
         plugins: &["ar-view"],
         note: NATIVE_VIEW,
-    },
-    Missing {
-        what: "In-app purchases",
-        words: &["in-app purchase", "in-app purchases", "in app purchase", "in app purchases", "storekit", "play billing", "subscription", "subscriptions", "app store purchase"],
-        plugins: &["storekit2", "play-billing", "revenuecat"],
-        note: DIGITAL_GOODS,
     },
     Missing {
         what: "Card payments",
@@ -278,24 +294,62 @@ const MISSING: &[Missing] = &[
         note: "",
     },
     Missing {
-        what: "Live Activities",
-        words: &["live activity", "live activities", "dynamic island"],
-        plugins: &["live-activities"],
-        note: "",
-    },
-    Missing {
-        what: "Home screen widgets",
-        words: &["home screen widget", "home screen widgets", "home-screen widget", "lock screen widget", "widgetkit"],
-        plugins: &[],
-        note: NATIVE_TARGET,
-    },
-    Missing {
         what: "Watch apps",
         words: &["apple watch", "watchos", "wear os", "watch app"],
         plugins: &[],
         note: NATIVE_TARGET,
     },
 ];
+
+/// What Scion has and no name of the API says: an app adds a package for it, or a command makes it.
+struct Made {
+    what: &'static str,
+    /// Words that ask for it.
+    words: &'static [&'static str],
+    /// The command it begins with.
+    how: &'static str,
+    /// Its recipe.
+    section: &'static str,
+    /// The `scion::sdk` module that the recipe covers.
+    module: &'static str,
+}
+
+const MADE: &[Made] = &[
+    Made {
+        what: "Selling inside the app",
+        words: &["in-app purchase", "in-app purchases", "in app purchase", "in app purchases", "paywall", "paywalls", "subscription", "subscriptions", "restore purchases", "storekit", "play billing", "app store purchase"],
+        how: "`scion plugin add store`",
+        section: "purchases",
+        module: "",
+    },
+    Made {
+        what: "Widgets, Live Activities, the share sheet and Siri, on iOS",
+        words: &["home screen widget", "home screen widgets", "home-screen widget", "lock screen widget", "widgetkit", "live activity", "live activities", "dynamic island", "share extension", "siri", "app intent"],
+        how: "`scion open ios --new-extension <name> --kind widget`",
+        section: "widgets",
+        module: "app-group",
+    },
+    Made {
+        what: "Opening a screen from a link",
+        words: &["deep link", "deep links", "deep-link", "from a link", "from the link", "universal link", "app link", "url scheme"],
+        how: "`[links] scheme` in scion.toml, and `Route::parse_deep_link`",
+        section: "navigation",
+        module: "",
+    },
+    Made {
+        what: "Notifications",
+        words: &["notification", "notifications", "reminder", "remind"],
+        how: "`scion add notifications`, and `scion add push` for those from a server",
+        section: "notifications",
+        module: "notifications",
+    },
+];
+
+/// Where to begin with something that is no name of the API, if Scion has it.
+pub(crate) fn made_with(words: &str) -> Option<String> {
+    let made = MADE.iter().find(|m| asks_for(&flat(words), m.words))?;
+    Some(format!("{}: {}. The recipe: `scion docs --section {}`", made.what, made.how, made.section))
+}
 
 /// Words that say nothing about which API a task needs.
 const STOP: &str = " a an and are as at be been but by do does each for from has have if in into is it its keep more \
@@ -607,6 +661,14 @@ fn read_task(task: &str) -> (String, Vec<String>) {
     let kept = normal.split("\n\n").filter(about_work).collect::<Vec<_>>().join("\n");
     let mut prose = String::new();
     let mut quoted = Vec::new();
+    // `shop://product/42` is a link into the app, whatever the words around it say.
+    let of_the_app = |word: &str| word.split_once("://").is_some_and(|(scheme, _)| {
+        let scheme = scheme.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        !scheme.is_empty() && !matches!(scheme, "http" | "https" | "ws" | "wss" | "file")
+    });
+    if kept.split_whitespace().any(of_the_app) {
+        prose.push_str("deep link. ");
+    }
     for (i, part) in kept.split('`').enumerate() {
         if i % 2 == 0 {
             prose.push_str(part);
@@ -918,7 +980,7 @@ fn signature(item: &ApiItem) -> String {
 }
 
 /// One line: signature, what is special about it, first sentence of the docs.
-fn api_line(item: &'static ApiItem) -> String {
+pub(crate) fn api_line(item: &'static ApiItem) -> String {
     let fields = (item.kind == "struct").then(|| type_line(item)).flatten().filter(|line| line.starts_with("struct "));
     let mut out = fields.map_or_else(|| signature(item), |line| line.trim_end().to_string());
     let sdk = item.path.starts_with("scion::sdk::");
@@ -998,6 +1060,7 @@ struct Choice {
     modules: Vec<&'static SdkModule>,
     symbols: Vec<&'static ApiItem>,
     missing: Vec<&'static Missing>,
+    made: Vec<&'static Made>,
     unknown: Vec<String>,
 }
 
@@ -1104,7 +1167,7 @@ fn choose(task: &str) -> Choice {
     let everything = flat(&prose);
     let flat = wanted(&prose);
     let missing: Vec<&Missing> = MISSING.iter().filter(|m| asks_for(&flat, m.words)).collect();
-    let modules: Vec<&SdkModule> = sdk_modules::WAVE1_MODULES
+    let mut modules: Vec<&SdkModule> = sdk_modules::WAVE1_MODULES
         .iter()
         .filter(|m| {
             let words = CAPABILITY_WORDS.iter().find(|(name, _)| *name == m.name).map(|(_, w)| *w).unwrap_or_default();
@@ -1116,10 +1179,18 @@ fn choose(task: &str) -> Choice {
                 || (own && asks_for(flat, &[m.name, &m.name.replace('-', " "), &m.name.replace('-', "_")]))
         })
         .collect();
+    let made: Vec<&Made> = MADE.iter().filter(|m| asks_for(&flat, m.words)).collect();
+    // Their recipes say what the row of the module would.
+    modules.retain(|module| !made.iter().any(|m| m.module == module.name));
     let query = query(&prose);
-    // A task about something Scion lacks shares only small talk with the guide.
-    let needed_words = if !missing.is_empty() { 4 } else if !modules.is_empty() { 3 } else { 2 };
-    let sections = choose_sections(&prose, &query, needed_words);
+    // A task about something Scion lacks shares only small talk with the guide, and one with a recipe of its own not much more.
+    let needed_words = if !missing.is_empty() || !made.is_empty() { 4 } else if !modules.is_empty() { 3 } else { 2 };
+    let mut sections: Vec<&Section> = made.iter().filter_map(|m| section(m.section)).collect();
+    for found in choose_sections(&prose, &query, needed_words) {
+        if !sections.iter().any(|s| s.name == found.name) {
+            sections.push(found);
+        }
+    }
     let symbols = if missing.is_empty() { choose_symbols(&query, &quoted) } else { Vec::new() };
     let mut unknown: Vec<String> = Vec::new();
     for word in raw_terms(&prose) {
@@ -1129,7 +1200,7 @@ fn choose(task: &str) -> Choice {
             unknown.push(word);
         }
     }
-    Choice { sections, modules, symbols, missing, unknown }
+    Choice { sections, modules, symbols, missing, made, unknown }
 }
 
 // --- Writing ----------------------------------------------------------------------------------
@@ -1194,8 +1265,8 @@ fn motion_view(section: &Section, query: &BTreeMap<String, f64>) -> String {
 fn capability_recipe(calls_back: bool) -> Option<String> {
     let code = section("native-capabilities")?.code();
     let sync = code.find("/// Sync capabilities")?;
-    let state = code.find("#[derive(")?;
-    let body = if calls_back { &code[state..] } else { &code[sync..state] };
+    let answers = code.find("/// Photos, documents")?;
+    let body = if calls_back { &code[answers..] } else { &code[sync..answers] };
     Some(format!("```rust\n{}{}\n```\n", &code[..sync], body.trim_end()))
 }
 
@@ -1456,8 +1527,8 @@ pub fn build(request: &Request, root: Option<&Path>) -> Result<Pack, String> {
     let mut seen: BTreeSet<&'static str> = BTreeSet::new();
     let mut listed_names: Vec<&'static str> = Vec::new();
     if !choice.modules.is_empty() {
-        let first = module_items(choice.modules[0], &query);
-        let calls_back = first.first().is_some_and(|i| i.signature.contains("allback"));
+        // One that answers later decides: how its answer reaches the screen is what nobody guesses.
+        let calls_back = choice.modules.iter().any(|m| module_items(m, &query).first().is_some_and(|i| i.signature.contains("allback")));
         if !have("native-capabilities")
             && let Some(recipe) = capability_recipe(calls_back)
         {
@@ -1505,8 +1576,9 @@ pub fn build(request: &Request, root: Option<&Path>) -> Result<Pack, String> {
         let mentions = quoted_code(&body);
         let text = format!("## Recipe: {}\n{}", s.name, body.split_once('\n').map_or("", |(_, rest)| rest).trim_start());
         let size = text.len();
-        // Beside something Scion lacks, a recipe is a guess: it is only named.
-        let fits = choice.missing.is_empty() && (used + size <= recipe_space || (i == 0 && size < w.left * 17 / 20));
+        // Beside something Scion lacks, a recipe is a guess and only named, unless the task asks for it by name.
+        let sure = choice.missing.is_empty() || choice.made.iter().any(|m| m.section == s.name);
+        let fits = sure && (used + size <= recipe_space || (i == 0 && size < w.left * 19 / 20));
         if fits && w.add(RECIPE, text) {
             used += size;
             shown_code.push_str(&s.code());
@@ -1540,7 +1612,11 @@ pub fn build(request: &Request, root: Option<&Path>) -> Result<Pack, String> {
         w.omit("how to test a screen".into(), size, "scion docs --section test".into());
     }
 
-    if has_task && choice.missing.is_empty() && !have("basics") {
+    let told = told(root);
+    if has_task && told && nearest_example(&request.task) != "counter" {
+        w.add(BASIC, format!("A whole screen from a plan: `scion compose --example {}`, `--schema`.\n", nearest_example(&request.task)));
+    }
+    if has_task && !told && choice.missing.is_empty() && !have("basics") {
         let lines: Vec<String> = BASICS
             .iter()
             .filter(|name| !in_code.contains(*name) && !have(name))
@@ -1649,7 +1725,7 @@ fn finish(mut w: Writer, mut pack: Pack, cap: usize) -> Result<Pack, String> {
     let mut foot = String::from("\n## Left out\n");
     if !pack.unknown.is_empty() {
         let words: Vec<&str> = pack.unknown.iter().take(6).map(String::as_str).collect();
-        let _ = writeln!(foot, "- Words Scion's guide and API do not use: {}. If one is a device feature, Scion does not have it.", words.join(", "));
+        let _ = writeln!(foot, "- Neither the guide nor the API has: {}. If one is something a phone can do: `scion plugin search <word>`.", words.join(", "));
     }
     // The pointers to everything else are worth their bytes only when something was left out.
     let always = if w.omitted.is_empty() && pack.unknown.is_empty() {

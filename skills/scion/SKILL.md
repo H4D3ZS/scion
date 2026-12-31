@@ -71,8 +71,8 @@ signatures, platform limits, and what Scion does not have. It names what it left
 
 ## Workflow
 
-1. Put screens in `src/screens/<name>.rs` (the UI lints run on `screens/` and `components/`)
-   and expose `pub fn build_app(rt: &mut Runtime)` from `src/lib.rs`.
+1. `scion new feature <name>` makes a crate with a screen, its test and a tab; `scion new screen <name> --feature <feature>` a screen in one
+   that is there. The UI lints run on `screens/` and `components/`.
 2. Start from the closest recipe; keep its imports and structure. Check a name no recipe shows with
    `scion api show <name>` (MCP: `scion_api`): exit code 1 means it does not exist, and the message
    lists the nearest real names. `scion api platforms` lists what each platform lacks.
@@ -182,8 +182,10 @@ Open only the one your task needs; `scion docs --task` picks it for you.
 | `references/lists.md` | Long lists: `VirtualList` |
 | `references/saved-list.md` | Saved list (`storage::kv`) with a detail view |
 | `references/responsive.md` | Grids and phone / tablet layout rules |
+| `references/text-fit.md` | Text that is cut off, large type, small phones |
 | `references/tabs.md` | Bottom tabs |
 | `references/navigation.md` | Typed routes: `Router` |
+| `references/starting-again.md` | What the user left is there again after the system ended the app |
 | `references/theme.md` | Theme tokens, dark mode |
 | `references/glass-and-shaders.md` | Glass, shaders |
 | `references/bloc-store.md` | Business logic in a `Bloc` store |
@@ -191,7 +193,10 @@ Open only the one your task needs; `scion docs --task` picks it for you.
 | `references/sse.md` | Live updates (SSE) |
 | `references/websocket.md` | WebSocket |
 | `references/sheets-and-dialogs.md` | Sheets, dialogs, toasts, banners |
-| `references/native-capabilities.md` | `scion add`: camera, location, haptics, secure storage, 17 more |
+| `references/native-capabilities.md` | `scion add`: camera, location, haptics, secure storage, 20 more |
+| `references/notifications.md` | Reminders and notifications: permission, schedule, tap |
+| `references/purchases.md` | A paywall, subscriptions, restore: `scion plugin add store` |
+| `references/widgets.md` | Home screen widgets, Live Activities, share sheet, Siri |
 | `references/platform-view.md` | A native SDK view (maps, video) in a screen |
 | `references/brownfield.md` | A Scion screen in an existing app |
 | `references/motion.md` | Entrances, exits, gestures, springs; rebuild and state |

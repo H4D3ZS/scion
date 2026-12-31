@@ -10,9 +10,9 @@ recipes live in `references/motion-and-gestures.md` — read it when you add a
 transition, spring, pan gesture, hero transition, or haptic.
 
 ## Visual restraint (anti-slop) — `scion check` enforces SCION009
-- **Token-only color.** Colors come from `ThemeStyle` semantic tokens
-  (`surface`, `surface_elevated`, `ink_primary`, `ink_secondary`, `accent`,
-  `success`, `danger`, `border_hairline`). ZERO raw hex literals (`0xRRGGBBAA`
+- **Token-only color.** Colors come from the `Theme` a screen is given
+  (`theme.surface`, `theme.surface_elevated`, `theme.ink`, `theme.ink_secondary`, `theme.accent`,
+  `theme.success`, `theme.danger`, `theme.hairline`). ZERO raw hex literals (`0xRRGGBBAA`
   or `"#rrggbb"`) in screens/components — those belong only in the theme/token
   module. One brand `accent` per screen; everything else is ink/surface.
 - **No emoji as UI.** Never use Unicode emoji as icons, badges, or tab glyphs.
@@ -36,12 +36,13 @@ Every `Query<T>` or async `Store<B>` screen renders ALL four states:
 ```rust
 let q = cx.use_query::<Vec<Product>>();
 q.load(cx, move || api.json(api.get("/products")));   // once, here; `api` is a `net::Client`
-// where the state is drawn:
-match q.state() {
-    QueryState::Idle | QueryState::Loading => cx.shimmer(),
-    QueryState::Error(_) => retry_banner(cx),          // keeps cached rows
-    QueryState::Ready(items) | QueryState::Stale(items) => product_list(cx, items),
-}
+// A builder runs once, so each state is there from the start and is shown while it holds.
+skeleton(cx, Dimension::Percent(100.0), 56.0, theme)
+    .reactive(move |patch| patch.set_hidden(!matches!(q.state(), QueryState::Idle | QueryState::Loading)));
+StatusBanner::danger("Products did not load", theme).mount(cx)
+    .reactive(move |patch| patch.set_hidden(!matches!(q.state(), QueryState::Error(_))));
+let products = cx.use_derived(move || q.state().value().cloned().unwrap_or_default());   // cached rows stay
+VirtualList::builder(move || products.with(Vec::len), 56.0).build(cx, move |cx, index| { /* a row */ });
 ```
 Only `load` asks for data. `begin_load()` alone changes the state and asks nobody: the shimmer never ends.
 

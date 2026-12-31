@@ -1,5 +1,9 @@
 ### 6. Bottom tabs
 
+An app made by `scion new` has its tabs already, in `crates/app-shell`. **`scion new feature wishlist` adds one**: a crate with
+a screen and its test in `crates/features/wishlist`, and the tab in `TABS`. `scion new screen <name> --feature <feature>` adds a
+screen without a tab: give it a variant of `AppRoute` and `router.push` it. The bar below is for an app without a router.
+
 ```rust
 use scion::prelude::*;
 
