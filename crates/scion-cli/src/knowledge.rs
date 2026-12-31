@@ -37,6 +37,7 @@ const USAGE: &str = "usage: scion knowledge search <symptom text> [--area <area>
        scion knowledge record --template
        scion knowledge record --from <draft.json> [--dry-run]
        scion knowledge receipt \"<module::test_name>\"...        run tests and keep machine-made proof
+       scion knowledge receipt STORY-0001/C1                    the same for a criterion, written as its result
        scion knowledge incidents | draft <fingerprint>          what `scion diagnose --save` kept
        scion knowledge evaluate --help | proposals              judge a proposed fix in its own worktree
 Every subcommand takes --root <dir> (default: the current directory).";

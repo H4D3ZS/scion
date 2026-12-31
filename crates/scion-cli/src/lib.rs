@@ -74,6 +74,7 @@ pub mod scaffold;
 pub mod templates;
 pub mod scion_toml;
 pub mod sdk;
+pub mod sdlc;
 pub mod sdk_modules;
 pub mod shell_cache;
 pub mod signing;

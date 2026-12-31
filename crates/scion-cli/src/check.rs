@@ -10,9 +10,11 @@ use crate::app_assets;
 use crate::build_cache::{self, BuildKind, ScionCargoRunner};
 use crate::build_lock;
 use crate::project_docs::{ARCHITECTURE_FILE, LLMS_FILE, stale_project_docs};
+use crate::receipts::ReceiptStore;
 use crate::release_audit::{AuditedBinary, BuiltBinary};
 
 mod layers;
+mod process;
 mod sdk_features;
 
 /// Severity level for a `scion check` diagnostic.
@@ -86,7 +88,7 @@ pub enum Skip {
     NotAskedFor,
     /// It ran as far as it could: the project has nothing of the kind it checks.
     NothingToCheck,
-    /// No option of `scion check` does this; another command does. The line is there so that a pass is not
+    /// No option of `scion check` does this; another command does, or a person. The line is there so that a pass is not
     /// read as covering it.
     NotExecuted,
 }
@@ -177,7 +179,8 @@ pub struct GateReceipt {
     pub git_dirty: Option<bool>,
     /// Tools and SDKs probed.
     pub tools: Vec<ToolProbe>,
-    /// Checks, in the order they ran. Every check has a line here, also when it did not run.
+    /// Checks, in the order they ran. Every check has a line here, also when it did not run. Those of
+    /// [`crate::sdlc`] are here only in a project that keeps such records.
     pub checks: Vec<GateCheck>,
     /// The directories that `static_rules` left out, in path order. Whatever is in them was not checked.
     pub not_read: Vec<UnreadDirectory>,
@@ -337,6 +340,14 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION031",
         summary: "Every line of `[store.products]` in `scion.toml` means something, an app that sells registers the plugins of both stores, and no release has the fake store",
     },
+    LintDef {
+        code: "SCION032",
+        summary: "In a project with `[sdlc]` in `scion.toml`, no record of `docs/sdlc/` claims more than there is behind it",
+    },
+    LintDef {
+        code: "SCION033",
+        summary: "In such a project, every signature is one of a listed approver and for the text as it is now",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "java", "m", "mm"];
@@ -477,6 +488,8 @@ fn check_project(
             receipt.checks.push(GateCheck::skipped(name, Skip::NotAskedFor, "needs --strict"));
         }
     }
+
+    receipt.checks.extend(process::check_process(project_root, &ReceiptStore::default(), &mut diagnostics));
 
     receipt.tools.push(probe_tool("cargo", crate::paths::find_tool_in_path("cargo"), "not on PATH"));
     receipt.tools.push(probe_tool(

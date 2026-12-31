@@ -1048,7 +1048,7 @@ fn expiry_in(line: &str) -> Option<String> {
 }
 
 /// Today as `YYYY-MM-DD`, from the system clock (Howard Hinnant's `civil_from_days`).
-fn today_utc() -> String {
+pub(crate) fn today_utc() -> String {
     let days = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_secs() / 86_400)

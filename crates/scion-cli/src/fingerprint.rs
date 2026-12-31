@@ -47,10 +47,10 @@ impl FingerprintInputs {
     }
 
     /// Adds every setting of a `scion.toml` except the version and build number, which a cached shell
-    /// can be given.
+    /// can be given, and how the project works: nothing of `[sdlc]` is in an app.
     pub fn add_settings(&mut self, config: &ScionToml) {
         for setting in config.settings() {
-            if !setting.starts_with("app.version = ") && !setting.starts_with("app.build = ") {
+            if !["app.version = ", "app.build = ", "sdlc."].iter().any(|left_out| setting.starts_with(left_out)) {
                 self.add("scion.toml", setting);
             }
         }

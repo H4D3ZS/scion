@@ -27,9 +27,11 @@ use crate::go::sha256_hex;
 use crate::incidents::{now_unix, write_json};
 use crate::knowledge::TestIndex;
 use crate::paths::scion_home;
+use crate::sdlc;
 
 const USAGE: &str = "usage: scion knowledge receipt \"<module::test_name>\"... [--features <list>] [--root <dir>] [--json]
-Runs each test on the current commit and stores what the harness reported.";
+Runs each test on the current commit and stores what the harness reported. `STORY-0001/C1` instead of a test runs the
+one that criterion names, and `STORY-0001` those of all its criteria; what came out is written to docs/sdlc/acceptance.";
 
 /// What happened to a cited test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +230,37 @@ fn parse_harness(stdout: &str) -> (Vec<(String, TestResult)>, u64) {
     (results, filtered)
 }
 
+/// The source of each test function and test module in `text`, attributes included.
+pub(crate) fn test_items(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at].trim_start();
+        let indent = &lines[at][..lines[at].len() - line.len()];
+        at += 1;
+        if !(line.starts_with("#[cfg(test)]") || line.starts_with("#[test]") || line.starts_with("#[tokio::test")) {
+            continue;
+        }
+        // `#[ignore]` and `#[should_panic]` can stand above it.
+        let above = lines[..at - 1].iter().rev().take_while(|line| line.trim_start().starts_with("#[")).count();
+        let start = at - 1 - above;
+        let close = format!("{indent}}}");
+        while at < lines.len() {
+            let inner = lines[at];
+            at += 1;
+            let one_line = inner.starts_with(indent)
+                && !inner[indent.len()..].starts_with([' ', '\t', '#', '/'])
+                && (inner.trim_end().ends_with(';') || inner.trim_end().ends_with('}'));
+            if inner.trim_end() == close || one_line {
+                break;
+            }
+        }
+        out.push(lines[start..at].join("\n"));
+    }
+    out
+}
+
 /// Finds the test a citation names and runs it.
 ///
 /// # Errors
@@ -361,6 +394,29 @@ impl ReceiptStore {
         }
     }
 
+    /// Why the run of `receipt` got as far as no test: what Cargo said was wrong. None when it ran, or when the
+    /// harness ran and left the test out.
+    pub(crate) fn why_not_built(&self, receipt: &Receipt) -> Option<String> {
+        if receipt.outcome != Outcome::NotRun || receipt.exit_code == Some(0) {
+            return None;
+        }
+        let name = format!("{}-{}.log", receipt.seal.get(..12)?, receipt.recorded_unix);
+        let log = fs::read_to_string(self.dir.join(name)).unwrap_or_default();
+        let said: Vec<&str> = log.lines().filter(|line| line.starts_with("error")).take(3).collect();
+        Some(if said.is_empty() { "Cargo did not say why".to_string() } else { said.join("\n") })
+    }
+
+    /// The receipt with this seal, if it was made here.
+    pub(crate) fn by_seal(&self, seal: &str) -> Option<Receipt> {
+        let files = fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        let named = files.filter(|file| {
+            let name = file.file_name().to_string_lossy().into_owned();
+            name.ends_with(".json") && name.split('-').next().is_some_and(|start| !start.is_empty() && seal.starts_with(start))
+        });
+        let mut receipts = named.filter_map(|file| serde_json::from_slice::<Receipt>(&fs::read(file.path()).ok()?).ok());
+        receipts.find(|receipt| receipt.seal == seal && self.is_sealed(receipt))
+    }
+
     /// The newest passing receipt of `cited` for `commit`, if no run of it on that commit failed.
     pub fn passing(&self, cited: &str, commit: &str) -> Option<Receipt> {
         match self.standing(cited, commit) {
@@ -457,9 +513,25 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err(USAGE.into());
     }
     let store = ReceiptStore::default();
+    // A criterion stands for the test it names.
+    let mut asked: Vec<(Option<String>, String)> = Vec::new();
+    for named in tests {
+        if sdlc::has_criteria(&named) {
+            asked.extend(sdlc::tests_of(&root, &named)?.into_iter().map(|(criterion, test)| (Some(criterion), test)));
+        } else {
+            asked.push((None, named));
+        }
+    }
     let mut receipts = Vec::new();
-    for test in &tests {
+    for (_, test) in &asked {
         receipts.push(store.issue(&root, test, features.as_deref())?);
+    }
+    // After the last run: a new record is an uncommitted file, and a run beside one proves nothing.
+    let mut written = Vec::new();
+    for ((criterion, _), receipt) in asked.iter().zip(&receipts) {
+        if let Some(criterion) = criterion {
+            written.push((criterion, sdlc::write_result(&root, &store, criterion, receipt)?));
+        }
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&receipts)?);
@@ -468,6 +540,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             println!("{:?}  {}  {} passed, {} failed, {} ignored", r.outcome, r.test, r.passed, r.failed, r.ignored);
             println!("  commit {}{}  {}", &r.commit[..12], if r.dirty { " with uncommitted changes" } else { "" }, r.command.join(" "));
         }
+    }
+    for (criterion, file) in written {
+        eprintln!("{criterion}: {file}. Commit it");
     }
     let bad = receipts.iter().filter(|r| r.outcome != Outcome::Passed || r.dirty).count();
     if bad > 0 {

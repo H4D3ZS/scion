@@ -165,6 +165,7 @@ impl Workspace {
 
     /// Refuses a [resolved](Self::resolve) path in a `.git` or `.cargo` directory, by its own name
     /// or through a symlink: Git and Cargo run the commands named there. Disks may ignore case.
+    /// And what a person has approved, with the list of who may: no tool has a say there.
     fn refuse_tool_config(&self, rel: &str, path: &Path) -> Result<(), String> {
         let real = path
             .ancestors()
@@ -179,6 +180,18 @@ impl Workspace {
                     part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".cargo")
                 })
         };
+        let approval = |path: &Path| {
+            let parts: Vec<String> = path
+                .strip_prefix(&self.root)
+                .unwrap_or(path)
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+                .collect();
+            parts.windows(3).any(|at| at[0] == "docs" && at[1] == "sdlc" && ["approvals", "approvers"].contains(&at[2].as_str()))
+        };
+        if approval(path) || approval(&real) {
+            return Err(format!("{rel} says what a person has approved; a person writes it"));
+        }
         if guarded(path) || guarded(&real) {
             return Err(format!(
                 "{rel} is Git or Cargo configuration, which can run commands; edit it yourself"
