@@ -99,7 +99,9 @@ impl Database {
     /// Brings the database to version `steps.len()`. Step `n` is the SQL that makes version `n + 1` of what the one
     /// before left, and runs once in the life of a database. Never change a step that was shipped: add one.
     ///
-    /// Each step is whole or not at all, also when the process ends in the middle of it.
+    /// Each step is whole or not at all, also when the process ends in the middle of it. Foreign keys are not enforced
+    /// while it runs, so a table can be made anew the way SQLite describes it (new table, copy, drop, rename); a step
+    /// that leaves rows pointing to nothing fails.
     ///
     /// ```
     /// use scion_platform::sdk::sqlite::Database;
@@ -249,6 +251,48 @@ mod tests {
             let there = db.query("SELECT count(*) FROM travellers", &[]).unwrap();
             assert_eq!(there[0].get(0), Some(&SqlValue::Integer(i64::from(from < STEPS.len()))), "from version {from}");
         }
+    }
+
+    const TRIPS: &str = "CREATE TABLE trips (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE stops (trip INTEGER REFERENCES trips(id) ON DELETE CASCADE, name TEXT)";
+
+    fn count(db: &Database, table: &str) -> Option<SqlValue> {
+        db.query(&format!("SELECT count(*) FROM {table}"), &[]).unwrap()[0].get(0).cloned()
+    }
+
+    /// The way SQLite documents to change a column. The keys were enforced inside of the transaction, so dropping the old
+    /// table deleted every stop.
+    #[test]
+    fn a_table_that_is_made_anew_keeps_the_rows_that_point_to_it() {
+        let db = Database::open_in_memory().unwrap();
+        db.migrate(&[TRIPS]).unwrap();
+        db.execute("INSERT INTO trips VALUES (1, 'Lisbon')", &[]).unwrap();
+        db.execute("INSERT INTO stops VALUES (1, 'Belem')", &[]).unwrap();
+        let anew = "PRAGMA foreign_keys=OFF;
+            CREATE TABLE new_trips (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            INSERT INTO new_trips SELECT * FROM trips;
+            DROP TABLE trips;
+            ALTER TABLE new_trips RENAME TO trips;
+            PRAGMA foreign_keys=ON";
+        db.migrate(&[TRIPS, anew]).unwrap();
+        assert_eq!((count(&db, "trips"), count(&db, "stops")), (Some(SqlValue::Integer(1)), Some(SqlValue::Integer(1))));
+
+        // The keys are as they were: a stop of no trip is refused, and one goes with its trip.
+        assert!(db.execute("INSERT INTO stops VALUES (2, 'nowhere')", &[]).is_err());
+        db.execute("DELETE FROM trips", &[]).unwrap();
+        assert_eq!(count(&db, "stops"), Some(SqlValue::Integer(0)));
+    }
+
+    #[test]
+    fn a_step_that_leaves_rows_pointing_to_nothing_fails_and_the_keys_are_enforced_again() {
+        let db = Database::open_in_memory().unwrap();
+        db.migrate(&[TRIPS]).unwrap();
+        db.execute("INSERT INTO trips VALUES (1, 'Lisbon')", &[]).unwrap();
+        db.execute("INSERT INTO stops VALUES (1, 'Belem')", &[]).unwrap();
+        let why = db.migrate(&[TRIPS, "DELETE FROM trips"]).unwrap_err().to_string();
+        assert!(why.contains("point to nothing"), "{why}");
+        assert_eq!(count(&db, "trips"), Some(SqlValue::Integer(1)), "the step was taken back");
+        assert!(db.execute("INSERT INTO stops VALUES (2, 'nowhere')", &[]).is_err());
     }
 
     #[test]

@@ -174,26 +174,54 @@ pub fn open_db(name: &str, migrations: &[&str]) -> Result<rusqlite::Connection, 
 
 /// Brings `conn` to version `migrations.len()`, each step whole or not at all: a process can end between a step and
 /// the note that it was made, and `ALTER TABLE` cannot be made twice.
+///
+/// Foreign keys are not enforced while a step runs, as SQLite says to do when a table is made anew: dropping the old one
+/// would delete every row that points to it. They cannot be switched inside of a transaction, so a step that says
+/// `PRAGMA foreign_keys=OFF` itself changes nothing. A step that leaves rows pointing to nothing fails.
 #[cfg(any(feature = "sqlite", feature = "sdk-sqlite"))]
 pub(crate) fn migrate(conn: &rusqlite::Connection, migrations: &[&str]) -> rusqlite::Result<()> {
-    let version = || conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0));
-    let found = version()?;
+    let refuse = |why: String| Err(rusqlite::Error::ToSqlConversionFailure(why.into()));
+    let number_of = |pragma: &str| conn.query_row(pragma, [], |row| row.get::<_, i64>(0));
+    let found = number_of("PRAGMA user_version")?;
     let made = usize::try_from(found).unwrap_or_default();
     if made > migrations.len() {
-        return Err(rusqlite::Error::ToSqlConversionFailure(
-            format!("the database is of version {found}, and this app knows {}", migrations.len()).into(),
-        ));
+        return refuse(format!("the database is of version {found}, and this app knows {}", migrations.len()));
     }
-    for (number, migration) in (found.max(0) + 1..).zip(migrations.iter().skip(made)) {
-        let step = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-        // Another process, such as an extension of the app, may have come first.
-        if version()? < number {
-            step.execute_batch(migration)?;
-            step.pragma_update(None, "user_version", number)?;
+    if made == migrations.len() {
+        return Ok(());
+    }
+    let enforced = number_of("PRAGMA foreign_keys")? != 0;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let lost = || -> rusqlite::Result<usize> {
+        let mut check = conn.prepare("PRAGMA foreign_key_check")?;
+        let mut rows = check.query([])?;
+        let mut lost = 0;
+        while rows.next()?.is_some() {
+            lost += 1;
         }
-        step.commit()?;
-    }
-    Ok(())
+        Ok(lost)
+    };
+    let steps = || {
+        for (number, migration) in (found.max(0) + 1..).zip(migrations.iter().skip(made)) {
+            let step = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+            // Another process, such as an extension of the app, may have come first.
+            if number_of("PRAGMA user_version")? < number {
+                let before = lost()?;
+                step.execute_batch(migration)?;
+                let after = lost()?;
+                if after > before {
+                    return refuse(format!("step {number} leaves {} rows that point to nothing", after - before));
+                }
+                step.pragma_update(None, "user_version", number)?;
+            }
+            step.commit()?;
+        }
+        Ok(())
+    };
+    let outcome = steps();
+    // Whatever came of it, the app goes on with the keys as they were.
+    conn.pragma_update(None, "foreign_keys", enforced)?;
+    outcome
 }
 
 /// Resolves a path under the default app data directory (exposed for diagnostics/tests).
