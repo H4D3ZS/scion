@@ -95,7 +95,7 @@ Seen twice and not again in eight tries: the very first tap after an app was ins
 | a label above them changes | 0.59 ms | 0.65 ms |
 | the same rows where none may give way, laid out first | 1.64 ms, 3,003 texts | 1.65 ms, 901 |
 
-Rows that give way still cost about five times what rows cost that may not, the first time they are laid out. That is three rows deep, a hundred times, with no room in any of them.
+Rows that give way still cost about five times what rows cost that may not, the first time they are laid out: 8.8 ms and 1.65 ms. *Measured, and not worth changing*: that is a case made to be the worst, three rows deep, a hundred times, with no room in any of them, and it is paid once. The keyboard or a label above them costs less than a millisecond.
 
 A step of a list that is recycled allocates less than half as often as before: 201 times, of which 111 were copies of lists of children, and fewer than 110 now (`work_budgets.rs`).
 
@@ -133,7 +133,7 @@ The limits of the test that holds this (`a_large_screen_that_was_left_is_given_b
 
 The first time a picture grew from a card into its page, the page was brown for about a second, until the large picture was decoded. Now the one that is there is shown until the sharp one has come, which is decoded when the card is touched. In Travel no frame of the recording is without the photograph (**simulator**).
 
-A card that *closes* to other proportions showed a closer part of its picture at first, because the small view was enlarged until both its sides were covered. The view goes with its place now, and the host shows the part of the picture that has the proportions of the place in that moment. Asked of UIKit's own view while a card closed, all the width of a square photograph was seen each time (**catalyst**, `mac_answers/poses.rs`). A picture that is shown whole stays whole and in the middle on the way, and one that fills its place is stretched with it: a test in `motion/shape.rs`. Whether the new checks fail on the code before is *not executed*.
+A card that *closes* to other proportions showed a closer part of its picture at first, because the small view was enlarged until both its sides were covered. The view goes with its place now, and the host shows the part of the picture that has the proportions of the place in that moment. Asked of UIKit's own view while a card closed, all the width of a square photograph was seen each time (**catalyst**, `mac_answers/poses.rs`). On Android the recording of a card that closes shows the right edge of the photograph in every frame, and the closed card is the same to the pixel as before it was opened (**emulator**, API 36). A picture that is shown whole stays whole and in the middle on the way, and one that fills its place is stretched with it: a test in `motion/shape.rs`. Whether the new checks fail on the code before is *not executed*.
 
 `hero::push(router, card, route)` has the page grow out of the card. A finger from the edge takes it back as a card: what was under the finger stays under it, the screen beneath is seen, and letting go lays it on the card at the speed it had. Seen in Travel and in the gestures app: opening, closing with the button, closing with the finger. A finger that gives up showed two faults, a page that vanished for a frame and a screen beneath that went at once. Both are corrected, and it was seen again: the page is whole all the way back, and the screen beneath stays until it is there. On Android its arithmetic is held against Rust's in a JVM test, and the system's back gesture now also shows the screen beneath, which was invisible for every page. Section 7 has what an emulator showed.
 
@@ -180,7 +180,6 @@ By reading, the two have different causes: `scope/hooks.rs:96` and `runtime/keye
 
 ## 9. Open
 
-- a card that closes, on Android: *compiled*, and not looked at on an emulator since its picture was changed (section 6);
 - no frame rate was measured: no phone is here;
 - while a finger takes a page back in Travel on iOS 26, a veil comes over the top of the screen beneath, title and filters alike, and goes when the status bar is dark again (**simulator**, one recording). By reading it is UIKit's own effect at the edge of a scroller under a bar, which `mounter/chrome.rs` asks for. Not corrected: no Simulator is here to see a correction on;
 - in a browser a picture in a growing card is not cropped, and a page does not come out of its card;
