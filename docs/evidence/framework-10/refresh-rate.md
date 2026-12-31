@@ -17,7 +17,7 @@ direction: Scion also asks for it where nobody would see the difference, and whi
 | Android 15 and later: what an animation of the runner moves | yes, `REQUESTED_FRAME_RATE_CATEGORY_HIGH` on the view for as long as it lasts | `ScionViewMounter.java:519` |
 | Android 15 and later: what the motion engine moves | by itself: a view whose translation changes votes "high hint" (`View.calculateFrameRateCategory`) | `ScionViewMounter.java`, `applyMotion` |
 | the same, where only scale, rotation or opacity changes | **no**: Android counts only a translation as moving, and votes "normal" | the same |
-| Android before 15: a screen with several modes | yes: the window prefers the fastest mode of the same size while something moves, and lets go of it after | `ScionHost.java:455` |
+| Android before 15: a screen with several modes | yes: the window prefers the fastest mode of the same size while something moves, and lets go of it after | `ScionHost.java:462` |
 | Android: a change of screen, of mode, of the battery saver | read again each time | `ScionHost.java:539`, `:574` |
 | Android: `Surface.setFrameRate` for a `MetalSurface` | **no**. What is drawn there is the app's own, and so is its rate | `ScionViewMounter.java:1441` |
 
@@ -27,7 +27,7 @@ neither while its children move. What moves votes for itself, so nothing is lost
 ## What is asked for too often
 
 1. **A timer that waits holds the screen at its highest rate until it is due.** `demand` is "interactive" as long as one timer is
-   pending (`app.rs:382`, `jni_bridge.rs:2519`), however far away: a message that goes after four seconds, a limit of a minute on a
+   pending (`app.rs:381`, `jni_bridge.rs:2519`), however far away: a message that goes after four seconds, a limit of a minute on a
    call to a plugin, a sign-out after half an hour. A request on the network does not do it.
 2. **Decoration asks for as much as a finger does.** A shimmer, a pulse and a shader that nobody touches ask for the highest rate
    unless the battery saver is on (`display.rs:69`).
