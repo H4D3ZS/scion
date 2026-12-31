@@ -1405,7 +1405,10 @@ fn a_background_task_has_the_directories_of_the_app() {
     assert!(section(&task, "ScionJobService_nativeRun<", "background::run(").contains("crate::process::ready(env, &app)?;"));
     assert!(section(&push, "\nfn ready(", "\n}\n").contains("crate::process::ready(env, app)?;"));
     assert_eq!(push.matches("fn Java_").count(), push.matches("ready(env, &app)?;").count());
-    assert!(section(&ready, "pub(crate) fn ready(", "\n}\n").contains("crate::sdk::dirs::attach(env, app)?;"));
+    let ready = section(&ready, "pub(crate) fn ready(", "\n}\n");
+    assert!(ready.contains("crate::sdk::dirs::attach(env, app)?;"));
+    // A handler may sign somebody out with no screen, and what Android keeps of theirs has to go all the same.
+    assert!(ready.find("Person::of_this_app().install();").unwrap() < ready.find("keep_answers").unwrap());
     // The launch function runs before both. Without a provider it would get the directories of a desktop.
     let load = section(&bridge, "pub fn on_load_register_app(", "\n}\n");
     assert!(load.find("crate::sdk::dirs::install()").unwrap() < load.find("guard_mut(\"JNI_OnLoad\"").unwrap());

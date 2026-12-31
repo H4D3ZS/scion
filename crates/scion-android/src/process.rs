@@ -12,6 +12,8 @@ pub(crate) fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::R
     let context = env.new_global_ref(app)?;
     crate::secure_storage::KeystoreStorage::install(env, context)?;
     crate::net::install(env)?;
+    // A sign-out makes what Android keeps of the screens worthless, also where no screen was ever built.
+    scion_platform::storage::person::Person::of_this_app().install();
     // With the button that started the process, and before the backend gives again what was left.
     #[cfg(feature = "sdk-notifications")]
     crate::push::keep_answers(env, app)?;

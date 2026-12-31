@@ -24,7 +24,8 @@ fn push_and_background_work_are_ready_before_the_launch_is_over() {
     let ready = &ready[..ready.find("\n}\n").unwrap()];
     // The network and storage first: a handler is promised both, and a process without a scene had neither.
     let at = |call: &str| ready.find(call).unwrap_or_else(|| panic!("{call} is not in {ready}"));
-    for before in ["crate::net::install()", "KeychainStorage::install()"] {
+    // The mark of a person too: a handler that finds the session over signs out, and no screen may ever have been there.
+    for before in ["crate::net::install()", "KeychainStorage::install()", "crate::restoration::install()"] {
         assert!(at(before) < at("crate::sdk::push::install()") && at(before) < at("crate::background::install()"));
     }
     let scene = method(&app, "scene:willConnectToSession:options:");

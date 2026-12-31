@@ -41,6 +41,8 @@ pub(crate) fn ready() {
     scion_platform::sdk::filesystem::install(crate::sdk::filesystem::IosDirs);
     #[cfg(feature = "sdk-app-group")]
     crate::sdk::install_app_group();
+    // A sign-out makes what iOS keeps of the screens worthless, also where no screen was ever built.
+    crate::restoration::install();
     #[cfg(feature = "sdk-notifications")]
     crate::sdk::push::install();
     #[cfg(feature = "sdk-transfers")]
