@@ -386,9 +386,11 @@ pub(crate) fn app_entitlements(
 /// Refuses, before anything is compiled, an app that asks for push and a profile that does not allow it.
 /// Such an app is signed with an entitlement no phone accepts, or runs and never gets a token.
 pub(crate) fn refuse_profile_without_push(profile: &[u8], plugins: &[PluginManifest]) -> Result<(), String> {
-    let asks = plugins.iter().any(|plugin| plugin.ios.entitlements.contains_key(APS));
+    if !plugins.iter().any(|plugin| plugin.ios.entitlements.contains_key(APS)) {
+        return Ok(());
+    }
     let profile = parse_mobileprovision(profile).map_err(|e| e.to_string())?;
-    if !asks || profile.entitlements.contains_key(APS) {
+    if profile.entitlements.contains_key(APS) {
         return Ok(());
     }
     let wildcard = if profile.bundle_id_pattern.ends_with('*') {
