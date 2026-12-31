@@ -270,6 +270,9 @@ pub fn staggered_entrance<T>(
     }
 }
 
+/// By when a figure has rolled out, whatever happened to its motion.
+const ROLLED_MS: u64 = 1_000;
+
 /// A rolling tabular counter: shows `format(value())`, and when the value changes the old figure rolls out as the new one rolls
 /// in, from below when it grows and from above when it shrinks.
 ///
@@ -308,15 +311,19 @@ pub fn animated_counter<'a>(
             let line = patch.frame().map_or(style.size, |frame| frame.height).max(1.0);
             let from = if v > shown { line } else { -line };
             let (state, roll) = (Rc::clone(&rolls), rolls.get());
+            let gone = Rc::new(move || {
+                if state.get() == roll && left.with_untracked(|left| !left.is_empty()) {
+                    left.set(String::new());
+                }
+            });
+            // Where nothing plays motions, in a test or an audit, no roll ever ends, and the old figure would stay.
+            let late = Rc::clone(&gone);
+            scion_core::after_ms(ROLLED_MS, move || late());
             let _ = parallel([
                 animate(patch.id()).from_translate_y(from).translate_y(0.0).from_opacity(0.0).opacity(1.0),
                 animate(old).from_translate_y(0.0).translate_y(-from).from_opacity(1.0).opacity(0.0),
             ])
-            .on_complete(move |_| {
-                if state.get() == roll {
-                    left.set(String::new());
-                }
-            })
+            .on_complete(move |_| gone())
             .play();
         });
     })

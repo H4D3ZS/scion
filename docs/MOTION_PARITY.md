@@ -39,8 +39,9 @@ recognizers reported, and a per-frame tick carrying the frame's own timestamp.
 | Exits and ghost pool | yes | yes | yes |
 | FLIP layout transitions | yes | yes | yes |
 | Pan gestures | `UIPanGestureRecognizer` | `MotionPanTracker` (touch slop + `ScionVelocity`) | pointer events + a velocity measured over `VELOCITY_HORIZON_S` |
-| A drag that starts with a long press | `UILongPressGestureRecognizer` | `MotionPanTracker` with the system's long press time | **no**: it starts as any other drag |
+| A drag that starts with a long press | `UILongPressGestureRecognizer` | `MotionPanTracker` with the system's long press time | **no**: it does not start, and the page scrolls |
 | Pinch, turn, double tap, drag while zoomed | `UIPinch`, `UIRotation`, `UITap` and `UIPanGestureRecognizer`, one report | `ScionZoom` | **unsupported**, and said: the page itself is what two fingers zoom |
+| Zoom for whoever cannot pinch | two actions of VoiceOver | two actions of TalkBack | the browser's own |
 | Content that keeps its shape in a box that changes size | in the engine; each host says what is in the box | the same | the same |
 | Scroll-linked motion | scroll delegate | scroll-change listener | `scroll` listener |
 | Links (`.follows(..)`) | in the engine, no host code | the same | the same |

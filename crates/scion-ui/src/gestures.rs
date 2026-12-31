@@ -18,7 +18,9 @@ use crate::virtualize::{LIVE_SCROLL_TAG, OVERSCAN_ROWS, pool_size, window_start}
 /// A picture that two fingers zoom, and that stays in its place: give it a size, and what is outside of it is cut off.
 ///
 /// `label` is what a screen reader says of it. A double tap goes closer to that point and back. See [`ZoomMotionConfig`] for the
-/// scales, and for a picture that can be turned.
+/// scales, for a picture that can be turned, and for what VoiceOver and TalkBack call going closer and going back.
+///
+/// An `.on_tap(..)` on it is called once for a tap, as soon as it is clear that no second one follows.
 ///
 /// ```
 /// use scion_ui::prelude::*;
@@ -56,18 +58,48 @@ const SETTLED_MS: u64 = 700;
 /// How fast the list scrolls while a row is held at its edge, in lengths of a row a second.
 const EDGE_ROWS_PER_SEC: f32 = 9.0;
 
-/// A recycled list whose rows can be dragged to another place.
+/// A recycled list whose rows can be dragged to another place. On iOS and Android: a browser has no long press to lift a row
+/// with, and there the list only scrolls.
 ///
 /// A finger that rests on a row lifts it, and the others make room as it passes them. At the upper and lower edge the list
-/// scrolls. `on_move(from, to)` is called at each step, with rows that lie next to each other, and has to move the item in the
-/// app's data: `items.update(|items| items.swap(from, to))` does.
+/// scrolls. A row is known by its key and not by its number, so an item that comes in or goes away under the finger, from a sync,
+/// does not have it drag another one. If the item in the hand goes away, the drag ends.
 ///
 /// Dragging must not be the only way: someone who cannot drag needs a menu or a button that moves an item too.
+///
+/// ```
+/// use scion_ui::prelude::*;
+/// use scion_ui::gestures::{ReorderableList, move_onto};
+/// #[derive(Clone)]
+/// struct Trip { id: u64, city: String }
+/// # let mut rt = Runtime::new();
+/// # rt.build(|cx| {
+/// let trips = cx.create_signal(vec![Trip { id: 7, city: "Kyoto".into() }, Trip { id: 9, city: "Porto".into() }]);
+/// ReorderableList::new(56.0, 600.0).mount(
+///     cx,
+///     move || trips.with(|trips| trips.iter().map(|trip| trip.id).collect()),
+///     move |id, onto| trips.update(|trips| move_onto(trips, |trip| trip.id, id, onto)),
+///     move |cx, row| {
+///         cx.reactive_text(move || trips.with(|trips| trips.get(row.get()).map_or(String::new(), |trip| trip.city.clone())));
+///     },
+/// );
+/// # });
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct ReorderableList {
     row_height: f32,
     gap: f32,
     viewport_height: f32,
+}
+
+/// Moves the item named `key` to the place of the one named `onto`, and the ones between them up or down by one. Does nothing
+/// when either is not there any more.
+pub fn move_onto<T, K: PartialEq>(items: &mut Vec<T>, key_of: impl Fn(&T) -> K, key: &K, onto: &K) {
+    let place = |key: &K| items.iter().position(|item| key_of(item) == *key);
+    if let (Some(from), Some(to)) = (place(key), place(onto)) {
+        let item = items.remove(from);
+        items.insert(to, item);
+    }
 }
 
 impl ReorderableList {
@@ -84,14 +116,19 @@ impl ReorderableList {
         self
     }
 
-    /// Mounts the list of `count()` rows. `cell(cx, index)` builds one once, as in
-    /// [`virtual_list`](crate::virtualize::virtual_list): read `index.get()` in its reactive closures, and look the item up
-    /// with `get`.
-    pub fn mount<'a>(
+    /// Mounts the list of the items that `keys()` names, in their order. A key belongs to one item for as long as that is there,
+    /// as with `cx.keyed`: its id, and not its place.
+    ///
+    /// `on_move(key, onto)` is called at each step of a drag and has to move the item `key` to the place of `onto`, which lies
+    /// next to it: [`move_onto`] does. A list that leaves it where it is has refused the step.
+    ///
+    /// `cell(cx, index)` builds a row once, as in [`virtual_list`](crate::virtualize::virtual_list): read `index.get()` in its
+    /// reactive closures, and look the item up with `get`.
+    pub fn mount<'a, K: Clone + PartialEq + 'static>(
         self,
         cx: &'a mut UiContext<'_>,
-        count: impl Fn() -> usize + 'static,
-        on_move: impl Fn(usize, usize) + 'static,
+        keys: impl Fn() -> Vec<K> + 'static,
+        on_move: impl Fn(&K, &K) + 'static,
         cell: impl Fn(&mut UiContext<'_>, Signal<usize>) + 'static,
     ) -> NodeBuilder<'a> {
         let Self { row_height, gap, viewport_height } = self;
@@ -104,20 +141,25 @@ impl ReorderableList {
             rows: (0..pool).map(|slot| cx.create_signal(slot)).collect(),
             nodes: RefCell::new(Vec::with_capacity(pool)),
             list: Cell::new(NodeId::default()),
-            scroll: Cell::new(0.0),
-            first: Cell::new(0),
-            hand: Cell::new(None),
+            // Signals, because a tree that is built again finds the list scrolled and these where they were.
+            scroll: cx.create_signal(0.0),
+            first: cx.create_signal(0),
+            count: cx.create_signal(0),
+            hand: RefCell::new(None),
             lifts: Cell::new(0),
-            count: Box::new(count),
+            known: RefCell::new(Vec::new()),
+            keys: Box::new(keys),
             on_move: Box::new(on_move),
         });
         let (body, scrolled) = (Rc::clone(&state), Rc::clone(&state));
         let list = cx
             .scroll_view(ScrollAxis::Vertical, move |cx| {
-                let height = Rc::clone(&body);
+                let count = body.count;
                 cx.zstack(move |cx| {
+                    let follow = Rc::clone(&body);
+                    cx.use_effect(move || follow.follow_the_items());
                     for (slot, row) in body.rows.iter().copied().enumerate() {
-                        let (state, shown) = (Rc::clone(&body), Rc::clone(&body));
+                        let state = Rc::clone(&body);
                         let drag = PanMotionConfig::new(PanMotionAxis::Y).snap_y(vec![0.0]).after_long_press();
                         let node = cx
                             .view(|cx| cell(cx, row))
@@ -125,7 +167,7 @@ impl ReorderableList {
                             .on_pan(move |event| state.on_pan(slot, event))
                             .reactive(move |patch| {
                                 let row = row.get();
-                                patch.set_hidden(row >= (shown.count)());
+                                patch.set_hidden(row >= count.get());
                                 patch.set_layout(LayoutStyle {
                                     width: Dimension::Percent(100.0),
                                     height: Dimension::Px(row_height),
@@ -139,8 +181,7 @@ impl ReorderableList {
                 })
                 .width(Dimension::Percent(100.0))
                 .reactive(move |patch| {
-                    let rows = (height.count)() as f32;
-                    patch.set_min_height(Dimension::Px((rows * pitch - gap).max(0.0)));
+                    patch.set_min_height(Dimension::Px((count.get() as f32 * pitch - gap).max(0.0)));
                 });
             })
             .tag(LIVE_SCROLL_TAG)
@@ -156,19 +197,22 @@ impl ReorderableList {
 }
 
 /// The row that is in the hand.
-#[derive(Clone, Copy, Debug)]
-struct Hand {
+#[derive(Clone, Debug)]
+struct Hand<K> {
     slot: usize,
-    /// The row it is now, and the one it was when it was lifted.
-    row: usize,
-    from: usize,
+    key: K,
+    /// How far down the page it was when it was lifted.
+    top: f32,
     /// How far the finger went since.
     moved: f32,
     /// Where the list was scrolled to when it was lifted.
     scroll: f32,
 }
 
-struct Reorder {
+/// Moves the item with the first key to the place of the one with the second.
+type OnMove<K> = Box<dyn Fn(&K, &K)>;
+
+struct Reorder<K> {
     pitch: f32,
     row_height: f32,
     viewport_height: f32,
@@ -176,39 +220,55 @@ struct Reorder {
     rows: Vec<Signal<usize>>,
     nodes: RefCell<Vec<NodeId>>,
     list: Cell<NodeId>,
-    scroll: Cell<f32>,
-    first: Cell<usize>,
-    hand: Cell<Option<Hand>>,
+    scroll: Signal<f32>,
+    first: Signal<usize>,
+    count: Signal<usize>,
+    hand: RefCell<Option<Hand<K>>>,
     /// Counts the lifts, so that what the last one left to do does not disturb the next.
     lifts: Cell<u32>,
-    count: Box<dyn Fn() -> usize>,
-    on_move: Box<dyn Fn(usize, usize)>,
+    /// The keys as they were read last.
+    known: RefCell<Vec<K>>,
+    keys: Box<dyn Fn() -> Vec<K>>,
+    on_move: OnMove<K>,
 }
 
-impl Reorder {
+impl<K: Clone + PartialEq + 'static> Reorder<K> {
     fn node(&self, slot: usize) -> NodeId {
         self.nodes.borrow().get(slot).copied().unwrap_or_default()
+    }
+
+    fn hand(&self) -> Option<Hand<K>> {
+        self.hand.borrow().clone()
     }
 
     fn on_pan(self: &Rc<Self>, slot: usize, event: PanEvent) {
         match event {
             PanEvent::Began => self.lift(slot),
             PanEvent::Changed { dy, .. } => {
-                if let Some(hand) = self.hand.get().filter(|hand| hand.slot == slot) {
-                    self.hand.set(Some(Hand { moved: dy, ..hand }));
+                let is_held = self.hand.borrow_mut().as_mut().filter(|hand| hand.slot == slot).map(|hand| hand.moved = dy).is_some();
+                if is_held {
                     self.make_room();
+                } else {
+                    // Its item is gone, or another row is in the hand.
+                    request_motion(MotionRequest::LetGo { node: self.node(slot) });
                 }
             }
-            PanEvent::Ended { .. } => self.put_down(slot),
+            PanEvent::Ended { .. } => {
+                if self.hand.borrow().as_ref().is_some_and(|hand| hand.slot == slot) {
+                    self.put_down();
+                }
+            }
         }
     }
 
     fn lift(self: &Rc<Self>, slot: usize) {
-        if self.hand.get().is_some() {
+        let row = self.rows[slot].get_untracked();
+        let Some(key) = self.known.borrow().get(row).cloned() else { return };
+        if self.hand.borrow().is_some() {
             return;
         }
-        let row = self.rows[slot].get_untracked();
-        self.hand.set(Some(Hand { slot, row, from: row, moved: 0.0, scroll: self.scroll.get() }));
+        let hand = Hand { slot, key, top: row as f32 * self.pitch, moved: 0.0, scroll: self.scroll.get_untracked() };
+        self.hand.replace(Some(hand));
         self.lifts.set(self.lifts.get().wrapping_add(1));
         for &node in self.nodes.borrow().iter() {
             request_motion(MotionRequest::LayoutTransition { node, spring: SpringConfig::snappy() });
@@ -222,12 +282,9 @@ impl Reorder {
         });
     }
 
-    fn put_down(self: &Rc<Self>, slot: usize) {
-        if self.hand.get().is_none_or(|hand| hand.slot != slot) {
-            return;
-        }
-        self.hand.set(None);
-        let _ = animate(self.node(slot)).scale(1.0).play();
+    fn put_down(self: &Rc<Self>) {
+        let Some(hand) = self.hand.take() else { return };
+        let _ = animate(self.node(hand.slot)).scale(1.0).play();
         let (state, lift) = (Rc::clone(self), self.lifts.get());
         scion_core::after_ms(SETTLED_MS, move || {
             if state.lifts.get() == lift {
@@ -238,55 +295,88 @@ impl Reorder {
         });
     }
 
-    /// Lets the row in the hand change places with its neighbours until it is where it is held.
-    fn make_room(&self) {
-        let Some(mut hand) = self.hand.get() else { return };
-        let Some(last) = (self.count)().checked_sub(1) else { return };
-        let top = hand.from as f32 * self.pitch + hand.moved + self.scroll.get() - hand.scroll;
-        let target = ((top / self.pitch).round().max(0.0) as usize).min(last);
-        if target == hand.row {
-            return;
+    /// Reads which items there are. The slot in the hand stays with its item wherever that is now, and is put down if the item
+    /// is gone.
+    fn follow_the_items(self: &Rc<Self>) {
+        let keys = (self.keys)();
+        if self.count.get_untracked() != keys.len() {
+            self.count.set(keys.len());
         }
-        while hand.row != target {
-            let next = if target > hand.row { hand.row + 1 } else { hand.row - 1 };
-            (self.on_move)(hand.row, next);
-            if let Some(neighbour) = self.rows.iter().find(|row| row.get_untracked() == next) {
-                neighbour.set(hand.row);
+        let place = self.hand.borrow().as_ref().map(|hand| (hand.slot, keys.iter().position(|key| *key == hand.key)));
+        self.known.replace(keys);
+        match place {
+            Some((slot, Some(row))) => {
+                let was = self.rows[slot].get_untracked();
+                if was != row {
+                    if let Some(other) = self.rows.iter().find(|other| other.get_untracked() == row) {
+                        other.set(was);
+                    }
+                    self.rows[slot].set(row);
+                }
             }
-            self.rows[hand.slot].set(next);
-            hand.row = next;
+            Some((slot, None)) => {
+                request_motion(MotionRequest::LetGo { node: self.node(slot) });
+                self.put_down();
+            }
+            None => {}
         }
-        self.hand.set(Some(hand));
-        play_with_haptic(self.node(hand.slot), MotionKind::StopPulse, HapticStyle::Selection);
     }
 
-    fn on_scroll(&self, y: f32) {
-        let by = y - self.scroll.replace(y);
-        let hand = self.hand.get();
-        if let Some(hand) = hand {
+    /// Lets the row in the hand change places with its neighbours until it is where it is held.
+    fn make_room(self: &Rc<Self>) {
+        if self.hand.borrow().is_none() {
+            return;
+        }
+        self.follow_the_items();
+        let (Some(hand), Some(last)) = (self.hand(), self.known.borrow().len().checked_sub(1)) else { return };
+        let top = hand.top + hand.moved + self.scroll.get_untracked() - hand.scroll;
+        let target = ((top / self.pitch).round().max(0.0) as usize).min(last);
+        let row = || self.rows[hand.slot].get_untracked();
+        let from = row();
+        while row() != target {
+            let next = if target > row() { row() + 1 } else { row() - 1 };
+            let Some(onto) = self.known.borrow().get(next).cloned() else { break };
+            (self.on_move)(&hand.key, &onto);
+            self.follow_the_items();
+            // The app may have refused, or have done something else with it.
+            if row() != next || self.hand.borrow().is_none() {
+                break;
+            }
+        }
+        if row() != from {
+            play_with_haptic(self.node(hand.slot), MotionKind::StopPulse, HapticStyle::Selection);
+        }
+    }
+
+    fn on_scroll(self: &Rc<Self>, y: f32) {
+        let by = y - self.scroll.get_untracked();
+        self.scroll.set(y);
+        let held = self.hand.borrow().as_ref().map(|hand| hand.slot);
+        if let Some(slot) = held {
             // The row lies on the page and the finger does not.
-            request_motion(MotionRequest::Nudge { node: self.node(hand.slot), dx: 0.0, dy: by });
+            request_motion(MotionRequest::Nudge { node: self.node(slot), dx: 0.0, dy: by });
         }
         let first = window_start(y, self.pitch, OVERSCAN_ROWS);
-        if first != self.first.replace(first) {
-            self.recycle(first, hand);
+        if first != self.first.get_untracked() {
+            self.first.set(first);
+            self.recycle(first, held);
         }
         self.make_room();
     }
 
     /// Gives the slots whose row left the window the rows that came into it. A drag leaves the slots in any order, so they are
     /// looked for, and the one in the hand stays what it is.
-    fn recycle(&self, first: usize, hand: Option<Hand>) {
+    fn recycle(&self, first: usize, held: Option<usize>) {
         let window = first..first + self.rows.len();
         let shown: Vec<usize> = self.rows.iter().map(|row| row.get_untracked()).collect();
         let mut missing = window.clone().filter(|row| !shown.contains(row));
         for (slot, row) in shown.iter().enumerate() {
-            if window.contains(row) || hand.is_some_and(|hand| hand.slot == slot) {
+            if window.contains(row) || held == Some(slot) {
                 continue;
             }
             let Some(next) = missing.next() else { break };
             self.rows[slot].set(next);
-            if hand.is_some() {
+            if held.is_some() {
                 // It turns up somewhere else and does not fly there.
                 let node = self.node(slot);
                 request_motion(MotionRequest::NoLayoutTransition { node });
@@ -297,15 +387,16 @@ impl Reorder {
 
     /// Scrolls while the row is held at the upper or lower edge. `false` once nothing is held.
     fn scroll_at_the_edge(&self, secs: f32) -> bool {
-        let Some(hand) = self.hand.get() else { return false };
-        let top = hand.from as f32 * self.pitch + hand.moved - hand.scroll;
+        let Some(hand) = self.hand() else { return false };
+        let top = hand.top + hand.moved - hand.scroll;
         let margin = self.pitch * 0.75;
         let above = (margin - top).clamp(0.0, margin);
         let below = (top + self.row_height + margin - self.viewport_height).clamp(0.0, margin);
         let speed = (below - above) / margin * EDGE_ROWS_PER_SEC * self.pitch;
-        let end = ((self.count)() as f32 * self.pitch - self.viewport_height).max(0.0);
-        let to = (self.scroll.get() + speed * secs).clamp(0.0, end);
-        if (to - self.scroll.get()).abs() > 0.1 {
+        let (count, scroll) = (self.count.get_untracked(), self.scroll.get_untracked());
+        let end = (count as f32 * self.pitch - self.viewport_height).max(0.0);
+        let to = (scroll + speed * secs).clamp(0.0, end);
+        if (to - scroll).abs() > 0.1 {
             scroll_to(self.list.get(), to, false);
         }
         true
@@ -320,6 +411,23 @@ mod tests {
 
     const ROW: f32 = 50.0;
 
+    fn app(rt: &mut Runtime, rows: usize) -> (NodeId, Signal<Vec<String>>) {
+        rt.build(|cx| {
+            let names = cx.create_signal((0..rows).map(|row| format!("row {row}")).collect::<Vec<_>>());
+            let list = ReorderableList::new(ROW, 400.0)
+                .mount(
+                    cx,
+                    move || names.get(),
+                    move |name, onto| names.update(|names| move_onto(names, String::clone, name, onto)),
+                    move |cx, row| {
+                        cx.reactive_text(move || names.with(|names| names.get(row.get()).cloned().unwrap_or_default()));
+                    },
+                )
+                .id();
+            (list, names)
+        })
+    }
+
     /// A screen with a list of names, and the host around it.
     struct Screen {
         rt: Runtime,
@@ -333,20 +441,7 @@ mod tests {
     impl Screen {
         fn new(rows: usize) -> Self {
             let mut rt = Runtime::with_viewport(Viewport { width: 300.0, height: 400.0, ..Viewport::default() });
-            let names = rt.create_signal((0..rows).map(|row| format!("row {row}")).collect::<Vec<_>>());
-            let mut list = NodeId::default();
-            rt.build(|cx| {
-                list = ReorderableList::new(ROW, 400.0)
-                    .mount(
-                        cx,
-                        move || names.with(Vec::len),
-                        move |from, to| names.update(|names| names.swap(from, to)),
-                        move |cx, row| {
-                            cx.reactive_text(move || names.with(|names| names.get(row.get()).cloned().unwrap_or_default()));
-                        },
-                    )
-                    .id();
-            });
+            let (list, names) = app(&mut rt, rows);
             let mut screen = Self { rt, host: MotionHost::new(), layout: LayoutEngine::new(), names, list, now: 0.0 };
             screen.frame();
             screen
@@ -488,5 +583,132 @@ mod tests {
                 assert!(seen.iter().any(|(name, at)| *name == format!("row {row}") && *at == row as f32 * ROW), "row {row} at {y}");
             }
         }
+    }
+
+    /// Where a name is on the page, or `None` when no row shows it.
+    fn at(screen: &Screen, name: &str) -> Option<f32> {
+        screen.seen().into_iter().find(|(seen, _)| seen == name).map(|(_, at)| at)
+    }
+
+    fn everything_rests(screen: &mut Screen) {
+        screen.rest();
+        let names = screen.names();
+        for (name, at) in screen.seen() {
+            let place = names.iter().position(|known| *known == name).unwrap();
+            assert!((at - place as f32 * ROW).abs() < 0.5, "{name} belongs at {} and is at {at}", place as f32 * ROW);
+        }
+    }
+
+    /// The app ended: it was asked to swap row 4 of 4.
+    #[test]
+    fn a_list_that_gets_shorter_under_the_finger_keeps_the_row_in_the_hand() {
+        let mut screen = Screen::new(5);
+        let row = screen.slot_of("row 4");
+        screen.drag(row, PanPhase::Began, 0.0);
+        screen.drag(row, PanPhase::Changed, 2.0);
+        screen.names.update(|names| drop(names.remove(0)));
+        screen.frame();
+        assert_eq!(screen.slot_of("row 4"), row, "the finger still has it");
+        for ty in [3.0, 60.0, 400.0, 3.0] {
+            screen.drag(row, PanPhase::Changed, ty);
+        }
+        screen.drag(row, PanPhase::Ended, 3.0);
+        assert_eq!(screen.names(), ["row 1", "row 2", "row 3", "row 4"]);
+        everything_rests(&mut screen);
+    }
+
+    #[test]
+    fn a_drag_ends_when_its_item_goes_away() {
+        let mut screen = Screen::new(8);
+        let row = screen.slot_of("row 2");
+        screen.drag(row, PanPhase::Began, 0.0);
+        screen.drag(row, PanPhase::Changed, 20.0);
+        screen.names.update(|names| names.retain(|name| name != "row 2"));
+        screen.frame();
+        let left = screen.names();
+        for ty in [90.0, 200.0] {
+            screen.drag(row, PanPhase::Changed, ty);
+        }
+        screen.drag(row, PanPhase::Ended, 200.0);
+        assert_eq!(screen.names(), left, "what came into its place is not dragged");
+        everything_rests(&mut screen);
+        // And the next one is lifted as if nothing had been.
+        let row = screen.slot_of("row 5");
+        screen.drag(row, PanPhase::Began, 0.0);
+        screen.drag(row, PanPhase::Changed, 55.0);
+        assert!((at(&screen, "row 5").unwrap() - (4.0 * ROW + 55.0)).abs() < 0.6);
+    }
+
+    /// The finger that had lifted row 4 went on with row 3.
+    #[test]
+    fn an_item_that_comes_in_above_leaves_the_finger_its_own() {
+        let mut screen = Screen::new(8);
+        let row = screen.slot_of("row 4");
+        screen.drag(row, PanPhase::Began, 0.0);
+        screen.drag(row, PanPhase::Changed, 2.0);
+        screen.names.update(|names| names.insert(0, "new".into()));
+        screen.frame();
+        assert_eq!(screen.slot_of("row 4"), row);
+        screen.drag(row, PanPhase::Changed, 55.0);
+        assert!((at(&screen, "row 4").unwrap() - (4.0 * ROW + 55.0)).abs() < 0.6, "{:?}", at(&screen, "row 4"));
+        screen.drag(row, PanPhase::Ended, 55.0);
+        assert_eq!(screen.names(), ["new", "row 0", "row 1", "row 2", "row 3", "row 4", "row 5", "row 6", "row 7"]);
+        everything_rests(&mut screen);
+    }
+
+    /// The list was asked to scroll to 7.65 from 2000.
+    #[test]
+    fn a_row_that_is_lifted_after_the_tree_was_built_again_leaves_the_list_where_it_is() {
+        let mut screen = Screen::new(100);
+        screen.scroll(2000.0);
+        screen.frame();
+        let viewport = screen.rt.viewport();
+        screen.rt.set_viewport(Viewport { dark_mode: true, ..viewport });
+        let mut next = screen.rt.successor();
+        let (list, names) = app(&mut next, 100);
+        assert!(next.adopt_mounted_from(&screen.rt));
+        (screen.rt, screen.list, screen.names) = (next, list, names);
+        screen.host.engine_mut().clear();
+        screen.flush();
+        let row = screen.slot_of("row 43");
+        screen.drag(row, PanPhase::Began, 0.0);
+        for _ in 0..30 {
+            screen.now += 1.0 / 60.0;
+            screen.rt.advance_clock(17);
+            screen.flush();
+            let asked = scion_layout::motion::drain().into_iter().any(|command| matches!(command.kind, MotionKind::ScrollTo { .. }));
+            assert!(!asked, "a finger that rests in the middle scrolls nothing");
+        }
+    }
+
+    #[test]
+    fn a_list_that_refuses_a_step_keeps_its_order() {
+        let mut rt = Runtime::with_viewport(Viewport { width: 300.0, height: 400.0, ..Viewport::default() });
+        let (mut list, names) = (NodeId::default(), rt.create_signal(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]));
+        rt.build(|cx| {
+            let cell = move |cx: &mut UiContext<'_>, row: Signal<usize>| {
+                cx.reactive_text(move || names.with(|names| names.get(row.get()).cloned().unwrap_or_default()));
+            };
+            list = ReorderableList::new(ROW, 400.0).mount(cx, move || names.get(), |_, _| {}, cell).id();
+        });
+        let mut screen = Screen { rt, host: MotionHost::new(), layout: LayoutEngine::new(), names, list, now: 0.0 };
+        screen.frame();
+        let row = screen.slot_of("a");
+        screen.drag(row, PanPhase::Began, 0.0);
+        screen.drag(row, PanPhase::Changed, 120.0);
+        screen.drag(row, PanPhase::Ended, 120.0);
+        assert_eq!(screen.names(), ["a", "b", "c"]);
+        everything_rests(&mut screen);
+    }
+
+    #[test]
+    fn an_item_goes_to_the_place_of_another_or_stays() {
+        let mut items = vec![1, 2, 3, 4];
+        move_onto(&mut items, |item| *item, &1, &3);
+        assert_eq!(items, [2, 3, 1, 4]);
+        move_onto(&mut items, |item| *item, &4, &2);
+        assert_eq!(items, [4, 2, 3, 1]);
+        move_onto(&mut items, |item| *item, &9, &2);
+        assert_eq!(items, [4, 2, 3, 1]);
     }
 }

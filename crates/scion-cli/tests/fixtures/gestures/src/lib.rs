@@ -3,7 +3,7 @@
 
 use scion::prelude::*;
 use scion::scion_core::{ImageSource, SpringConfig, ZoomMotionConfig};
-use scion::scion_ui::gestures::{ReorderableList, zoomable_image};
+use scion::scion_ui::gestures::{ReorderableList, move_onto, zoomable_image};
 use scion::scion_ui::hero::{self, Heroic};
 use scion::scion_ui::motion::{MotionModifiers, animated_counter};
 
@@ -85,12 +85,15 @@ fn page_of(cx: &mut UiContext<'_>, theme: Theme, content: fn(&mut UiContext<'_>,
 }
 
 fn zoom(cx: &mut UiContext<'_>, theme: Theme) {
+    let taps = cx.create_signal(0);
     cx.screen(|cx| {
         cx.text("Zoom").text_style(TextStyle::title(theme));
         zoomable_image(cx, ImageSource::Bytes(png::photo(3, 256)), "A pattern", ZoomMotionConfig::new().turns())
             .width(Dimension::Percent(100.0))
             .height(Dimension::Px(420.0))
-            .background(0x1111_11FF);
+            .background(0x1111_11FF)
+            .on_tap(move || taps.update(|taps| *taps += 1));
+        cx.reactive_text(move || format!("Taps: {}", taps.get())).text_style(TextStyle::caption(theme));
         cx.text("Two fingers, a double tap, and one finger once it is large").text_style(TextStyle::caption(theme));
     })
     .gap(theme.m)
@@ -102,21 +105,27 @@ const TRIPS: [&str; 6] = ["Kyoto", "Lisbon", "Oaxaca", "Tromsø", "Hanoi", "Port
 
 fn reorder(cx: &mut UiContext<'_>, theme: Theme) {
     let trips = cx.create_signal((0..40).map(|i| format!("{} {}", TRIPS[i % TRIPS.len()], i + 1)).collect::<Vec<_>>());
+    let opened = cx.create_signal(String::new());
     cx.screen(move |cx| {
         cx.reactive_text(move || trips.with(|trips| format!("First: {}, {}, {}", trips[0], trips[1], trips[2])))
             .text_style(TextStyle::label(theme))
             .test_id("order");
+        cx.reactive_text(move || format!("Opened: {}", opened.get())).text_style(TextStyle::caption(theme));
         ReorderableList::new(56.0, 600.0)
             .gap(8.0)
             .mount(
                 cx,
-                move || trips.with(Vec::len),
-                move |from, to| trips.update(|trips| trips.swap(from, to)),
+                move || trips.get(),
+                move |trip, onto| trips.update(|trips| move_onto(trips, String::clone, trip, onto)),
                 move |cx, row| {
                     cx.hstack(move |cx| {
                         cx.reactive_text(move || trips.with(|trips| trips.get(row.get()).cloned().unwrap_or_default()))
                             .text_style(TextStyle::body(theme))
                             .flex_grow(1.0);
+                        // A row can be lifted by it all the same.
+                        button(cx, "Open", ButtonVariant::Ghost, theme).width(Dimension::Auto).on_tap(move || {
+                            opened.set(trips.with(|trips| trips.get(row.get_untracked()).cloned().unwrap_or_default()));
+                        });
                     })
                     .align_items(Align::Center)
                     .padding(Theme::inset(theme.m))
@@ -134,22 +143,41 @@ fn reorder(cx: &mut UiContext<'_>, theme: Theme) {
     .background(theme.surface);
 }
 
+/// A card that changes both its sides, with what must not change in it: the shape of a text and of a picture, a switch that is on,
+/// and a mark that the app itself has drawn 40 points beside its place.
 fn grow(cx: &mut UiContext<'_>, theme: Theme) {
-    let open = cx.create_signal(false);
+    let (open, booked) = (cx.create_signal(false), cx.create_signal(true));
     cx.vstack(move |cx| {
         cx.text("Harbour hotel").text_style(TextStyle::title(theme));
         cx.image(ImageSource::Bytes(png::photo(7, 256)))
             .content_mode(ContentMode::Cover)
             .a11y_label("A pattern")
             .width(Dimension::Percent(100.0))
-            .reactive(move |patch| patch.set_min_height(Dimension::Px(if open.get() { 260.0 } else { 80.0 })));
-        cx.text("Two nights, breakfast, and a view of the boats").text_style(TextStyle::body(theme));
+            .reactive(move |patch| {
+                let height = Dimension::Px(if open.get() { 260.0 } else { 80.0 });
+                patch.set_min_height(height);
+                patch.set_max_height(height);
+            });
+        cx.hstack(move |cx| {
+            cx.text("Booked").text_style(TextStyle::body(theme)).flex_grow(1.0);
+            cx.switch(booked).a11y_label("Booked");
+        })
+        .align_items(Align::Center)
+        .width(Dimension::Percent(100.0));
+        cx.view(|_| {})
+            .width(24.0)
+            .height(24.0)
+            .corner_radius(12.0)
+            .background(theme.accent)
+            .transform(scion::scion_core::Transform { translate_x: 40.0, ..Default::default() });
     })
     .gap(theme.s)
     .padding(Theme::inset(theme.m))
     .background(theme.surface_elevated)
     .corner_radius(theme.radius_card)
-    .reactive(move |patch| patch.set_min_width(Dimension::Percent(if open.get() { 100.0 } else { 60.0 })))
+    .align_self(Align::Start)
+    .width(Dimension::Percent(100.0))
+    .reactive(move |patch| patch.set_max_width(Dimension::Percent(if open.get() { 100.0 } else { 60.0 })))
     .layout_transition(SpringConfig::new(2.0, 0.0))
     .test_id("card")
     .a11y_label("The card")
