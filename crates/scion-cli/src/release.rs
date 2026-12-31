@@ -654,7 +654,7 @@ fn use_native_tool(opts: &ShipOptions, settings: &ReleaseSettings) -> bool {
         }
         // Only for vendor code. Scion packages every other app itself, for a store as well, and nothing of Gradle's runs.
         ShipPlatform::Android => crate::android_adapters::find(&opts.project_root, &opts.package)
-            .is_ok_and(|adapters| adapters.needs_gradle() && gradle::require_for(&adapters).is_ok()),
+            .is_ok_and(|adapters| adapters.needs_gradle()),
     }
 }
 
@@ -670,7 +670,7 @@ fn has_signing_files(opts: &ShipOptions) -> bool {
 /// Explains that a build does without Xcode or Gradle, or why it cannot.
 fn missing_tool_note(opts: &ShipOptions) -> Result<String, String> {
     if opts.platform == ShipPlatform::Android {
-        gradle::require_for(&crate::android_adapters::find(&opts.project_root, &opts.package)?)?;
+        crate::android_adapters::find(&opts.project_root, &opts.package)?;
         return Ok("packaged without Gradle".to_string());
     }
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
@@ -720,12 +720,16 @@ impl Job<'_> {
             }
             // No lock here: the project's build script takes it, because Xcode does not promise to
             // pass the token on to it.
-            ShipStep::XcodeArchive => run_logged(
-                Command::new("xcodebuild")
-                    .args(archive_args(&self.build_dir(), self.opts.allow_provisioning_updates))
-                    .args(xcode::packages::only_locked(&self.opts.project_root)),
-                "xcodebuild archive",
-            ),
+            ShipStep::XcodeArchive => {
+                let build = self.build_dir();
+                run_logged(
+                    Command::new("xcodebuild")
+                        .args(archive_args(&build, self.opts.allow_provisioning_updates))
+                        .args(xcode::packages::only_locked(&self.opts.project_root)),
+                    "xcodebuild archive",
+                )?;
+                xcode::refuse_outside(&self.opts.project_root, &self.opts.package, &build.join("DerivedData"))
+            }
             ShipStep::XcodeExportArchive => {
                 let build = self.build_dir();
                 run_logged(

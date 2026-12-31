@@ -103,7 +103,8 @@ pub(crate) fn find(project_root: &Path, package: &str) -> Result<Adapters, Strin
         }
         found.sources.extend(java);
         found.kotlin.extend(kotlin);
-        found.dirs.push(half);
+        // Gradle takes `..` away by the letters of a path. Behind a link that is another place: once the whole disk was a source.
+        found.dirs.push(if cfg!(windows) { half } else { half.canonicalize().unwrap_or(half) });
     }
     found.notes.extend(crate::plugin::left_out_by_app(project_root, package, "android")?);
     Ok(found)
@@ -367,6 +368,21 @@ mod tests {
     fn holds(dex: &Path, class: &str) -> bool {
         let (bytes, name) = (fs::read(dex).unwrap(), format!("L{class};"));
         bytes.windows(name.len()).any(|window| window == name.as_bytes())
+    }
+
+    /// `/var` is a link to `/private/var`, and a path of a plugin that goes up from there went up too far.
+    #[cfg(unix)]
+    #[test]
+    fn gradle_gets_a_directory_that_nobody_can_read_otherwise() {
+        let app = App::new("");
+        app.write("plugins/pay/native/android/PayPlugin.java", PAY);
+        app.write("deep/down/shop/Cargo.toml", "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        app.write("deep/down/shop/src/lib.rs", "");
+        app.write("deep/down/shop/scion.toml", "[plugins.pay]\npath = \"../../../plugins/pay\"\n");
+        let link = app.0.path().join("link");
+        std::os::unix::fs::symlink(app.0.path().join("deep/down"), &link).unwrap();
+        let found = find(&link.join("shop"), "shop").unwrap();
+        assert_eq!(found.source_dirs(), [app.0.path().join("plugins/pay/native/android").canonicalize().unwrap()]);
     }
 
     #[test]

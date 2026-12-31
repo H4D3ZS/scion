@@ -167,6 +167,12 @@ impl Checksums {
         all.into_iter().filter(|component| !known.has(component)).cloned().collect()
     }
 
+    /// The files that these have of a component that is in `known` without them, as `<component> <file>`.
+    pub(crate) fn files_beside(&self, known: &Self) -> Vec<String> {
+        let new = self.0.keys().filter(|file| known.has(&file.component) && !known.0.contains_key(file));
+        new.map(|file| format!("{} {}", file.component, file.name)).collect()
+    }
+
     pub(crate) fn has(&self, component: &str) -> bool {
         self.0.keys().any(|file| file.component == component)
     }

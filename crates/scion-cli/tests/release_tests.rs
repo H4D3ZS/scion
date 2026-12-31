@@ -1776,6 +1776,10 @@ mod cli {
             "a".repeat(40)
         );
         sandbox.write("app/Package.resolved", &lock);
+        // Xcode is asked whether that is all of them, also when its window is opened later and by somebody else.
+        sandbox.tool("xcodebuild", "case $1 in -resolve*) exit 1 ;; esac");
+        assert!(sandbox.failure(&["open", "ios", "--no-open"]).contains("Package.resolved does not have every package"));
+        sandbox.tool("xcodebuild", "");
         let out = sandbox.scion(&["open", "ios", "--no-open"]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let xcodeproj = sandbox.app().join(".scion/ios/App.xcodeproj");

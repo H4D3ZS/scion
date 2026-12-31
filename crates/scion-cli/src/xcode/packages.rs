@@ -145,15 +145,23 @@ pub(super) fn resolve_locked(project: &Path) -> Result<(), String> {
         .map_err(|e| format!("{LOCK} does not have every package. Run `scion plugin lock` and commit the file.\n{e}"))
 }
 
+/// Address, version and commit of each package in a lock file.
+fn pins(lock: &[u8]) -> Vec<(String, String, String)> {
+    let resolved: serde_json::Value = serde_json::from_slice(lock).unwrap_or_default();
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    let pins = resolved["pins"].as_array().cloned().unwrap_or_default();
+    pins.iter().map(|pin| (location(&text(&pin["location"])), text(&pin["state"]["version"]), text(&pin["state"]["revision"]))).collect()
+}
+
+/// One line for each package that `after` has and `before` does not, for a person: who has it, its version and its commit.
+pub(super) fn new_in(before: &[u8], after: &[u8]) -> Vec<String> {
+    let known = pins(before);
+    pins(after).into_iter().filter(|pin| !known.contains(pin)).map(|(at, version, commit)| format!("{at} {version}, commit {commit}")).collect()
+}
+
 /// Refuses `after`, a new lock file, if it has a version that `before` has too and that is another commit now. A tag can be moved,
 /// and a version that was released does not change.
 pub(super) fn unmoved(before: &[u8], after: &[u8]) -> Result<(), String> {
-    let pins = |bytes: &[u8]| -> Vec<(String, String, String)> {
-        let resolved: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
-        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
-        let pins = resolved["pins"].as_array().cloned().unwrap_or_default();
-        pins.iter().map(|pin| (location(&text(&pin["location"])), text(&pin["state"]["version"]), text(&pin["state"]["revision"]))).collect()
-    };
     let known = pins(before);
     for (at, version, revision) in pins(after) {
         if let Some((.., old)) = known.iter().find(|(place, tag, old)| *place == at && *tag == version && *old != revision) {
@@ -257,6 +265,8 @@ mod tests {
         let first = lock("24.1.2", 'a');
         assert_eq!(unmoved(b"", &first), Ok(()), "a first lock");
         assert_eq!(unmoved(&first, &first), Ok(()));
+        assert_eq!(new_in(b"", &first), [format!("https://github.com/pay/pay-ios 24.1.2, commit {}", "a".repeat(40))]);
+        assert_eq!(new_in(&first, &first), Vec::<String>::new());
         assert_eq!(unmoved(&first, &lock("24.1.3", 'b')), Ok(()), "another version");
         let error = unmoved(&first, &lock("24.1.2", 'b')).unwrap_err();
         assert!(error.contains("pay-ios 24.1.2 is another commit") && error.contains("Nothing was locked"), "{error}");

@@ -105,6 +105,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   that half.
 - A build names what the app's table in `scion.toml` leaves out of a plugin's; `without = [..]` says that it is meant.
 - A finished package without the class of a plugin does not ship.
+- A plugin outside the app, in an app behind a symbolic link such as `/var` on a Mac, no longer has Gradle read the whole disk for Java.
 - A call that the app stopped before it began does nothing and is `not_executed`, on Android too.
 - A standing in the catalogue says where something ran. `verified` takes a phone or the real service, and no entry has it.
 

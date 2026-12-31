@@ -76,7 +76,11 @@ pub(crate) fn lock_packages(opts: &ShipOptions, settings: &ReleaseSettings) -> R
     let project = write_project_with(&work.path().join("project"), opts, settings, false)?;
     let lock = opts.project_root.join(packages::LOCK);
     let made = packages::resolve(&project, work.path())?;
-    packages::unmoved(&fs::read(&lock).unwrap_or_default(), &made)?;
+    let before = fs::read(&lock).unwrap_or_default();
+    packages::unmoved(&before, &made)?;
+    for line in packages::new_in(&before, &made) {
+        eprintln!("[scion plugin lock] + {line}");
+    }
     write_file(&lock, &made)?;
     Ok(Some(lock))
 }
@@ -96,7 +100,6 @@ fn write_project_with(
         extension.write(dir, opts)?;
     }
     let adapters = adapters::find(&opts.project_root, &opts.package, Archives::Linked)?;
-    adapters.refuse_outside()?;
     let halves = adapters.halves;
     let packages = packages::merged(halves.iter().flat_map(|half| &half.packages))?;
     let lock = if packages.is_empty() || !locked { None } else { Some(packages::locked(&opts.project_root, &packages)?) };
@@ -757,17 +760,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
     prepare_guest(&mut opts, &settings, staging.path())?;
     let project = materialize(&opts, &settings)?;
     println!("{}", project.display());
+    // Xcode's window resolves by itself what the lock file lacks. From here on it has nothing to resolve, whoever opens it and when.
+    if project.join(packages::IN_PROJECT).is_file() && xcodebuild_available() {
+        packages::resolve_locked(&project)?;
+    }
     if !open {
         return Ok(());
     }
     if !cfg!(target_os = "macos") {
         return Err("Xcode only runs on macOS; the project was generated but not opened".to_string());
     }
-    // Its window resolves by itself what the lock file lacks. From here on it has nothing to resolve.
-    if project.join(packages::IN_PROJECT).is_file() {
-        packages::resolve_locked(&project)?;
-    }
     run_logged(Command::new("open").arg(&project), "open")
+}
+
+/// Refuses an adapter that took in a file from outside its plugin, by the lists that Xcode left in `derived` while it built the app.
+///
+/// # Errors
+/// When one did, or when there is no list.
+pub fn refuse_outside(project_root: &Path, package: &str, derived: &Path) -> Result<(), String> {
+    adapters::find(project_root, package, Archives::Linked)?.refuse_outside(derived)
 }
 
 /// Creates or updates `.scion/ios/App.xcodeproj` in the app's directory, and keeps it out of Git.

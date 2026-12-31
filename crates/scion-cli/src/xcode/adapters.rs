@@ -131,7 +131,9 @@ impl Sources {
             };
             for entry in entries {
                 let path = entry.map_err(|e| format!("cannot read {}: {e}", at.display()))?.path();
+                // Not a part of the adapter, and a source of it can include what is there.
                 if path == extensions {
+                    found.all.extend(crate::release_audit::files_under(&path)?);
                     continue;
                 }
                 if path.is_dir() {
@@ -139,6 +141,11 @@ impl Sources {
                     continue;
                 }
                 found.all.push(path.clone());
+                let has = |text: &[u8], word: &[u8]| text.windows(word.len()).any(|found| found == word);
+                let is_swift = path.extension().is_some_and(|extension| extension == "swift");
+                if !is_swift && fs::read(&path).is_ok_and(|text| has(&text, b".incbin") || has(&text, b".include \\\"")) {
+                    return Err(format!("{} takes in a file with the assembler's .incbin or .include, which no compiler lists: a change of it would not reach the app", path.display()));
+                }
                 match path.extension().and_then(|extension| extension.to_str()) {
                     Some("swift") => found.swift.push(path),
                     Some("m" | "mm" | "c" | "cc" | "cpp") => found.clang.push(path),
@@ -312,36 +319,24 @@ impl Half {
         Ok(dir.join(format!("lib{module}.a")))
     }
 
-    /// Refuses a source that includes a file from somewhere else. The archive would not be made again when that changes,
-    /// and `scion check` never looked at it.
-    fn refuse_outside(&self, work: &Path, target: Target<'_>, tools: &Toolchain) -> Result<(), String> {
+    /// Refuses what a compile read from outside the adapter, by the list that the compiler wrote of it: `.d` files, in `lists`. The
+    /// archive would not be made again when such a file changes, and `scion check` never looked at it. What the compilers themselves
+    /// bring is in `known`.
+    fn refuse_outside(&self, lists: &[PathBuf], known: &[PathBuf]) -> Result<(), String> {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        // Clang names a file of the SDK too, whose version is in the cache key with the compiler's.
-        let known = [real(&self.dir), real(work), real(&tools.sdk)];
-        for source in self.files.clang.iter().chain(self.files.bridging_header()) {
-            let extension = source.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-            let mut clang = tools.tool("clang", target);
-            // The names of the files it includes with quotes, as a make rule.
-            clang.current_dir(work).arg("-isysroot").arg(&tools.sdk).args(["-MM", "-MG", "-x"]);
-            clang.arg(match extension {
-                "m" | "h" => "objective-c",
-                "mm" => "objective-c++",
-                "c" => "c",
-                _ => "c++",
-            });
-            if tools.platform.is_catalyst() {
-                clang.arg("-iframework").arg(tools.ios_support().join("System/Library/Frameworks"));
-            }
-            let out = clang.arg("-I").arg(work).arg("-I").arg(&self.dir).arg(source).output().map_err(|e| format!("clang: {e}"))?;
-            let rule = String::from_utf8_lossy(&out.stdout).replace("\\\n", " ").replace("\\ ", "\u{0}");
-            let files = rule.split_once(':').map(|(_, files)| files).unwrap_or_default();
-            for file in files.split_whitespace().map(|file| work.join(file.replace('\u{0}', " "))).filter(|file| file.exists()) {
+        let known: Vec<PathBuf> = known.iter().chain([&self.dir]).map(|dir| real(dir)).collect();
+        for list in lists {
+            let rules = fs::read_to_string(list).map_err(|e| format!("cannot read {}: {e}", list.display()))?;
+            for file in depended_on(&rules) {
+                if file.is_relative() {
+                    return Err(format!("{}: {} names {}, and not where it is", self.plugin, list.display(), file.display()));
+                }
                 let file = real(&file);
-                if !known.iter().any(|dir| file.starts_with(dir)) {
+                // A module that a compiler keeps for the next time is made from headers that are in the list too.
+                if file.is_file() && file.extension().is_none_or(|kind| kind != "pcm") && !known.iter().any(|dir| file.starts_with(dir)) {
                     return Err(format!(
-                        "{}: {} includes {}, which is outside {}. Move it there: a change of it would not reach the app",
+                        "{}: its iOS adapter includes {}, which is outside {}. Move it there: a change of it would not reach the app",
                         self.plugin,
-                        source.display(),
                         file.display(),
                         self.dir.display()
                     ));
@@ -357,7 +352,7 @@ impl Half {
         let (work, module) = (work.path(), self.module());
         let support = tools.ios_support();
         let bridging = self.files.bridging_header();
-        let mut objects = Vec::new();
+        let (mut objects, mut lists) = (Vec::new(), Vec::new());
         if !self.files.swift.is_empty() {
             let object = work.join(format!("{module}.swift.o"));
             let mut swiftc = tools.tool("swiftc", target);
@@ -375,6 +370,9 @@ impl Half {
                 // `#import "DevicePowerAdapter-Swift.h"`, as in Xcode.
                 swiftc.args(["-emit-objc-header", "-emit-objc-header-path"]).arg(work.join(format!("{module}-Swift.h")));
             }
+            // Into the directory that it runs in, by the name of the module.
+            swiftc.arg("-emit-dependencies");
+            lists.push(work.join(format!("{module}.d")));
             swiftc.arg("-emit-object").args(&self.files.swift).arg("-o").arg(&object);
             run_logged(&mut swiftc, &format!("swiftc (the iOS adapter of {})", self.plugin))?;
             objects.push(object);
@@ -394,11 +392,14 @@ impl Half {
             if cpp {
                 clang.arg("-std=gnu++17");
             }
+            lists.push(object.with_extension("d"));
+            clang.args(["-MD", "-MF"]).arg(object.with_extension("d"));
             clang.arg("-I").arg(work).arg("-I").arg(&self.dir).arg("-c").arg(source).arg("-o").arg(&object);
             run_logged(&mut clang, &format!("clang (the iOS adapter of {})", self.plugin))?;
             objects.push(object);
         }
-        self.refuse_outside(work, target, tools)?;
+        let compilers = tools.bin.join("../..");
+        self.refuse_outside(&lists, &[work.to_path_buf(), tools.sdk.clone(), compilers])?;
         let dir = archive.parent().ok_or("an archive has a directory")?;
         fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         // Written beside its place, so that a build that is stopped leaves no half of one.
@@ -409,6 +410,13 @@ impl Half {
         forget_old(dir);
         Ok(())
     }
+}
+
+/// The files on the right of the rules in a `.d` file.
+fn depended_on(rules: &str) -> Vec<PathBuf> {
+    let text = rules.replace("\\\n", " ").replace("\\ ", "\u{0}");
+    let files = text.lines().filter_map(|line| line.split_once(": ")).flat_map(|(_, files)| files.split_whitespace());
+    files.map(|file| PathBuf::from(file.replace('\u{0}', " ").replace("$$", "$").replace("\\#", "#"))).collect()
 }
 
 fn no_class(plugin: &str, class: &str) -> String {
@@ -481,16 +489,23 @@ fn cache_dir() -> PathBuf {
 }
 
 impl Adapters {
-    /// Refuses what [`Half::refuse_outside`] refuses, for a project that Xcode compiles: the fingerprint of the app has every file
-    /// in a plugin's crate, and none outside it. Without an Xcode nothing is compiled.
-    pub(crate) fn refuse_outside(&self) -> Result<(), String> {
-        let target = Target::new("aarch64-apple-ios", true);
-        if self.halves.iter().all(|half| half.files.clang.is_empty() && half.files.bridging_header().is_none()) {
+    /// Refuses what [`Half::refuse_outside`] refuses, in what Xcode built below `derived`: it writes the same lists.
+    pub(crate) fn refuse_outside(&self, derived: &Path) -> Result<(), String> {
+        if self.halves.is_empty() {
             return Ok(());
         }
-        let Ok(tools) = Toolchain::find(target.triple, None) else { return Ok(()) };
-        let work = crate::ship::TempDirGuard::new("ios_includes")?;
-        self.halves.iter().try_for_each(|half| half.refuse_outside(work.path(), target, &tools))
+        let xcode = Toolchain::find("aarch64-apple-ios", None)?;
+        let all = crate::release_audit::files_under(derived)?;
+        for half in &self.halves {
+            let target = format!("{}.build", half.module());
+            let is_its = |file: &&PathBuf| file.extension().is_some_and(|kind| kind == "d") && file.components().any(|part| part.as_os_str() == target.as_str());
+            let lists: Vec<PathBuf> = all.iter().filter(is_its).cloned().collect();
+            if lists.is_empty() {
+                return Err(format!("{}: Xcode left no list of what its iOS adapter was compiled from", half.plugin));
+            }
+            half.refuse_outside(&lists, &[derived.to_path_buf(), xcode.sdk.clone(), xcode.bin.join("../..")])?;
+        }
+        Ok(())
     }
 
     /// Says which adapters are not in `app`, a finished `.app`.
@@ -797,9 +812,28 @@ int main(void) {
         let source = app.0.path().join("plugins/pay/native/ios/PayPlugin.m");
         let text = fs::read_to_string(&source).unwrap();
         fs::write(&source, format!("#include \"../../../../shared/rate.h\"\n{text}")).unwrap();
-        for error in [app.compile().unwrap_err(), app.find(Archives::Linked).unwrap().refuse_outside().unwrap_err()] {
-            assert!(error.contains("PayPlugin.m includes") && error.contains("shared/rate.h, which is outside"), "{error}");
+        let refused = |app: &App| {
+            let error = app.compile().unwrap_err();
+            assert!(error.contains("iOS adapter includes") && error.contains("shared/rate.h, which is outside"), "{error}");
+        };
+        refused(&app);
+        // The ways around a question that was asked with other flags than the compile has.
+        for condition in ["#if __has_feature(modules)", "#ifndef __OPTIMIZE__", "#if __has_include(\"../../../../shared/rate.h\")"] {
+            fs::write(&source, format!("{condition}\n#include \"../../../../shared/rate.h\"\n#endif\n{text}")).unwrap();
+            refused(&app);
         }
+        fs::write(&source, format!("asm(\".incbin \\\"/etc/hosts\\\"\");\n{text}")).unwrap();
+        assert!(app.compile().unwrap_err().contains("the assembler's .incbin"));
+        // A bridging header is read by the Swift compiler.
+        fs::remove_file(&source).unwrap();
+        app.write("plugins/pay/native/ios/PayPlugin.swift", &SWIFT.replace("PayMath.twice(21)", "42"));
+        app.write("plugins/pay/native/ios/Pay-Bridging-Header.h", "#include \"../../../../shared/rate.h\"\n");
+        refused(&app);
+        app.write("plugins/pay/native/ios/Pay-Bridging-Header.h", "");
+        let (before, _) = app.compile().unwrap();
+        // What belongs to an app extension can be included too.
+        app.write("plugins/pay/native/ios/extensions/notify/rate.h", "");
+        assert_ne!(app.compile().unwrap().0, before);
     }
 
     /// What Xcode or anybody else built is asked too: an app without its adapter is no app to send to a store.

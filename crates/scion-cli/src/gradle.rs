@@ -16,8 +16,8 @@ use std::process::Command;
 
 use crate::android_adapters::{self, Adapters};
 use crate::android_sdk::{self, BUILD_TOOLS};
-use crate::paths::{find_android_sdk, find_tool_in_path, home_dir, scion_home};
-use crate::plugin::{PluginManifest, discover_app_plugins, sha256_hex, sha256_path_recursive};
+use crate::paths::{find_android_sdk, home_dir, scion_home};
+use crate::plugin::{PluginManifest, discover_app_plugins, sha256_file, sha256_hex, sha256_path_recursive};
 use crate::release::{copy_guest, find_by_extension, run_logged};
 use crate::release_audit::files_under;
 use crate::ship::{AndroidFormat, ShipOptions, TempDirGuard, android_manifest, apply_jdk_env};
@@ -35,6 +35,7 @@ const ANDROID_GRADLE_PLUGIN: &str = "9.2.1";
 /// The Gradle that runs, and no other.
 const GRADLE: &str = "9.4.1";
 /// The SHA-256 of `gradle-9.4.1-bin.zip`, as <https://services.gradle.org/distributions/gradle-9.4.1-bin.zip.sha256> has it.
+const GRADLE_ZIP: &str = "https://services.gradle.org/distributions/gradle-9.4.1-bin.zip";
 const GRADLE_ZIP_SHA256: &str = "2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb";
 /// The [`tree_sha256`] of what is in it.
 const GRADLE_TREE_SHA256: &str = "2eed0ec744aa76c7d1b455b7d1fba3692ef6fffe8ae246b3c4b444013f5c3e07";
@@ -42,11 +43,6 @@ const GRADLE_TREE_SHA256: &str = "2eed0ec744aa76c7d1b455b7d1fba3692ef6fffe8ae246
 /// The app's checksums, under Gradle's name for the file, beside its `scion.toml`.
 pub(crate) const LOCK: &str = "verification-metadata.xml";
 const LOCK_IN_PROJECT: &str = "gradle/verification-metadata.xml";
-
-/// The installed `gradle`, if any. Whatever version it is, all it does is fetch the [`GRADLE`] that Scion runs.
-pub fn find_gradle() -> Option<PathBuf> {
-    find_tool_in_path("gradle")
-}
 
 /// Where Gradle keeps what is its own when Scion runs it: a directory that nobody else writes to. In the developer's own,
 /// `~/.gradle`, are scripts that run with every build, and properties that name another build cache or another `aapt2`.
@@ -64,18 +60,6 @@ fn unpacked_gradle() -> Option<PathBuf> {
     let copies = [user_home(), their_home()].map(|home| fs::read_dir(home.join(format!("wrapper/dists/gradle-{GRADLE}-bin"))));
     let mut copies = copies.into_iter().flatten().flatten().flatten().map(|copy| copy.path().join(format!("gradle-{GRADLE}")));
     copies.find(|dir| dir.join("bin/gradle").is_file())
-}
-
-/// Fails when `adapters` need Gradle and there is none, and says who needs it for what.
-pub(crate) fn require_for(adapters: &Adapters) -> Result<(), String> {
-    if !adapters.needs_gradle() || unpacked_gradle().is_some() || find_gradle().is_some() {
-        return Ok(());
-    }
-    Err(format!(
-        "blocked: this app has vendor code, which takes Gradle to package, and there is none here: {}. Install it \
-         (`brew install gradle`, or https://gradle.org/install); Scion runs it only for apps like this one",
-        adapters.vendor_code().join("; ")
-    ))
 }
 
 /// The `gradle` in `dir`, if every file there is the one that Gradle released.
@@ -97,23 +81,30 @@ pub(crate) fn tools() -> String {
     format!("{SHELL_RECIPE} {GRADLE_TREE_SHA256} {ANDROID_GRADLE_PLUGIN} {}", verification::toolchain_sha256())
 }
 
-/// The Gradle to run. If it is not here yet the installed one fetches it, in an empty project and held to its SHA-256.
+/// The Gradle to run. If it is not here yet, its archive is loaded and held to its SHA-256. No other Gradle runs for it.
 fn gradle() -> Result<PathBuf, String> {
     if let Some(dir) = unpacked_gradle() {
         return released(&dir);
     }
-    fetch(&find_gradle().ok_or("gradle is not installed")?)?;
-    released(&unpacked_gradle().ok_or("the wrapper fetched Gradle, and it is not where wrappers put it")?)
+    let work = TempDirGuard::new("gradle_archive")?;
+    let archive = work.path().join("gradle.zip");
+    eprintln!("[scion android] this app has vendor code, which takes Gradle {GRADLE} to package: loading it, once (137 MB)");
+    let mut curl = Command::new("curl");
+    curl.args(["-fL", "--retry", "3", "--proto", "=https", "--progress-bar", "-o"]).arg(&archive).arg(GRADLE_ZIP);
+    run_logged(&mut curl, "curl (Gradle)")?;
+    let dists = user_home().join(format!("wrapper/dists/gradle-{GRADLE}-bin"));
+    released(&unpack(&archive, GRADLE_ZIP_SHA256, &dists)?)
 }
 
-fn fetch(installed: &Path) -> Result<(), String> {
-    let empty = TempDirGuard::new("gradle_wrapper")?;
-    write_file(&empty.path().join("settings.gradle.kts"), b"")?;
-    let mut wrapper = isolated(installed);
-    wrapper.args(["wrapper", "--no-daemon", "--gradle-version", GRADLE, "--gradle-distribution-sha256-sum", GRADLE_ZIP_SHA256]);
-    run_logged(wrapper.current_dir(empty.path()), "gradle wrapper")?;
-    let mut fetch = isolated(&empty.path().join("gradlew"));
-    run_logged(fetch.arg("--version").current_dir(empty.path()), "gradlew --version")
+/// Unpacks `archive` into `dists` as a wrapper of Gradle would, if it is the one with `sha256`. Otherwise it is not opened.
+fn unpack(archive: &Path, sha256: &str, dists: &Path) -> Result<PathBuf, String> {
+    let found = sha256_file(archive)?;
+    if found != sha256 {
+        return Err(format!("{GRADLE_ZIP} is not the archive that was released: its SHA-256 is {found}, not {sha256}. It was not opened"));
+    }
+    let dir = dists.join(&sha256[..24]);
+    crate::release::unzip(archive, &dir)?;
+    Ok(dir.join(format!("gradle-{GRADLE}")))
 }
 
 /// Whether Gradle holds what it loads to the project's checksums.
@@ -292,7 +283,6 @@ pub(crate) fn lock_libraries(opts: &ShipOptions) -> Result<Option<PathBuf>, Stri
     if !adapters.needs_lock() {
         return Ok(None);
     }
-    require_for(&adapters)?;
     let before = read_lock(&opts.project_root)?.unwrap_or_default();
     let tools = verification::toolchain()?;
     let abis = ["arm64-v8a".to_string()];
@@ -318,6 +308,9 @@ pub(crate) fn lock_libraries(opts: &ShipOptions) -> Result<Option<PathBuf>, Stri
         for line in described(&new, &ask(&new)) {
             eprintln!("  + {line}");
         }
+    }
+    for file in locked.files_beside(&before) {
+        eprintln!("[scion plugin lock] another file of a library that was locked before: {file}");
     }
     Ok(Some(lock))
 }
@@ -392,7 +385,6 @@ pub(crate) fn shell(opts: &ShipOptions, adapters: &mut Adapters, abis: &[String]
 }
 
 fn shell_in(cache: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[String], debug: bool) -> Result<PathBuf, String> {
-    require_for(adapters)?;
     let work = TempDirGuard::new("android_shell")?;
     let checksums = checksums(&opts.project_root, adapters)?;
     write_host(work.path(), opts, adapters, abis, Some(&checksums))?;
@@ -730,6 +722,8 @@ mod tests {
         let sum = |component: &str| Checksums::read(&lock_of(component, "a.aar", SUM)).unwrap();
         let both = sum(EXIF).joined(&sum("com.pay:sdk:2.0")).unwrap();
         assert_eq!(both.components_beside(&sum(EXIF)), ["com.pay:sdk:2.0"], "what was known is not said again");
+        let other = Checksums::read(&lock_of(EXIF, "a.jar", SUM)).unwrap();
+        assert_eq!((other.files_beside(&sum(EXIF)).len(), sum(EXIF).files_beside(&sum(EXIF)).len()), (1, 0));
     }
 
     #[test]
@@ -754,25 +748,20 @@ mod tests {
         }
     }
 
-    /// The installed Gradle fetches the version that Scion pins, by its SHA-256, and is asked for nothing else.
+    /// The archive is held to its SHA-256 before it is opened, and what was in it once more before it runs.
     #[test]
-    #[cfg(unix)]
-    fn the_installed_gradle_only_fetches_the_pinned_one() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDirGuard::new("installed_gradle").unwrap();
-        let (fake, said) = (dir.path().join("gradle"), dir.path().join("said"));
-        // As the real one: it leaves a `gradlew` where it was started.
-        let script = format!(
-            "#!/bin/sh\necho \"gradle $* in $(ls)\" >> '{said}'\nprintf '#!/bin/sh\\necho \"gradlew $*\" >> \"{said}\"\\n' > gradlew\nchmod +x gradlew\n",
-            said = said.display()
-        );
-        fs::write(&fake, script).unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-        fetch(&fake).unwrap();
-        assert_eq!(
-            fs::read_to_string(&said).unwrap(),
-            format!("gradle wrapper --no-daemon --gradle-version {GRADLE} --gradle-distribution-sha256-sum {GRADLE_ZIP_SHA256} in settings.gradle.kts\ngradlew --version\n")
-        );
+    fn an_archive_that_is_not_gradles_is_not_opened() {
+        let dir = TempDirGuard::new("gradle_zip").unwrap();
+        fs::create_dir_all(dir.path().join(format!("gradle-{GRADLE}/bin"))).unwrap();
+        fs::write(dir.path().join(format!("gradle-{GRADLE}/bin/gradle")), "#!/bin/sh\n").unwrap();
+        assert!(Command::new("zip").args(["-qr", "a.zip", &format!("gradle-{GRADLE}")]).current_dir(dir.path()).status().unwrap().success());
+        let (archive, dists) = (dir.path().join("a.zip"), dir.path().join("dists"));
+        let error = unpack(&archive, GRADLE_ZIP_SHA256, &dists).unwrap_err();
+        assert!(error.contains("It was not opened") && !dists.exists(), "{error}");
+        let unpacked = unpack(&archive, &sha256_file(&archive).unwrap(), &dists).unwrap();
+        assert!(unpacked.join("bin/gradle").is_file());
+        assert!(released(&unpacked).unwrap_err().contains("It was not started"));
+        assert!(GRADLE_ZIP.contains(&format!("gradle-{GRADLE}-bin.zip")));
     }
 
     #[test]
