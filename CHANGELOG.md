@@ -166,6 +166,29 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - iOS and Android stop a platform effect on a view that a drag or a scroll takes over. The iOS skeleton
   stands still under Reduce Motion.
 - Plugin catalogue: Lottie and Rive have a view and calls with types, and are pinned at 6.7.1 and 11.17.2.
+- Layout transitions and recycled cells cost a fraction of what they did: thread CPU P50 of a layout transition
+  314 → 46 µs for 48 views, 4,664 → 182 µs for 192 and 74,597 → 730 µs for 768, and P95 of a picture taken from memory
+  into a recycled cell 2,597 → 128 µs (`benchmarks/perf/app`, three rounds under the build lock; the counts were the
+  same in every round). Whether a list that scrolls takes longer is *inconclusive*: slower in one round, faster in
+  another.
+- What a row becomes never depends on what was shown before it: eleven groups of 400 random trees, twelve changes each,
+  compared with a fresh layout after every change — 0 differences.
+- Fifteen faults an independent reader found are corrected, each with a test: rows that scrolled in during a drag were
+  drawn 400 points beside their place for good, what was in a growing box lost its place or stayed distorted, a list
+  that got shorter during a drag ended the app (`ReorderableList` takes keys), a zoomed picture vanished when the phone
+  was turned, a long press threw a scrolled list back to the top after a change to dark, the fifth quarter turn sprang
+  back, and zoom had no way in for a screen reader — it has "Zoom in" and "Zoom out" in the words of the app now.
+  `docs/evidence/framework-10/motion-performance.md` says for each of them what it was seen on: a test, this Mac, the
+  iPhone Simulator, or only a compiler.
+
+### What it costs to write an app against Scion (`ai/SKILL.md`, `skills/`, `scion-cli`, `scion-core`, `scion-ui`)
+- The one file a coding assistant reads first now holds what a task needs, instead of sending it to two more guides
+  before the first screen. Over twenty tasks written against Scion, reading fell from 591,541 to 255,869 bytes and from
+  193 to 81 files and answers, commands from 205 to 135, and failed builds from 14 to 2. The twenty tasks are Scion's
+  own, not an outside benchmark, and what an assistant really spends in tokens or in money is **not measured**
+  (`docs/evidence/framework-10/intelligence.md`).
+- `scion add` and `scion plugin add` turn the module on in `Cargo.toml` as well, not only in `scion.toml`.
+- Text typed into the box around a field reaches the field. The title of a product card is as high as a finger needs.
 
 ### OTA security (`scion-ota`, `scion-cli`)
 - **Breaking**: patch manifests are format 2, and format 1 is refused. The signature now covers the app,
