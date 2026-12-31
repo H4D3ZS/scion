@@ -1,5 +1,8 @@
 # What a command loads, and what holds it
 
+> **31 December 2026.** Three independent readings looked for ways around this page. What the third one found is corrected, and nobody but the author
+> has checked that yet: a fourth reader is asked whether the promise below is true. Until then take it for what is meant.
+
 **The promise.** What Scion fetches for a build is held to a checksum that somebody has committed to a repository: crates, Swift packages,
 Maven libraries, Gradle and its plugins. So are the Android platforms, the build tools and, on a Mac, the NDK, which you install. The first
 table says how. **What else you install yourself is named and not held:** Rust, Xcode, the JDK, and the NDK on Linux and Windows. The second
