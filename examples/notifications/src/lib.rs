@@ -29,6 +29,7 @@ const REFRESH: &str = "dev.scion.notifications.refresh";
 const TIDY: &str = "dev.scion.notifications.tidy";
 const EXPORT: &str = "dev.scion.notifications.export";
 const SIGNED_IN: &str = "signed_in";
+const ACCOUNT: &str = "account";
 
 /// The screens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +73,41 @@ fn signed_in() -> bool {
     kv().get(SIGNED_IN).ok().flatten().unwrap_or(true)
 }
 
+/// The name that the server has for who uses the app, which it writes into its pushes.
+fn account() -> String {
+    kv().get(ACCOUNT).ok().flatten().unwrap_or_else(|| "mia".to_owned())
+}
+
+/// Says whom pushes are for from now on.
+fn welcome() {
+    if let Err(why) = push::signed_in(&account()) {
+        heard::note(format!("signed in: {}", why.message()));
+    }
+}
+
+/// The one place where somebody is signed out. A server is told before: what runs in the app ends here.
+fn leave() {
+    // First what is the app's own.
+    heard::clear();
+    let _ = kv().set(SIGNED_IN, &false);
+    for left in signed_out().left {
+        heard::note(format!("still there: {}: {}", left.what, left.why.message()));
+    }
+}
+
+/// Ends the Live Activities. iOS answers on the main thread, which is waiting for this, so nobody knows yet how it went.
+fn end_activities() -> Result<(), Failure> {
+    let Ok(activities) = LiveActivitiesPlugin::linked() else { return Ok(()) };
+    std::thread::spawn(move || {
+        for id in activities.running().wait().map(|running| running.ids).unwrap_or_default() {
+            if let Err(why) = activities.end(&id, None, None).wait() {
+                heard::note(format!("the activity {id} goes on: {why:?}"));
+            }
+        }
+    });
+    Err(Failure::Inconclusive("iOS was asked to end them".to_owned()))
+}
+
 /// What a phone may start the app for with no screen: a button of a notification, a push that shows nothing,
 /// and work in the background. It runs before the app is built.
 pub fn on_launch() {
@@ -94,6 +130,12 @@ pub fn on_launch() {
     if let Err(why) = declared {
         heard::note(format!("declared: {}", why.message()));
     }
+    if signed_in() {
+        welcome();
+    }
+    // Here the app would tell its server that this phone is no longer theirs.
+    push::on_misdirected(|name| heard::note(format!("dropped a push for {name}")));
+    forgets("Live Activities", end_activities);
     app_group::redraw_with(|widget| Ok(HomeWidgetsPlugin::linked()?.reload(widget).wait()?));
     app_group::on_received(|| heard::note("something was shared"));
     push::on_response(|response| {
@@ -166,7 +208,15 @@ fn sign_in(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
         cx.text("A notification that you tap now opens after you have signed in.").text_style(TextStyle::body(theme));
         button(cx, "Sign in", ButtonVariant::Primary, theme).test_id("sign_in").on_tap(move || {
             let _ = kv().set(SIGNED_IN, &true);
+            welcome();
             router.refresh_gate();
+        });
+        // What waits here is for the one who was signed in.
+        button(cx, "I am somebody else", ButtonVariant::Secondary, theme).test_id("other").on_tap(|| {
+            leave();
+            let _ = kv().set(SIGNED_IN, &true);
+            let _ = kv().set(ACCOUNT, &"ben");
+            welcome();
         });
     });
 }
@@ -255,10 +305,11 @@ fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
             let token = push::device_token().await?;
             Ok(format!("a token of {:?}", token.service))
         });
-        button(cx, "Sign out", ButtonVariant::Secondary, theme).test_id("sign_out").on_tap(move || {
+        button(cx, "My sign-in has run out", ButtonVariant::Secondary, theme).test_id("expired").on_tap(move || {
             let _ = kv().set(SIGNED_IN, &false);
             router.refresh_gate();
         });
+        button(cx, "Sign out", ButtonVariant::Secondary, theme).test_id("sign_out").on_tap(leave);
         button(cx, "Take everything back", ButtonVariant::Secondary, theme).test_id("clear").on_tap(|| {
             if let Err(why) = push::cancel_all() {
                 heard::note(format!("taken back: {}", why.message()));

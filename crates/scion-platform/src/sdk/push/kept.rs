@@ -223,24 +223,68 @@ pub fn settle(key: &str) {
 pub(super) fn forget() -> Result<(), Failure> {
     with_kept(|folder, _| {
         for entry in folder.into_iter().filter_map(|folder| fs::read_dir(folder).ok()).flatten() {
-            fs::remove_file(entry?.path())?;
+            let file = entry?.path();
+            if file.extension().is_some() {
+                fs::remove_file(file)?;
+            }
         }
         Ok(())
     })
 }
 
-/// The name of a file that is there while a registration was to end and has not.
+/// Files without an ending, which are no answers: a registration that was to end and has not, and that there is one.
 const OWED: &str = "unregister";
+const REGISTERED: &str = "registered";
 
-pub(super) fn owe_unregister(is_owed: bool) {
+fn mark(name: &str, is_set: bool) {
     with_kept(|folder, _| {
         let Some(folder) = folder else { return };
-        let _ = if is_owed { fs::create_dir_all(folder).and_then(|()| fs::write(folder.join(OWED), "")) } else { fs::remove_file(folder.join(OWED)) };
+        let file = folder.join(name);
+        let _ = if is_set { fs::create_dir_all(folder).and_then(|()| fs::write(file, "")) } else { fs::remove_file(file) };
     });
 }
 
+fn is_marked(name: &str) -> Option<bool> {
+    with_kept(|folder, _| folder.map(|folder| folder.join(name).is_file()))
+}
+
+pub(super) fn owe_unregister(is_owed: bool) {
+    mark(OWED, is_owed);
+}
+
 pub(super) fn owes_unregister() -> bool {
-    with_kept(|folder, _| folder.is_some_and(|folder| folder.join(OWED).is_file()))
+    is_marked(OWED).unwrap_or(false)
+}
+
+pub(super) fn registers() {
+    mark(REGISTERED, true);
+}
+
+pub(super) fn is_unregistered() {
+    mark(OWED, false);
+    mark(REGISTERED, false);
+}
+
+/// Whether this phone has ever asked to be reached, and not ended it. Where nothing is kept it may have.
+pub(super) fn is_registered() -> bool {
+    is_marked(REGISTERED).unwrap_or(true)
+}
+
+/// Who is signed in, in a file without an ending, too: a process that was started for a push has to know.
+const WHO: &str = "who";
+
+pub(super) fn who() -> Option<String> {
+    with_kept(|folder, _| fs::read_to_string(folder?.join(WHO)).ok())
+}
+
+pub(super) fn keep_who(name: &str) -> Result<(), Failure> {
+    with_kept(|folder, _| {
+        let Some(folder) = folder else { return Ok(()) };
+        fs::create_dir_all(folder)?;
+        let fresh = folder.join("who.new");
+        fs::write(&fresh, name)?;
+        Ok(fs::rename(fresh, folder.join(WHO))?)
+    })
 }
 
 /// As a new process finds it.

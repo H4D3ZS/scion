@@ -65,19 +65,30 @@ fn name(label: &Label) -> String {
     label.made.to_string()
 }
 
-fn drop_all(which: impl Fn(&Label) -> bool) -> Vec<Label> {
-    let labels = ask(jni_str!("labels"), None).unwrap_or_else(|why| {
-        logcat::error(&format!("transfers: {}", why.message()));
-        None
-    });
-    let labels: Vec<String> = labels.and_then(|labels| serde_json::from_str(&labels).ok()).unwrap_or_default();
-    let dropped: Vec<Label> = labels.iter().filter_map(|label| Label::read(label)).filter(|label| which(label)).collect();
-    for label in &dropped {
-        if let Err(why) = ask(jni_str!("drop"), Some(&name(label))) {
-            logcat::error(&format!("transfer `{}` goes on: {}", label.id, why.message()));
+/// Drops every transfer that `which` names, and returns those. With why, if one of them goes on.
+fn drop_all(which: impl Fn(&Label) -> bool) -> (Vec<Label>, Result<(), Failure>) {
+    let labels = match ask(jni_str!("labels"), None) {
+        Ok(labels) => labels.unwrap_or_default(),
+        Err(why) => return (Vec::new(), Err(why)),
+    };
+    let labels: Vec<String> = serde_json::from_str(&labels).unwrap_or_default();
+    let mut end = Ok(());
+    let mut dropped: Vec<Label> = labels.iter().filter_map(|label| Label::read(label)).filter(|label| which(label)).collect();
+    dropped.retain(|label| match ask(jni_str!("drop"), Some(&name(label))) {
+        Ok(None) => true,
+        Ok(Some(why)) => {
+            end = Err(crate::process::failure(&why));
+            false
         }
+        Err(why) => {
+            end = Err(why);
+            false
+        }
+    });
+    if let Err(why) = &end {
+        logcat::error(&format!("a transfer goes on: {}", why.message()));
     }
-    dropped
+    (dropped, end)
 }
 
 impl TransferProvider for AndroidTransfers {
@@ -97,13 +108,13 @@ impl TransferProvider for AndroidTransfers {
     }
 
     fn cancel(&self, id: &str) {
-        for label in drop_all(|label| label.id == id) {
+        for label in drop_all(|label| label.id == id).0 {
             transfers::dispatch(&label, State::Ended(Failure::NotExecuted("it was cancelled".to_owned())));
         }
     }
 
-    fn stop_strays(&self) {
-        drop_all(|label| !transfers::is_current(label));
+    fn stop_strays(&self) -> Result<(), Failure> {
+        drop_all(|label| !transfers::is_current(label)).1
     }
 }
 

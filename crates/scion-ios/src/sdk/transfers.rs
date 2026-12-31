@@ -58,8 +58,9 @@ impl TransferProvider for IosTransfers {
         stop(move |label| label.id == id);
     }
 
-    fn stop_strays(&self) {
+    fn stop_strays(&self) -> Result<(), Failure> {
         stop(|label| !transfers::is_current(label));
+        Err(Failure::Inconclusive("iOS was asked to stop them, and does not say when it has. The app hears of none".to_owned()))
     }
 }
 

@@ -13,6 +13,7 @@ use crate::project_docs::{ARCHITECTURE_FILE, LLMS_FILE, stale_project_docs};
 use crate::receipts::ReceiptStore;
 use crate::release_audit::{AuditedBinary, BuiltBinary};
 
+mod account;
 mod layers;
 mod process;
 mod sdk_features;
@@ -348,6 +349,10 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION033",
         summary: "In such a project, every signature is one of a listed approver and for the text as it is now",
     },
+    LintDef {
+        code: "SCION034",
+        summary: "An app with a gate or a sign-in calls `signed_out()` somewhere, so that the next person finds nothing of the last one",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "java", "m", "mm"];
@@ -420,12 +425,13 @@ fn check_project(
         }
 
     scan_directory(project_root, project_root, &mut scan, &mut diagnostics);
+    std::mem::take(&mut scan.accounts).judge(&mut diagnostics);
     let rust_files_scanned = scan.rust_files;
     if manifest.is_file() && rust_files_scanned == 0 {
         scan.unread.push("there is no Rust file in it".to_string());
     }
     let mut detail =
-        format!("SCION001-SCION012, SCION017-SCION020, SCION022-SCION023, SCION025 over {rust_files_scanned} Rust files");
+        format!("SCION001-SCION012, SCION017-SCION020, SCION022-SCION023, SCION025, SCION034 over {rust_files_scanned} Rust files");
     if scan.framework_files > 0 {
         detail += &format!(
             ", but only SCION003-SCION008 over the {} of them in `crates/scion-*`, `examples` and `templates`",
@@ -773,6 +779,8 @@ struct Scan {
     not_read: Vec<UnreadDirectory>,
     /// What could not be read, with the reason.
     unread: Vec<String>,
+    /// Whether somebody is let in, and out again (SCION034).
+    accounts: account::Accounts,
 }
 
 impl Scan {
@@ -881,7 +889,11 @@ fn scan_directory(root: &Path, dir: &Path, scan: &mut Scan, diagnostics: &mut Ve
             if ext == "rs" {
                 let Some(content) = scan.read(&path, fs::read_to_string(&path)) else { continue };
                 scan.rust_files += 1;
-                scan.framework_files += usize::from(is_framework_tree(&rel));
+                if is_framework_tree(&rel) {
+                    scan.framework_files += 1;
+                } else {
+                    scan.accounts.read(&content, &rel);
+                }
                 inspect_rust_file(root, &path, &rel, &content, diagnostics);
             }
         }

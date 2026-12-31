@@ -17,7 +17,7 @@ fn find_jdk_bin(tool: &str) -> Option<PathBuf> {
     (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
 }
 
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 9] = [
     (
         "android/content/Intent.java",
         r#"
@@ -57,6 +57,19 @@ public class Bundle {
     (
         "android/util/Log.java",
         "package android.util; public class Log { public static int w(String t, String m) { return 0; } }",
+    ),
+    ("org/json/JSONException.java", "package org.json; public class JSONException extends Exception {}"),
+    (
+        "org/json/JSONObject.java",
+        r#"
+package org.json;
+/** One text under one name, which is all that is written here; escaping is Android's own. */
+public class JSONObject {
+    private String text = "";
+    public JSONObject put(String key, Object value) throws JSONException { text = "\"" + key + "\":\"" + value + "\""; return this; }
+    public String toString() { return "{" + text + "}"; }
+}
+"#,
     ),
     ("android/content/Context.java", "package android.content; public class Context {}"),
     (
@@ -111,6 +124,9 @@ public final class LaunchJvmHarness {
         expect("a Firebase message",
                 ScionLaunch.of(APP, intent(main, null, "google.message_id", "0:17%ab", "link", "scion://chat/2", "count", 3, "raw", new byte[2], "ratio", Double.NaN)),
                 1, "", "", "scion://chat/2", "{}");
+        expect("whom a Firebase message is for",
+                ScionLaunch.of(APP, intent(main, null, "google.message_id", "0:18", "link", "scion://chat/2", "scion_for", "mia")),
+                1, "", "", "scion://chat/2", "{\"scion_for\":\"mia\"}");
         expect("another app says that it is ours",
                 ScionLaunch.of(APP, intent(main, null, "scion.notification_id", "7", "scion.button", "pay", "link", "scion://order/7", "scion.secret", "guess")),
                 1, "", "", "scion://order/7", "{}");

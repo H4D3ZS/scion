@@ -46,6 +46,9 @@ type Find = Arc<dyn Fn() -> Result<PathBuf, Failure> + Send + Sync>;
 
 static FOLDER: Mutex<Option<Find>> = Mutex::new(None);
 
+/// What a sign-out calls it.
+const PART: &str = "what was shared, and what the widgets show";
+
 type Redraw = Arc<dyn Fn(Option<&str>) -> Result<(), Failure> + Send + Sync>;
 
 static REDRAW: Mutex<Option<Redraw>> = Mutex::new(None);
@@ -67,16 +70,16 @@ fn redraw(name: Option<&str>) -> bool {
     asked.is_ok()
 }
 
-/// Deletes what the widgets show and what was shared, and has the widgets drawn empty: for a sign-out. **Files of the
-/// app's own in the folder stay.**
+/// Deletes what the widgets show and what was shared, and asks for the widgets to be drawn empty.
+/// [`scion_core::signed_out`] does this. **Files of the app's own in the folder stay.**
 ///
 /// # Errors
-/// As [`dir`], when something could not be deleted, and [`Failure::Inconclusive`] when nobody can ask iOS to draw the
-/// widgets again ([`redraw_with`]): until it does so by itself, they show what they showed.
+/// As [`dir`], when something could not be deleted, and [`Failure::Inconclusive`] when a widget showed something: iOS
+/// draws it again when it likes, asked by [`redraw_with`] or not, and until then it shows what it showed.
 pub fn clear() -> Result<(), Failure> {
     match inbox() {
-        // No extension has ever seen anything.
-        Err(Failure::Unsupported(_)) => Ok(()),
+        // Nobody has ever left anything where there is no folder.
+        Err(Failure::Unsupported(_) | Failure::Blocked(_)) => Ok(()),
         dir => clear_in(&dir?),
     }
 }
@@ -91,16 +94,19 @@ fn clear_in(dir: &Path) -> Result<(), Failure> {
             Err(e) => return Err(e.into()),
         }
     }
-    if showed && !redraw(None) {
-        return Err(Failure::Inconclusive(
-            "a widget shows what it showed until iOS draws it again: `app_group::redraw_with` says who asks for it".to_owned(),
-        ));
+    if !showed {
+        return Ok(());
     }
-    Ok(())
+    Err(Failure::Inconclusive(if redraw(None) {
+        "iOS was asked to draw the widgets again, and does not say when it has: until then they show what they showed".to_owned()
+    } else {
+        "a widget shows what it showed until iOS draws it again: `app_group::redraw_with` says who asks for it".to_owned()
+    }))
 }
 
 /// Host only: how the folder is found.
 pub fn install(find: impl Fn() -> Result<PathBuf, Failure> + Send + Sync + 'static) {
+    scion_core::forgets(PART, clear);
     *FOLDER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(find));
 }
 
@@ -111,6 +117,7 @@ static ON_RECEIVED: Mutex<Option<Told>> = Mutex::new(None);
 /// Host only, on Android: where the runner leaves what other apps share.
 #[doc(hidden)]
 pub fn receive_in(folder: PathBuf) {
+    scion_core::forgets(PART, clear);
     *RECEIVES.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
     came();
 }
@@ -360,7 +367,7 @@ mod tests {
             Ok(())
         });
         put();
-        assert_eq!(clear_in(&dir), Ok(()));
+        assert!(matches!(clear_in(&dir), Err(Failure::Inconclusive(why)) if why.contains("was asked")));
         assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)), Ok(None), "all of them are drawn again");
         fs::remove_dir_all(dir).unwrap();
         *REDRAW.lock().unwrap() = None;

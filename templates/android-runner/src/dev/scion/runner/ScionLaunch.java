@@ -4,6 +4,8 @@ import android.app.RemoteInput;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * Why an intent opened the app, in the words of {@code scion_core::LaunchReason}.
@@ -23,6 +25,8 @@ final class ScionLaunch {
     static final String EXTRA_POSTED = "scion.notification_posted";
     /** Where a notification leads: a deep link, under the same key on iOS and in a server's payload. */
     static final String EXTRA_LINK = "link";
+    /** The person that a server's push is for: {@code scion_platform::sdk::push::WHOM_KEY}. */
+    static final String EXTRA_WHOM = "scion_for";
     /** The button of it that was tapped, and the data it was scheduled with as a JSON object. */
     static final String EXTRA_BUTTON = "scion.button";
     static final String EXTRA_PAYLOAD = "scion.payload";
@@ -65,6 +69,7 @@ final class ScionLaunch {
                 ? intent.getData().toString()
                 : "";
         String link = "";
+        String payload = "{}";
         try {
             Bundle extras = intent.getExtras();
             if (extras != null) {
@@ -75,14 +80,17 @@ final class ScionLaunch {
                     return new ScionLaunch(NOTIFICATION, id + "@" + extras.getLong(EXTRA_POSTED) + "/" + button, id, button,
                             typed(intent), link, payload(extras));
                 }
+                // Whom a push of Firebase's is for. A stranger can only have the link dropped with it.
+                String whom = text(extras, EXTRA_WHOM);
+                payload = whom.isEmpty() ? payload : new JSONObject().put(EXTRA_WHOM, whom).toString();
             }
-        } catch (RuntimeException e) {
+        } catch (JSONException | RuntimeException e) {
             // Another app can put an object in here that this one has no class for.
             android.util.Log.w("Scion", "the extras of an intent could not be read: " + e);
         }
         // Firebase's own code makes the intent of a tap on what it showed, and any other app could make the same one.
         link = link.isEmpty() ? uri : link;
-        return link.isEmpty() ? OPENED : new ScionLaunch(LINK, "", "", "", null, link, "{}");
+        return link.isEmpty() ? OPENED : new ScionLaunch(LINK, "", "", "", null, link, payload);
     }
 
     /** What the user typed into the button that made {@code intent}, or {@code null}. */

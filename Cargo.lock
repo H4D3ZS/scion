@@ -1736,6 +1736,7 @@ name = "notifications"
 version = "0.1.0"
 dependencies = [
  "scion-framework",
+ "scion-platform",
  "scion-plugin-home-widgets",
  "scion-plugin-live-activities",
  "serde",

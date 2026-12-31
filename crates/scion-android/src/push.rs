@@ -339,6 +339,22 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeMes
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
+/// Whether what opened the app is for somebody else than who is signed in. The runner has written it down by then, and
+/// this may be the first that the process does: `host` says where who is signed in is kept.
+pub(crate) fn drops_launch(
+    env: &mut jni::Env<'_>,
+    host: &JObject<'_>,
+    payload: &str,
+    key: &str,
+) -> jni::errors::Result<bool> {
+    keep_answers(env, host)?;
+    let is_dropped = push::drop_misdirected(payload);
+    if is_dropped {
+        push::settle(key);
+    }
+    Ok(is_dropped)
+}
+
 /// What `push::on_response` hears of `reason`, if a notification opened the app. `key` is the runner's name for it, and
 /// `typed` what the user wrote into the button.
 pub(crate) fn tap_of(reason: &LaunchReason, key: String, typed: Option<String>) -> Option<Response> {

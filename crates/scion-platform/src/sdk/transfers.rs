@@ -170,7 +170,10 @@ pub trait TransferProvider: Send + Sync {
     /// Stops the transfer `id`, if there is one.
     fn cancel(&self, id: &str);
     /// Stops every transfer that [`is_current`] does not know.
-    fn stop_strays(&self);
+    ///
+    /// # Errors
+    /// [`Failure::Inconclusive`] where the system is asked and does not answer, or with why one goes on.
+    fn stop_strays(&self) -> Result<(), Failure>;
 }
 
 struct Registry {
@@ -190,7 +193,9 @@ pub fn install(folder: impl Into<PathBuf>, provider: impl TransferProvider + 'st
     book::open(folder.into());
     let provider: Arc<dyn TransferProvider> = Arc::new(provider);
     with_registry(|registry| registry.provider = Some(Arc::clone(&provider)));
-    provider.stop_strays();
+    scion_core::forgets("transfers", cancel_all);
+    // What still comes from one is thrown away.
+    let _ = provider.stop_strays();
 }
 
 /// Host only: whether [`install`] was called in this process.
@@ -239,7 +244,7 @@ pub fn start(transfer: &Transfer) -> Result<(), Failure> {
     let (made, undo) = book::enter(&transfer.id)?;
     provider.start(transfer, &Label::of(transfer, made)).inspect_err(|_| undo())?;
     // The one that this takes the place of, of which the app hears nothing more.
-    provider.stop_strays();
+    let _ = provider.stop_strays();
     Ok(())
 }
 
@@ -249,17 +254,19 @@ pub fn running() -> Vec<String> {
     book::all()
 }
 
-/// Stops every transfer, also those that an earlier run of the app began. **The app hears of none of them again**: this
-/// is for a sign-out, after which their files are somebody else's.
+/// Stops every transfer, also those that an earlier run of the app began. **The app hears of none of them again**, and no
+/// file of theirs gets to its place. [`scion_core::signed_out`] does this.
 ///
 /// # Errors
-/// When that could not be written down. A transfer may go on then.
+/// When that could not be written down, and a transfer may go on. [`Failure::Inconclusive`] on iOS if there was one: it is
+/// asked to stop them, and does not say when it has.
 pub fn cancel_all() -> Result<(), Failure> {
+    let had_some = !book::all().is_empty();
     book::clear()?;
-    if let Some(provider) = with_registry(|registry| registry.provider.clone()) {
-        provider.stop_strays();
+    match with_registry(|registry| registry.provider.clone()) {
+        Some(provider) if had_some => provider.stop_strays(),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Host only: when to tell iOS that the app has dealt with everything it was started for. The two come in either order:
@@ -397,8 +404,9 @@ mod tests {
             Ok(())
         }
         fn cancel(&self, _: &str) {}
-        fn stop_strays(&self) {
+        fn stop_strays(&self) -> Result<(), Failure> {
             self.0.lock().unwrap().retain(is_current);
+            Ok(())
         }
     }
 

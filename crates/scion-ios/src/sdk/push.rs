@@ -699,6 +699,13 @@ pub(crate) fn arrive(response: &UNNotificationResponse) {
     let notification = response.notification();
     let claim = format!("{}@{}", answered.id, notification.date().timeIntervalSinceReferenceDate());
     let message = message_from_notification(&notification);
+    if push::is_misdirected(&message.payload_json) {
+        // The app is opened all the same, at its first screen. Both reports are one tap.
+        if crate::launch::arrive(LaunchReason::User, Some(&claim)) {
+            let _ = push::drop_misdirected(&message.payload_json);
+        }
+        return;
+    }
     let reason = LaunchReason::Notification {
         id: answered.id.clone(),
         action: match &answered.action {

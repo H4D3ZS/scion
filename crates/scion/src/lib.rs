@@ -69,6 +69,8 @@ pub mod sdk {
     pub use scion_platform::sdk::permissions;
     #[cfg(feature = "sdk-notifications")]
     pub use scion_platform::sdk::push;
+    #[cfg(feature = "sdk-notifications")]
+    pub use scion_platform::sdk::notifications;
     #[cfg(feature = "sdk-background-push")]
     pub use scion_platform::sdk::background_push;
     #[cfg(feature = "sdk-secure-store")]

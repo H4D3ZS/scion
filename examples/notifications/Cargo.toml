@@ -16,3 +16,7 @@ scion-plugin-live-activities = { path = ".scion/plugins/scion-plugin-live-activi
 scion-plugin-home-widgets = { path = ".scion/plugins/scion-plugin-home-widgets" }
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# What a phone does, for the test of a sign-out.
+scion-platform = { workspace = true, features = ["sdk-push", "sdk-app-group", "sdk-transfers"] }

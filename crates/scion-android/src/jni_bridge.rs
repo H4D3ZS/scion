@@ -1858,12 +1858,15 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
         scion_core::crash::guard_mut("nativeOnLaunch", || Ok(()), || {
             let text = |value: &JString<'caller>| value.try_to_string(env).unwrap_or_default();
             let (claim, id, link, payload) = (text(&claim), text(&id), text(&link), text(&payload));
-            let reason = crate::pack::launch_reason_from_wire(kind, id, text(&button), link, payload);
+            let (button, key) = (text(&button), text(&key));
             #[cfg(feature = "sdk-notifications")]
-            let tap = {
-                let typed = if typed.is_null() { None } else { Some(text(&typed)) };
-                crate::push::tap_of(&reason, text(&key), typed)
-            };
+            let typed = if typed.is_null() { None } else { Some(text(&typed)) };
+            // The app opens at its first screen: where the notification leads is somebody else's.
+            #[cfg(feature = "sdk-notifications")]
+            let kind = if crate::push::drops_launch(env, &host, &payload, &key)? { 0 } else { kind };
+            let reason = crate::pack::launch_reason_from_wire(kind, id, button, link, payload);
+            #[cfg(feature = "sdk-notifications")]
+            let tap = crate::push::tap_of(&reason, key, typed);
             #[cfg(not(feature = "sdk-notifications"))]
             let _ = (key, typed);
             let claim = (!claim.is_empty()).then_some(claim.as_str());

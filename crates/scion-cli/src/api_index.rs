@@ -1386,10 +1386,6 @@ pub fn build_capabilities(root: &Path) -> Result<Vec<Capability>, String> {
         });
     }
 
-    // What the phone shows by itself is a module of its own, and lives in the file of what comes from a server.
-    let own = out.iter().find(|row| row.name == "push").map(|push| Capability { name: "notifications".into(), ..push.clone() });
-    out.extend(own);
-
     let mutation = Source::new(read(&root.join("crates/scion-core/src/mutation.rs"))?);
     let codes = Source::new(read(&root.join("crates/scion-wasm-abi/src/codec.rs"))?);
     let codes = String::from_utf8_lossy(&codes.code).into_owned();

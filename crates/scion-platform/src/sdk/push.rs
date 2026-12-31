@@ -61,6 +61,7 @@ mod apns;
 mod kept;
 mod notification;
 mod response;
+mod whom;
 
 pub use answer::{Answer, Done};
 pub use apns::{ApnsEnvironment, registration_failure, token_would_arrive};
@@ -72,6 +73,8 @@ pub use notification::{
 pub use response::{
     Action, BACKGROUND_PUSH_MS, BackgroundPush, Fetched, HANDLER_MS, Present, Response, run_again, run_background, run_response,
 };
+
+pub use whom::{WHOM_KEY, drop_misdirected, is_misdirected, on_misdirected, signed_in};
 
 use response::Inbox;
 
@@ -432,6 +435,8 @@ pub fn install(provider: impl PushProvider + 'static) {
     if !channels.is_empty() {
         provider.set_channels(&channels);
     }
+    whom::settle();
+    name_what_a_person_leaves();
     // Storage and the network are there now, which a handler is promised.
     run_again(|| {});
     end_what_is_owed();
@@ -568,6 +573,9 @@ pub fn on_registration_failed(callback: impl Fn(Failure) + Send + Sync + 'static
 
 /// Native code calls this when a remote notification is received in the foreground.
 pub fn dispatch_message(message: PushMessage) {
+    if drop_misdirected(&message.payload_json) {
+        return;
+    }
     if let Some(callback) = with_registry(|r| r.on_message.clone()) {
         callback(message);
     }
@@ -576,6 +584,9 @@ pub fn dispatch_message(message: PushMessage) {
 /// Native code asks this how to show `message` while the app is on the screen.
 #[must_use]
 pub fn present(message: &PushMessage) -> Present {
+    if whom::somebody_else(&message.payload_json).is_some() {
+        return Present::Silent;
+    }
     with_registry(|r| r.on_present.clone()).map_or(Present::default(), |decide| decide(message))
 }
 
@@ -610,6 +621,8 @@ pub fn dispatch_token(token: PushToken) {
     let (callback, waiting, remote, provider) = with_registry(|r| {
         (r.on_token.clone(), std::mem::take(&mut r.waiting), r.remote.clone(), r.provider.clone())
     });
+    // Also one that nobody asked for.
+    kept::registers();
     if !waiting.is_empty() {
         let service = match (remote, provider) {
             (Some(remote), _) => Ok(Service::Transport(remote.name())),
@@ -728,7 +741,7 @@ pub fn unregister() -> Answer<()> {
     match (remote, provider) {
         (Some(remote), _) => {
             kept::owe_unregister(true);
-            remote.stop(done.and_if_passed(|| kept::owe_unregister(false)));
+            remote.stop(done.and_if_passed(kept::is_unregistered));
         }
         (None, Some(provider)) => provider.unregister(done),
         (None, None) => done.finish(Err(blocked())),
@@ -736,28 +749,35 @@ pub fn unregister() -> Answer<()> {
     answer.within(30_000, "the push service did not say within 30 seconds that it stops; it is asked again at the next start")
 }
 
-/// Nothing of who used the app stays: what waits to be shown and what is shown, the number on the icon, the answers that no
-/// handler has finished ([`unfinished`]) and the registration. Whatever starts the app from then on is the next one's.
-///
-/// # Errors
-/// With everything that could not be cleared, or of which nobody knows yet. The registration of a push service that has to
-/// be asked is one of those: it goes on being ended ([`unregister`]).
-pub fn forget_all() -> Result<(), Failure> {
+/// Names what this module keeps for the person who uses the app ([`scion_core::signed_out`]).
+fn name_what_a_person_leaves() {
+    scion_core::forgets("notifications", forget_shown);
+    scion_core::forgets("answers to notifications", kept::forget);
+    scion_core::forgets("the push token", forget_token);
+    scion_core::forgets("whom pushes are for", whom::nobody);
+}
+
+/// What waits to be shown and what is shown, the number on the icon, and what waits for a handler.
+fn forget_shown() -> Result<(), Failure> {
     with_registry(|r| {
         r.tap = Inbox::new();
         r.response = Inbox::new();
     });
-    let shown = provider().map_or(Ok(()), |provider| {
+    provider().map_or(Ok(()), |provider| {
         provider.set_badge(0);
         provider.cancel_all()
-    });
-    let answers = kept::forget();
-    let token = unregister().now("the push service was asked to stop and has not answered yet");
-    let wrong: Vec<String> = [("notifications", shown), ("answers", answers), ("push token", token)]
-        .into_iter()
-        .filter_map(|(what, end)| Some(format!("{what}: {}", end.err()?.message())))
-        .collect();
-    if wrong.is_empty() { Ok(()) } else { Err(Failure::Inconclusive(wrong.join("; "))) }
+    })
+}
+
+fn forget_token() -> Result<(), Failure> {
+    // Nobody can reach a phone that was never registered, and there is nothing to end.
+    if remote_transport().is_some() && !kept::is_registered() {
+        return Ok(());
+    }
+    unregister().now(
+        "the push service was asked to stop, and has not answered yet. It is asked again at every start until it has; until \
+         then only the server can keep what is meant for the last person from this phone",
+    )
 }
 
 fn question<T>(ask: impl FnOnce(&dyn PushProvider, Done<T>)) -> Answer<T> {
@@ -791,6 +811,7 @@ pub fn register() -> Result<(), PlatformError> {
     match (remote, provider) {
         (Some(remote), _) => {
             kept::owe_unregister(false);
+            kept::registers();
             remote.start()
         }
         (None, Some(provider)) => provider.register(),
@@ -1107,7 +1128,8 @@ mod tests {
             install(Phone::default());
         };
         start(false);
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody signed out");
+        assert_eq!((asked.load(Ordering::SeqCst), forget_token()), (0, Ok(())), "it was never registered, so nobody is asked");
+        register().unwrap();
         assert_eq!(unregister().wait(), Err(Failure::Failed("offline".into())));
         start(true);
         start(true);
@@ -1121,7 +1143,7 @@ mod tests {
 
         install_remote(Endless);
         assert!(matches!(unregister().wait(), Err(Failure::Unsupported(why)) if why.contains("endless") && why.contains("token")));
-        assert!(matches!(forget_all(), Err(Failure::Inconclusive(why)) if why.contains("push token") && !why.contains("answers")));
+        assert!(matches!(forget_token(), Err(Failure::Unsupported(_))), "a sign-out says so");
         reset();
         kept::another_process(None);
         std::fs::remove_dir_all(folder).unwrap();
@@ -1148,13 +1170,87 @@ mod tests {
             || {},
         );
         assert_eq!(unfinished().len(), 1);
-        assert_eq!(forget_all(), Ok(()));
+        assert_eq!((forget_shown(), kept::forget(), forget_token()), (Ok(()), Ok(()), Ok(())));
         // Ben's app listens.
         let heard = Arc::new(StdMutex::new(Vec::new()));
         let (taps, answers) = (Arc::clone(&heard), Arc::clone(&heard));
         on_tap(move |tap| taps.lock().unwrap().push(tap.payload_json));
         on_response(move |response| answers.lock().unwrap().push(response.text.unwrap_or_default()));
         assert_eq!((heard.lock().unwrap().clone(), unfinished()), (Vec::<String>::new(), Vec::new()));
+        reset();
+        kept::another_process(None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Mia signed out, and a push for her comes all the same: the server had not heard it.
+    #[test]
+    fn a_push_for_somebody_else_opens_nothing_and_reaches_no_handler() {
+        let _guard = guard();
+        whom::another_process();
+        let folder = std::env::temp_dir().join(format!("scion-whom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        kept::another_process(Some(&folder));
+        let heard = Arc::new(StdMutex::new(Vec::new()));
+        let hear = |what: &'static str| {
+            let heard = Arc::clone(&heard);
+            move || heard.lock().unwrap().push(what)
+        };
+        let (message, response, silent) = (hear("message"), hear("response"), hear("silent"));
+        on_message(move |_| message());
+        on_response(move |_| response());
+        on_background_push(move |_| {
+            silent();
+            Fetched::New
+        });
+        // Everything that a push can lead to. Returns how it would be shown, and what was heard.
+        let comes = |payload: &str| {
+            let message = PushMessage { title: Some("Order".into()), body: None, payload_json: payload.into() };
+            let (tell, told) = std::sync::mpsc::channel();
+            let shown = present(&message);
+            dispatch_message(message);
+            let answered = Response {
+                key: "k-9".into(),
+                id: "order".into(),
+                action: Action::Button("answer".into()),
+                text: Some("yes".into()),
+                link: None,
+                payload_json: payload.into(),
+                given_before: false,
+            };
+            let done = tell.clone();
+            run_response(answered, move || done.send(()).unwrap());
+            told.recv().unwrap();
+            run_background(payload.into(), move |_| tell.send(()).unwrap());
+            told.recv().unwrap();
+            let mut heard = std::mem::take(&mut *heard.lock().unwrap());
+            heard.sort_unstable();
+            (shown, heard)
+        };
+        let (for_mia, for_ben, for_nobody) = (r#"{"scion_for":"mia"}"#, r#"{"scion_for":"ben"}"#, r#"{"order":"scion_for"}"#);
+        let (all, nothing) = ((Present::BannerWithSound, vec!["message", "response", "silent"]), (Present::Silent, Vec::new()));
+        assert_eq!(comes(for_mia), all, "this app has never said who uses it");
+
+        signed_in("mia").unwrap();
+        assert_eq!((comes(for_mia), comes(for_nobody), comes(for_ben)), (all.clone(), all.clone(), nothing.clone()));
+        // Another process, that the system started for the push.
+        whom::another_process();
+        assert_eq!((comes(for_mia), comes(for_ben)), (all.clone(), nothing.clone()));
+        // Ben cannot come in while her things are here.
+        assert!(matches!(signed_in("ben"), Err(Failure::Blocked(why)) if why.contains("signed_out()")));
+        assert_eq!(comes(for_mia), all);
+
+        whom::nobody().unwrap();
+        whom::another_process();
+        let named = Arc::new(StdMutex::new(Vec::new()));
+        let names = Arc::clone(&named);
+        on_misdirected(move |name| names.lock().unwrap().push(name.to_owned()));
+        assert_eq!((comes(for_mia), comes(for_nobody)), (nothing.clone(), all.clone()), "nobody is signed in");
+        assert_eq!(*named.lock().unwrap(), ["mia"; 3], "once for each");
+        signed_in("ben").unwrap();
+        assert_eq!((comes(for_mia), comes(for_ben)), (nothing, all));
+        assert!(unfinished().is_empty() && signed_in("").is_err());
+
+        whom::another_process();
         reset();
         kept::another_process(None);
         std::fs::remove_dir_all(folder).unwrap();

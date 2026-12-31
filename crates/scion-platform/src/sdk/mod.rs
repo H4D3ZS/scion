@@ -13,6 +13,8 @@ pub mod haptics;
 pub mod permissions;
 #[cfg(feature = "sdk-notifications")]
 pub mod push;
+#[cfg(feature = "sdk-notifications")]
+pub mod notifications;
 #[cfg(feature = "sdk-background-push")]
 pub mod background_push;
 #[cfg(feature = "sdk-secure-store")]

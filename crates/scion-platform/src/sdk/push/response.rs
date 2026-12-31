@@ -136,6 +136,10 @@ fn run<T: Copy + Send + 'static>(
 /// Host only: gives `response` to the app's handler and says once when it is done.
 #[doc(hidden)]
 pub fn run_response(mut response: Response, done: impl FnOnce() + Send + 'static) {
+    if super::drop_misdirected(&response.payload_json) {
+        super::settle(&response.key);
+        return done();
+    }
     kept::write_down(&mut response);
     let Some(handler) = super::response_handler() else {
         // What was typed waits for whoever listens, however long. Anything else is of no use after some minutes.
@@ -177,6 +181,9 @@ pub fn run_background(payload_json: String, done: impl FnOnce(Fetched) + Send + 
 }
 
 fn run_background_within(limit: Duration, payload_json: String, done: impl FnOnce(Fetched) + Send + 'static) {
+    if super::drop_misdirected(&payload_json) {
+        return done(Fetched::Nothing);
+    }
     let Some(handler) = super::background_handler() else {
         return done(Fetched::Nothing);
     };
