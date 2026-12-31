@@ -6,6 +6,7 @@ use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
+use scion_core::secrets::names_a_secret;
 use scion_platform::http::HttpMethod;
 use scion_platform::plugin_bridge::{DEADLINE_MS, Flow, native_name};
 
@@ -703,10 +704,12 @@ fn typed_method(name: &str, signature: &Signature, types: &mut String, operation
     if signature.returns.is_empty() {
         return;
     }
+    let secrets = signature.returns.iter().filter(|field| names_a_secret(&field.name)).count();
+    let debug = if secrets == 0 { "Debug, " } else { "" };
     let noun = if signature.stream { "One event of" } else { "What is answered by" };
     let _ = write!(
         types,
-        "\n/// {noun} `{name}`.\n#[derive(Clone, Debug, PartialEq)]\npub struct {answer} {{\n"
+        "\n/// {noun} `{name}`.\n#[derive(Clone, {debug}PartialEq)]\npub struct {answer} {{\n"
     );
     let mut reads = String::new();
     for field in &signature.returns {
@@ -719,6 +722,17 @@ fn typed_method(name: &str, signature: &Signature, types: &mut String, operation
         types,
         "}}\n\nimpl {answer} {{\n    fn read(reply: Value) -> Result<Self, NativeFailure> {{\n        Ok(Self {{\n{reads}        }})\n    }}\n}}\n"
     );
+    if secrets > 0 {
+        let mut shown = String::new();
+        for field in &signature.returns {
+            let value = if names_a_secret(&field.name) { "&\"[redacted]\"".to_owned() } else { format!("&self.{}", field.name) };
+            let _ = write!(shown, ".field(\"{}\", {value})", field.name);
+        }
+        let _ = write!(
+            types,
+            "\n/// Without what must not be in a log.\nimpl std::fmt::Debug for {answer} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        f.debug_struct(\"{answer}\"){shown}.finish()\n    }}\n}}\n"
+        );
+    }
 }
 
 /// The type of an argument, which is borrowed.

@@ -225,6 +225,12 @@ fn a_typed_plugin_has_typed_functions() {
     ] {
         assert!(power.contains(expected), "{expected}");
     }
+    // Whoever has the token of a Live Activity can write to it, so it is in no log.
+    let tokens = lib("live-activities");
+    let event = &tokens[tokens.find("pub struct TokensEvent").unwrap() - 40..];
+    assert!(event.contains("#[derive(Clone, PartialEq)]"), "{}", &event[..200]);
+    assert!(event.contains(r#"f.debug_struct("TokensEvent").field("token", &"[redacted]").finish()"#));
+    assert!(power.contains("#[derive(Clone, Debug, PartialEq)]\npub struct BatteryStateReply"), "an answer without a secret shows itself");
     // A purchase waits for a person, and there is a way to finish it.
     let store = lib("storekit2");
     for expected in [

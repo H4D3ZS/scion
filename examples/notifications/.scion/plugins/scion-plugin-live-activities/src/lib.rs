@@ -73,7 +73,7 @@ impl RunningReply {
 }
 
 /// One event of `tokens`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TokensEvent {
     /// `token`.
     pub token: String,
@@ -84,6 +84,13 @@ impl TokensEvent {
         Ok(Self {
             token: wire::field(&reply, "token")?,
         })
+    }
+}
+
+/// Without what must not be in a log.
+impl std::fmt::Debug for TokensEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokensEvent").field("token", &"[redacted]").finish()
     }
 }
 
