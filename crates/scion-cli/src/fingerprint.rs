@@ -323,7 +323,7 @@ fn workspace_root(root: &Path) -> PathBuf {
 /// # Errors
 /// When the lockfile does not have what a manifest asks for: the fingerprint would be of another app than the one that is built.
 #[allow(clippy::type_complexity)]
-fn local_crates(root: &Path, package: &str) -> Result<Option<(PathBuf, BTreeMap<String, PathBuf>)>, String> {
+pub(crate) fn local_crates(root: &Path, package: &str) -> Result<Option<(PathBuf, BTreeMap<String, PathBuf>)>, String> {
     let output = crate::lockfile::cargo().args(["metadata", "--offline", "--format-version", "1"]).current_dir(root).output();
     let Ok(output) = output else { return Ok(None) };
     if crate::lockfile::is_stale(&String::from_utf8_lossy(&output.stderr)) {

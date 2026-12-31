@@ -89,6 +89,8 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   it, also with `scion ship --stage` where Gradle is installed.
 - Gradle loads nothing without a SHA-256: Scion has the list for its Android plugin on macOS, Linux and Windows, and
   `verification-metadata.xml` has what the app's libraries bring. A rule in it that trusts something is refused.
+- **Breaking**: an app that depends on a plugin with a native half and does not name it in `scion.toml` is refused. It was built without
+  that half.
 - A build names what the app's table in `scion.toml` leaves out of a plugin's; `without = [..]` says that it is meant.
 - A finished package without the class of a plugin does not ship.
 - A call that the app stopped before it began does nothing and is `not_executed`, on Android too.

@@ -90,6 +90,7 @@ stops it with file and line, and so does a missing tool, by name.
 - `[plugins.<name>.ios.info_plist]` and the like in `scion.toml` stand in the place of the plugin's own table, so that
   an app can leave something out. Each build names what is left out; `without = ["CAMERA"]` under `[plugins.<name>]`
   says that it is meant.
+- A plugin is named in `scion.toml`, which `scion plugin new` and `add` do. One that is only a dependency in `Cargo.toml` is refused.
 - An unknown key in `scion-plugin.toml`, a source that no build takes (`.metal`, `.s`, `.cpp` on Android) and a half
   that `native` does not name are errors. A finished package without a plugin's class does not ship.
 - `[ios] frameworks` are linked weakly: say `if #available` before you use what is newer than iOS 15.

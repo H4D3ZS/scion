@@ -73,7 +73,7 @@ key, beside `aps`. **A link only navigates.** Anybody can send one: it must neve
 | | iOS | Android |
 |---|---|---|
 | Service | Apple's, part of the system | Firebase, with `plugins/fcm`: `scion_plugin_fcm::install()` in `on_launch` |
-| Set up | Push Notifications on for the app ID, and a profile made after that | `[android] google_services = "google-services.json"` |
+| Set up | Push Notifications on for the app ID, and a profile made after that | `[android] google_services = "google-services.json"` and `[plugins.fcm] path = "<scion>/plugins/fcm"` in `scion.toml`, and `scion plugin lock` once: it is a Maven library |
 | Token | `push::device_token().await` | the same |
 
 - **Send the token to the server at every launch**, with its `service`: Apple has two, and a token is good for one.

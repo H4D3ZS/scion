@@ -855,6 +855,7 @@ impl RegisteredPlugin {
 /// later is left out the same way, and iOS ends an app that touches the microphone without its text.
 pub(crate) fn left_out_by_app(project_root: &Path, package: &str, phone: &str) -> Result<Vec<String>, String> {
     let member = workspace_packages(project_root).remove(package).filter(|dir| dir.canonicalize().ok() != project_root.canonicalize().ok());
+    refuse_unregistered(project_root, member.as_deref().unwrap_or(project_root), package, phone)?;
     let mut notes = Vec::new();
     for root in [Some(project_root), member.as_deref()].into_iter().flatten() {
         for plugin in load_registered_plugins(root)? {
@@ -875,6 +876,28 @@ pub(crate) fn left_out_by_app(project_root: &Path, package: &str, phone: &str) -
         }
     }
     Ok(notes)
+}
+
+/// Refuses an app that depends on a plugin with a native half for `phone` and does not name it in `scion.toml`. Cargo compiles
+/// the Rust half of such a one, and no build would take the other: every method of it is blocked on the phone.
+fn refuse_unregistered(project_root: &Path, app: &Path, package: &str, phone: &str) -> Result<(), String> {
+    // Without a lockfile that fits there is no answer, and no build either.
+    let Some((_, crates)) = crate::fingerprint::local_crates(project_root, package).ok().flatten() else { return Ok(()) };
+    let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let known: Vec<PathBuf> = app_plugin_crates(project_root, package)?.iter().map(|(dir, _)| real(dir)).collect();
+    for dir in crates.values().filter(|dir| has_native_half(dir, phone) && !known.contains(&real(dir))) {
+        let name = read_manifest(&dir.join("scion-plugin.toml"))?.name;
+        if name == crate::android_adapters::BUILT_IN {
+            continue;
+        }
+        let slug = name.strip_prefix("scion-plugin-").unwrap_or(&name);
+        return Err(format!(
+            "{package} depends on {name}, and its native half would be left out of the app, because scion.toml does not name it. Write \
+             there: [plugins.{slug}] with path = \"{}\"",
+            relative_path(&real(app), &real(dir))
+        ));
+    }
+    Ok(())
 }
 
 fn load_registered_plugins(project_root: &Path) -> Result<Vec<RegisteredPlugin>, String> {
@@ -2208,6 +2231,33 @@ mod tests {
         registered("without = [\"NSMicrophoneUsageDescription\"]");
         assert_eq!(left_out("ios"), Vec::<String>::new());
         assert_eq!(left_out("android").len(), 1);
+    }
+
+    /// A crate that is only a dependency compiled, and the app went without its service and its permissions.
+    #[test]
+    fn a_plugin_that_is_only_a_dependency_is_refused_until_it_is_named() {
+        let dir = crate::ship::TempDirGuard::new("unnamed_plugin").unwrap();
+        let write = |path: &str, text: &str| {
+            fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+            fs::write(dir.path().join(path), text).unwrap();
+        };
+        let package = |name: &str, needs: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n{needs}");
+        // Through a crate of the app's own, as `plugins/store` brings those of the two stores.
+        write("app/Cargo.toml", &package("app", "between = { path = \"../between\" }\n"));
+        write("between/Cargo.toml", &package("between", "scion-plugin-push = { path = \"../push\" }\n"));
+        write("push/Cargo.toml", &package("scion-plugin-push", ""));
+        for at in ["app", "between", "push"] {
+            write(&format!("{at}/src/lib.rs"), "");
+        }
+        write("push/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-push\"\nnative = [\"android\"]\n");
+        let app = dir.path().join("app");
+        crate::lockfile::bring_along(&app).unwrap();
+        let error = left_out_by_app(&app, "app", "android").unwrap_err();
+        assert!(error.contains("app depends on scion-plugin-push") && error.ends_with("[plugins.push] with path = \"../push\""), "{error}");
+        assert_eq!(left_out_by_app(&app, "app", "ios"), Ok(Vec::new()), "it has no half for iOS");
+        write("app/scion.toml", "[plugins.push]\npath = \"../push\"\n");
+        assert_eq!(left_out_by_app(&app, "app", "android"), Ok(Vec::new()));
+        assert_eq!(app_plugin_crates(&app, "app").unwrap().len(), 1);
     }
 
     /// A key that the parser does not know was dropped, and the app went without what it asks for.

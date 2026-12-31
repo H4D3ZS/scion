@@ -13,7 +13,8 @@
 //! `on_present` while it is open, and a tap opens the `link` of the payload in the router.
 //!
 //! `[android] google_services = "google-services.json"` in `scion.toml` names the file of the Firebase project. What
-//! is in it is no secret. A **service account** is one, and belongs on a server (`scion-push-server`).
+//! is in it is no secret. `[plugins.fcm] path = ".."` there names this crate, so that a build takes its native half; `scion plugin
+//! lock` once pins Google's library. A **service account** is one, and belongs on a server (`scion-push-server`).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
