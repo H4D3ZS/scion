@@ -54,14 +54,15 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - `push::signed_in` and `only_for` on the server: a push for somebody who has signed out opens nothing and reaches no handler.
 - `background_push`, `background_tasks::carry_on` (iOS 26 shows it), `transfers` and `app_group`.
 - **Breaking**: the module `push` is two. `notifications` is what the phone shows by itself and needs no entitlement and no profile;
-  `push` is what comes from a server, and brings the other along. Both are `sdk::push` in Rust.
+  `push` is what comes from a server, and brings the other along. Both are `sdk::push` in Rust, and the first half is
+  `sdk::notifications`, too.
 - On Android, another app can no longer press a button of a notification or take one away, a button no longer ends a reminder that
   repeats, and one that a set clock went past is shown. Alarms are set again at every start, after a force stop too.
 - What the user did with a notification is on disk until the handler has returned, and given again if the process ended before
   (`Response::{key, given_before}`, `push::{unfinished, settle}`).
 - A sign-out (`signed_out()`) takes along notifications, unfinished answers, the registration for pushes, what was shared, what the
   widgets show, and transfers. New for that: `app_group::clear` and `transfers::{running, cancel_all}`. `scion check` warns about an app with
-  a gate or a sign-in that never calls it (SCION032). `push::unregister` is awaited, and a push
+  a gate or a sign-in that never calls it (SCION034). `push::unregister` is awaited, and a push
   service has a way to stop (`RemotePushProvider::stop`). `push::cancel_all` says whether it worked.
 - `transfers` and `share::share_file` work on Android, and so does what other apps share with the app (`[android] share`,
   `app_group::{on_received, received}`). The picture in the status bar is made from the app's icon.

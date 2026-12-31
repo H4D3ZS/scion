@@ -43,7 +43,7 @@ Seen in builds made before this work was put on top of the plugin and store chan
 | A button that opens the app, cold | the order's screen | passed |
 | Two pushes of one order | one group in the list | passed |
 | A local notification in five seconds; one every day | shown; `waiting: tip` | passed |
-| A picture in a local notification | iOS took the file into its store and the banner showed none | inconclusive |
+| A picture in a local notification | iOS took the file and asked for a small one, which this Simulator cannot make (below) | unsupported there |
 | A silent push | iOS started the closed app and handed it a "background fetch" without the payload: it gives that only to an app with a token | inconclusive; the way from the system's entry to the handler and back passed on a Mac (`mac_push`, catalyst) |
 | A Live Activity | the Dynamic Island, the Lock Screen card and the opened island show the Rust struct | passed |
 | The widget on the Home Screen | found in the gallery and placed; it shows the Rust struct the app wrote, and a tap opens the order, cold | passed |
@@ -64,6 +64,50 @@ Seen in builds made before this work was put on top of the plugin and store chan
 | Xcode builds a widget, a Live Activity, a share extension and a notification service for a phone, unsigned | passed | compiled |
 | Apple's compiler reads the App Intents out of the app | passed | compiled |
 | The payloads, keys and answers of both push services, for a server | passed | headless |
+
+## After the independent reading of 31 December
+
+A reviewer found 7 critical, 8 major and 7 minor faults, most of them on Android. "JVM" is the runner's own Java on a desktop JVM over
+stand-ins for Android. **No emulator and no phone has seen any of it**: `scripts/android-notifications.sh` goes through the critical ones
+in one go, and has not run.
+
+| | Fault | Held by | Tier |
+|---|---|---|---|
+| C1 | Any Android app could press a button of a notification | `Harness` "a stranger only says where to go"; `launch_jvm_tests` | JVM |
+| C2 | A button ended a reminder that repeats | "the reminder stays" | JVM |
+| C3 | The text of a button that opens the app was lost | "it has the text" | JVM |
+| C4 | A slow handler could cost the app its life, and the answer | `an_answer_is_on_disk_until_the_handler_has_returned_and_is_given_again_if_it_has_not`; `a_phone_is_told_before_it_loses_its_patience`; "given again" | headless, JVM |
+| C5 | The next account got the last one's things | `ben_finds_nothing_of_mias` (`examples/notifications/tests/sign_out.rs`): the real app, a reminder, a shown order, an order behind the sign-in, a typed answer, a widget, a shared file, a transfer that ends after the sign-out, a restored screen, and a push that comes too late, on a phone that the test plays | headless |
+| C6 | Two pushes of the same length became one | `two_messages_are_two_notifications_and_keep_their_channel` | headless |
+| C7 | A set clock swallowed what was due | "overdue is shown after", for each of five reasons | JVM |
+| M1 | "The system is told either way" was not true of a panic | the guide says what happens on each system | code-read |
+| M2 | A replaced transfer was told as ended | `only_what_the_app_means_is_heard_also_by_a_later_run` | headless |
+| M3 | iOS might never hear that transfers were dealt with | `ios_is_told_whatever_comes_first` | headless |
+| M4 | `authorize` could wait for ever | `a_question_that_was_never_shown_is_answered_too` | code-read |
+| M5 | Local notifications needed a push profile | `what_the_phone_shows_by_itself_needs_no_entitlement` | headless |
+| M6 | Tokens without end | `a_hundred_refusals_make_one_new_token_and_a_fresh_one_that_is_refused_ends_it` | headless |
+| M7 | A force stop lost the reminders | "set again"; `every_start_of_the_app_sets_its_alarms` | JVM, code-read |
+| M8 | Firebase handlers had less time than they were told | the limits in `a_phone_is_told_before_it_loses_its_patience`; both methods wait in `FcmTest` | headless, JVM |
+| m1 | An `Rc` counted from threads of the system | `Arc`, and the compiler asks for it | compiled |
+| m2 | Tokens in `Debug` | in the tests of `push-server` and of the generator | headless |
+| m3 | Line breaks in headers | `what_apple_would_refuse_is_refused_here` | headless |
+| m4 | A push while the app is open lost its channel and tag | with C6 | headless, JVM |
+| m5 | "Up to ten minutes late" | the guide names no limit; the script measures it | not executed |
+| m6 | An embedding app could not pass on silent pushes | `scion_embed_background_push`, `scion_embed_will_present` | compiled |
+| m7 | A share that failed left its files | the extension deletes them; `received` deletes what is older than an hour | compiled, headless |
+
+Ten faults of the runner, of this list and beside it, were put back into a copy of it one at a time, and the harness found each.
+
+Found beside them, and corrected: any app could end the activity with an extra of a class that is not there; two notifications whose ids have
+one hash code shared an alarm and a tap; `After` and `Every` followed a clock that was set; a push while the app is open took away the
+reminder of the same id.
+
+**New on Android**, each on the JVM: transfers against a real server (broken off, gone on, changed on the server, stopped by the system, an
+upload whose answer was lost), and the share sheet both ways, with what a hostile sender could try: a path of this app, a path for a name, a
+file without an end.
+
+**The picture of a notification**: iOS takes it, stores it and asks for a small one, and this Simulator answers "No extension found for
+com.apple.private.quicklook.notification". What draws it is not part of that runtime. On a phone: *not executed*.
 
 ## Not done, and why
 

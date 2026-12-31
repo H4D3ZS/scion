@@ -15,7 +15,7 @@ scion add background-tasks     # a refresh, a clean-up, work that goes on after 
 scion add transfers            # downloads and uploads that go on with the app closed
 ```
 
-Both are `sdk::push` in Rust. An app with `notifications` alone needs no provisioning profile with push, and `device_token` says
+Both are `sdk::push` in Rust; `sdk::notifications` is the first half of it by its own name. An app with `notifications` alone needs no provisioning profile with push, and `device_token` says
 *blocked* there. An app without either has none of it: no entitlement, no permission, no receiver, and none of the methods that Apple asks
 about. (Every Android app has the same small runner, and with it a class that nothing starts.)
 
