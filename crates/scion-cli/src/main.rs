@@ -14,10 +14,12 @@ use scion_cli::docs::{
 use scion_cli::doctor::run_doctor_in;
 use scion_cli::mcp::McpServer;
 use scion_cli::project_docs::write_project_docs;
+use scion_cli::receipts::ReceiptStore;
 use scion_cli::paths::shared_target_dir;
 use scion_cli::scaffold::{
     Architecture, ScionSource, scaffold_project_with_architecture, scaffold_project_with_template,
 };
+use scion_cli::sdlc::Methodology;
 use scion_cli::templates::Template;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::skills::{
@@ -410,7 +412,7 @@ fn cmd_new(args: &[String]) -> ExitCode {
         return cmd_new_part(kind, &args[1..]);
     }
     let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: scion new <name> [--dir <parent>] [--scion-path <framework-dir>] [--template <blank|commerce|social|dashboard>] [--architecture <starter|standard|enterprise|fullstack>] [--with-skills]");
+        eprintln!("usage: scion new <name> [--dir <parent>] [--scion-path <framework-dir>] [--template <blank|commerce|social|dashboard>] [--architecture <starter|standard|enterprise|fullstack>] [--methodology <waterfall|agile|scrum|kanban|hybrid|devops>] [--with-skills]");
         return ExitCode::FAILURE;
     };
     let parent = flag_value(args, "--dir")
@@ -457,6 +459,13 @@ fn cmd_new(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let methodology = match flag_value(args, "--methodology").as_deref().map(Methodology::parse).transpose() {
+        Ok(methodology) => methodology,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let created = match architecture {
         Some(architecture) => scaffold_project_with_architecture(&parent, name, &source, architecture),
         None => scaffold_project_with_template(&parent, name, &source, template),
@@ -471,6 +480,18 @@ fn cmd_new(args: &[String]) -> ExitCode {
             );
             for f in &res.files {
                 println!("  + {f}");
+            }
+            if let Some(methodology) = methodology {
+                match scion_cli::sdlc::begin(&res.root, methodology) {
+                    Ok(files) => files.iter().for_each(|file| println!("  + {file}")),
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                if let Some(next) = scion_cli::sdlc::judge(&res.root, &ReceiptStore::default()).and_then(|judged| judged.next) {
+                    println!("Next: {next}");
+                }
             }
             if has_flag(args, "--with-skills") {
                 match install_skills(&res.root, &[SkillTarget::Claude, SkillTarget::Agents]) {

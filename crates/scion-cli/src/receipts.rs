@@ -30,8 +30,9 @@ use crate::paths::scion_home;
 use crate::sdlc;
 
 const USAGE: &str = "usage: scion knowledge receipt \"<module::test_name>\"... [--features <list>] [--root <dir>] [--json]
-Runs each test on the current commit and stores what the harness reported. `STORY-0001/C1` instead of a test runs the
-one that criterion names, and `STORY-0001` those of all its criteria; what came out is written to docs/sdlc/acceptance.";
+Runs each test on the current commit and stores what the harness reported. `STORY-0001/C1` instead of a test stands for the one
+that criterion names, `STORY-0001` for all of its criteria and `REL-0001` for those of every story in the release. Such a
+receipt is of the files as they are, committed or not.";
 
 /// What happened to a cited test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +133,12 @@ pub struct Receipt {
     pub recorded_unix: u64,
     /// The program that made it.
     pub tool: String,
+    /// The hash of the criterion it was run for, in the words it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion: Option<String>,
+    /// The source it ran on, if it was run for a criterion and nothing was changed meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Vec<String>>,
     /// See the [module docs](self).
     pub seal: String,
 }
@@ -230,37 +237,6 @@ fn parse_harness(stdout: &str) -> (Vec<(String, TestResult)>, u64) {
     (results, filtered)
 }
 
-/// The source of each test function and test module in `text`, attributes included.
-pub(crate) fn test_items(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < lines.len() {
-        let line = lines[at].trim_start();
-        let indent = &lines[at][..lines[at].len() - line.len()];
-        at += 1;
-        if !(line.starts_with("#[cfg(test)]") || line.starts_with("#[test]") || line.starts_with("#[tokio::test")) {
-            continue;
-        }
-        // `#[ignore]` and `#[should_panic]` can stand above it.
-        let above = lines[..at - 1].iter().rev().take_while(|line| line.trim_start().starts_with("#[")).count();
-        let start = at - 1 - above;
-        let close = format!("{indent}}}");
-        while at < lines.len() {
-            let inner = lines[at];
-            at += 1;
-            let one_line = inner.starts_with(indent)
-                && !inner[indent.len()..].starts_with([' ', '\t', '#', '/'])
-                && (inner.trim_end().ends_with(';') || inner.trim_end().ends_with('}'));
-            if inner.trim_end() == close || one_line {
-                break;
-            }
-        }
-        out.push(lines[start..at].join("\n"));
-    }
-    out
-}
-
 /// Finds the test a citation names and runs it.
 ///
 /// # Errors
@@ -294,12 +270,20 @@ pub(crate) fn run_cited(root: &Path, tests: &TestIndex, cited: &str, features: O
 
     let named: Vec<&(String, TestResult)> =
         run.results.iter().filter(|(test, _)| test.rsplit("::").next() == Some(name)).collect();
-    // Two modules can hold tests of one name; the cited file decides.
-    let in_file: Vec<TestResult> =
-        named.iter().filter(|(test, _)| test.split("::").any(|part| part == stem)).map(|(_, r)| *r).collect();
+    // Two modules can hold tests of one name; the cited file decides. Where another file of the package has one too, the
+    // module has to be the whole way to the cited file: the cited test can be left out of this build, and its namesake not.
+    let others = tests.files_with(name).iter().filter(|other| **other != file && package_dir(root, other).as_ref() == Some(&dir)).count();
+    let way = inside.trim_start_matches("src/").trim_end_matches(".rs").trim_end_matches("/mod").replace('/', "::");
+    let is_root = inside.starts_with("tests/") || ["src/lib.rs", "src/main.rs"].contains(&inside.as_str()) || inside.starts_with("src/bin/");
+    let is_cited = |test: &str| match (others, is_root) {
+        (0, _) => test.split("::").any(|part| part == stem),
+        (_, true) => test == name,
+        (_, false) => test.starts_with(&format!("{way}::")),
+    };
+    let in_file: Vec<TestResult> = named.iter().filter(|(test, _)| is_cited(test)).map(|(_, r)| *r).collect();
     let matched = match (in_file.is_empty(), named.as_slice()) {
         (false, _) => in_file,
-        (true, [only]) => vec![only.1],
+        (true, [only]) if others == 0 => vec![only.1],
         (true, _) => Vec::new(),
     };
     let outcome = if matched.contains(&TestResult::Failed) {
@@ -336,8 +320,14 @@ impl ReceiptStore {
     /// # Errors
     /// When `root` is not a git checkout, no such test exists, or the receipt cannot be written.
     pub fn issue(&self, root: &Path, cited: &str, features: Option<&str>) -> Result<Receipt, String> {
+        self.issue_for(root, cited, features, None)
+    }
+
+    /// The same for the criterion with that hash. It is of the files as they are, so it needs no commit.
+    fn issue_for(&self, root: &Path, cited: &str, features: Option<&str>, criterion: Option<&str>) -> Result<Receipt, String> {
         let root = &root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
-        let commit = head(root)?;
+        let source = criterion.map(|_| sdlc::source(root)).transpose()?;
+        let commit = if criterion.is_some() { head(root).unwrap_or_default() } else { head(root)? };
         let dirty_before = is_dirty(root)?;
         let cited_run = run_cited(root, &TestIndex::scan(root), cited, features)?;
         let run = &cited_run.run;
@@ -345,7 +335,7 @@ impl ReceiptStore {
             schema_version: 1,
             test: cited_path(cited).to_string(),
             file: cited_run.file.clone(),
-            dirty: dirty_before || is_dirty(root)? || head(root)? != commit,
+            dirty: dirty_before || is_dirty(root)? || head(root).unwrap_or_default() != commit,
             commit,
             command: run.command.clone(),
             exit_code: run.exit_code,
@@ -357,6 +347,8 @@ impl ReceiptStore {
             log_sha256: sha256_hex(run.log.as_bytes()),
             recorded_unix: now_unix(),
             tool: format!("scion {}", env!("CARGO_PKG_VERSION")),
+            criterion: criterion.map(str::to_string),
+            source: source.filter(|before| sdlc::source(root).as_ref() == Ok(before)),
             seal: String::new(),
         };
         receipt.seal = self.seal(&receipt)?;
@@ -394,27 +386,22 @@ impl ReceiptStore {
         }
     }
 
-    /// Why the run of `receipt` got as far as no test: what Cargo said was wrong. None when it ran, or when the
-    /// harness ran and left the test out.
-    pub(crate) fn why_not_built(&self, receipt: &Receipt) -> Option<String> {
+    /// Every receipt that was made here for a criterion.
+    pub(crate) fn of_criteria(&self) -> Vec<Receipt> {
+        let files = fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|entry| entry.path());
+        let receipts = files.filter(|path| path.extension().is_some_and(|x| x == "json"));
+        let receipts = receipts.filter_map(|path| serde_json::from_slice::<Receipt>(&fs::read(path).ok()?).ok());
+        receipts.filter(|receipt| receipt.criterion.is_some() && self.is_sealed(receipt)).collect()
+    }
+
+    /// Why no test of `receipt` ran: what Cargo said was wrong. None when the harness ran.
+    fn why_not_built(&self, receipt: &Receipt) -> Option<String> {
         if receipt.outcome != Outcome::NotRun || receipt.exit_code == Some(0) {
             return None;
         }
         let name = format!("{}-{}.log", receipt.seal.get(..12)?, receipt.recorded_unix);
         let log = fs::read_to_string(self.dir.join(name)).unwrap_or_default();
-        let said: Vec<&str> = log.lines().filter(|line| line.starts_with("error")).take(3).collect();
-        Some(if said.is_empty() { "Cargo did not say why".to_string() } else { said.join("\n") })
-    }
-
-    /// The receipt with this seal, if it was made here.
-    pub(crate) fn by_seal(&self, seal: &str) -> Option<Receipt> {
-        let files = fs::read_dir(&self.dir).into_iter().flatten().flatten();
-        let named = files.filter(|file| {
-            let name = file.file_name().to_string_lossy().into_owned();
-            name.ends_with(".json") && name.split('-').next().is_some_and(|start| !start.is_empty() && seal.starts_with(start))
-        });
-        let mut receipts = named.filter_map(|file| serde_json::from_slice::<Receipt>(&fs::read(file.path()).ok()?).ok());
-        receipts.find(|receipt| receipt.seal == seal && self.is_sealed(receipt))
+        Some(log.lines().filter(|line| line.starts_with("error")).take(3).collect::<Vec<_>>().join("\n"))
     }
 
     /// The newest passing receipt of `cited` for `commit`, if no run of it on that commit failed.
@@ -513,25 +500,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err(USAGE.into());
     }
     let store = ReceiptStore::default();
-    // A criterion stands for the test it names.
-    let mut asked: Vec<(Option<String>, String)> = Vec::new();
-    for named in tests {
-        if sdlc::has_criteria(&named) {
-            asked.extend(sdlc::tests_of(&root, &named)?.into_iter().map(|(criterion, test)| (Some(criterion), test)));
-        } else {
-            asked.push((None, named));
-        }
+    if let [named] = &tests[..] && sdlc::is_record(named) {
+        return run_criteria(&store, &root, named, features.as_deref(), json);
     }
     let mut receipts = Vec::new();
-    for (_, test) in &asked {
+    for test in &tests {
         receipts.push(store.issue(&root, test, features.as_deref())?);
-    }
-    // After the last run: a new record is an uncommitted file, and a run beside one proves nothing.
-    let mut written = Vec::new();
-    for ((criterion, _), receipt) in asked.iter().zip(&receipts) {
-        if let Some(criterion) = criterion {
-            written.push((criterion, sdlc::write_result(&root, &store, criterion, receipt)?));
-        }
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&receipts)?);
@@ -540,9 +514,6 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             println!("{:?}  {}  {} passed, {} failed, {} ignored", r.outcome, r.test, r.passed, r.failed, r.ignored);
             println!("  commit {}{}  {}", &r.commit[..12], if r.dirty { " with uncommitted changes" } else { "" }, r.command.join(" "));
         }
-    }
-    for (criterion, file) in written {
-        eprintln!("{criterion}: {file}. Commit it");
     }
     let bad = receipts.iter().filter(|r| r.outcome != Outcome::Passed || r.dirty).count();
     if bad > 0 {
@@ -557,6 +528,36 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     Err(format!("inconclusive: {} passed now and failed before on this same commit", flaky.join(", ")).into())
+}
+
+/// Runs every test that the criteria of `named` name.
+fn run_criteria(store: &ReceiptStore, root: &Path, named: &str, features: Option<&str>, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut receipts, mut wrong) = (Vec::new(), 0);
+    for (id, criterion, test) in sdlc::tests_of(root, named)? {
+        let receipt = store.issue_for(root, &test, features, Some(&criterion))?;
+        let same = |other: &Receipt| other.criterion == receipt.criterion && other.source == receipt.source && other.outcome != receipt.outcome;
+        let said = match receipt.outcome {
+            _ if receipt.source.is_none() => "not executed: the files were changed while it ran, so run it again".to_string(),
+            Outcome::NotRun => match store.why_not_built(&receipt) {
+                Some(why) => format!("not executed: it was not built\n{why}"),
+                None => "not executed: the harness left it out, as it does with one that is ignored or not compiled for this computer".to_string(),
+            },
+            _ if store.of_criteria().iter().any(|other| other.outcome != Outcome::NotRun && same(other)) => {
+                "inconclusive: it passed and it failed on this source. Find out why: only a change of the source settles it".to_string()
+            }
+            Outcome::Passed => "passed".to_string(),
+            Outcome::Failed => "failed".to_string(),
+        };
+        wrong += usize::from(said != "passed");
+        if !json {
+            println!("{id}  {test}  {said}");
+        }
+        receipts.push(receipt);
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&receipts)?);
+    }
+    if wrong > 0 { Err(format!("{wrong} of {} did not pass", receipts.len()).into()) } else { Ok(()) }
 }
 
 #[cfg(test)]

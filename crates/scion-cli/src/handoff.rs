@@ -60,6 +60,9 @@ pub struct Handoff {
     pub open_entries: Vec<String>,
     /// Local unverified incidents, most recent first.
     pub incidents: Vec<String>,
+    /// The stories in progress and what comes next, in a project that keeps records of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stories: Vec<String>,
     /// The one thing to do next, as given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
@@ -198,6 +201,7 @@ pub fn build(root: &Path, base: Option<&str>, objective: Option<&str>, next: Opt
         knowledge,
         open_entries,
         incidents,
+        stories: crate::sdlc::brief(root),
         next: next.map(str::to_string),
     })
 }
@@ -237,6 +241,12 @@ pub fn render(h: &Handoff) -> String {
         out.push_str("\n## Open\n");
         for o in &h.open_entries {
             let _ = writeln!(out, "- {o}");
+        }
+    }
+    if !h.stories.is_empty() {
+        out.push_str("\n## Stories in progress (docs/sdlc)\n");
+        for story in &h.stories {
+            let _ = writeln!(out, "- {story}");
         }
     }
     if !h.incidents.is_empty() {

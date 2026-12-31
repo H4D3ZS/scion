@@ -37,7 +37,8 @@ const USAGE: &str = "usage: scion knowledge search <symptom text> [--area <area>
        scion knowledge record --template
        scion knowledge record --from <draft.json> [--dry-run]
        scion knowledge receipt \"<module::test_name>\"...        run tests and keep machine-made proof
-       scion knowledge receipt STORY-0001/C1                    the same for a criterion, written as its result
+       scion knowledge receipt STORY-0001 | REL-0001            the same for every criterion of a story or a release
+       scion knowledge approval <REQ-0001|..|approvers>         write what a person signs, see docs/PROCESS.md
        scion knowledge incidents | draft <fingerprint>          what `scion diagnose --save` kept
        scion knowledge evaluate --help | proposals              judge a proposed fix in its own worktree
 Every subcommand takes --root <dir> (default: the current directory).";
@@ -1075,6 +1076,11 @@ impl TestIndex {
         }
     }
 
+    /// The files that have a test called `name`.
+    pub(crate) fn files_with(&self, name: &str) -> &[String] {
+        self.tests.get(name).map(Vec::as_slice).unwrap_or_default()
+    }
+
     /// Resolves a citation such as `storage::tests::name — why`, `web_tests::name`,
     /// `crates/x/tests/y.rs::name` or the path of a source file or script that tests.
     ///
@@ -1651,6 +1657,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     match sub {
         "receipt" => return crate::receipts::run(rest),
+        "approval" => return crate::sdlc::approval(rest),
         "incidents" | "draft" => return crate::incidents::run(sub, rest),
         "evaluate" | "proposals" => return crate::proposal::run(sub, rest),
         _ => {}

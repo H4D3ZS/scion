@@ -98,7 +98,7 @@ const OPTIONS: &[(&str, &[&str], usize)] = &[
     ("identity", &["--tolerance#", "--width#", "--json"], 0),
     ("mcp", &["--root=", "--read-only", "--allow-network", "--host=", "--port#"], 0),
     ("lock", &["--dir=", "--check", "--store"], 0),
-    ("new", &["--dir=", "--scion-path=", "--template=", "--architecture=", "--with-skills"], 1),
+    ("new", &["--dir=", "--scion-path=", "--template=", "--architecture=", "--methodology=", "--with-skills"], 1),
     ("new feature", &[], 1),
     ("new screen", &["--feature="], 1),
     ("sdk import-ios", &["--dir=", "--json"], 1),

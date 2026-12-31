@@ -1539,6 +1539,12 @@ pub fn build(request: &Request, root: Option<&Path>) -> Result<Pack, String> {
     let title: String = request.task.trim().lines().next().unwrap_or("a failure").trim_start_matches(['#', ' ']).chars().take(80).collect();
     w.add(HEADER, format!("# Scion context: {title}\nSignatures, support and recipes come from the framework source; recipes are compiled. `use scion::prelude::*;` covers every name without a path.\n"));
 
+    // What this project has in progress. Without `[sdlc]` there is nothing.
+    let stories: Vec<String> = root.map(crate::sdlc::brief).unwrap_or_default().iter().map(|line| format!("- {line}\n")).collect();
+    if !stories.is_empty() {
+        w.add_lines(HEADER, "## In progress here (docs/sdlc)", &stories, w.left);
+    }
+
     if !choice.missing.is_empty() {
         let lines: Vec<String> = choice.missing.iter().map(|m| missing_text(m)).collect();
         pack.unsupported = choice.missing.iter().map(|m| m.what.to_string()).collect();

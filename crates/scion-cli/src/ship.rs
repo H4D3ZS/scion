@@ -1268,6 +1268,13 @@ pub(crate) fn run_preflight_for(opts: &ShipOptions, native: NativeBuild) -> Resu
         Some(difference) => eprintln!("[scion ship] {difference}"),
         None => {}
     }
+    // Only of a project that keeps records and requires a release or an approval.
+    for lacks in release_record(opts) {
+        if !policy.blocks() {
+            eprintln!("[scion ship] {lacks}");
+        }
+        store_blockers.push(lacks);
+    }
     // Also for a bundle that Gradle makes and for one from the cache: it is the program that says whether the bundle is good.
     let is_bundle = opts.platform == ShipPlatform::Android && opts.android_format == AndroidFormat::Aab;
     if let Some(unpinned) = crate::bundletool::find().ok().filter(|_| is_bundle).and_then(|tool| tool.unpinned()) {
@@ -1321,6 +1328,18 @@ pub(crate) fn run_preflight_for(opts: &ShipOptions, native: NativeBuild) -> Resu
     }
 
     Ok(report)
+}
+
+/// What the project's own records lack for a release of this source (`docs/sdlc/`, SCION032 and SCION033). Empty for a
+/// project without `[sdlc]`, and for one that requires neither a release nor an approval.
+fn release_record(opts: &ShipOptions) -> Vec<String> {
+    let judged = crate::sdlc::judge(&opts.project_root, &crate::receipts::ReceiptStore::default());
+    let Some(release) = judged.and_then(|judged| judged.release) else { return Vec::new() };
+    let mut lacks = release.missing;
+    if let Some(approved) = release.version.filter(|approved| *approved != opts.version) {
+        lacks.push(format!("the release in docs/sdlc is of version {approved}, and this build is {}", opts.version));
+    }
+    lacks
 }
 
 /// Runs `scion verify` on the app being shipped, never on another one in its place.

@@ -52,6 +52,7 @@ pub fn build_app(rt: &mut Runtime) {
 | Native libraries in Swift, Objective-C, Java or Kotlin | [NATIVE_PLUGINS](docs/NATIVE_PLUGINS.md) | on a Mac and in the Simulator. No Android half has run on a device |
 | What a build loads, and what holds it | [SUPPLY_CHAIN](docs/SUPPLY_CHAIN.md) | on a Mac; a build on Linux has not run. It does not cover a stranger's pull request |
 | Tests, and the audits of every screen | [TESTING](docs/TESTING.md) | headless, and in UIKit on a Mac |
+| How a project works: stories, tests that show them, signed approvals | [PROCESS](docs/PROCESS.md) | new, to try |
 | Phones, signing and stores | [IOS_DEPLOY](docs/IOS_DEPLOY.md), [SIGNING_READINESS](docs/SIGNING_READINESS.md) | with throwaway keys |
 
 ## Measured performance

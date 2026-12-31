@@ -13,6 +13,7 @@ use scion_plugin::{PluginCatalog, PluginTier};
 
 use crate::check::LINTS;
 use crate::docs::{generate_llms_index, plugin_list};
+use crate::sdlc::STATUS_FILE;
 use crate::plugin::{
     parse_toml_scalar, parse_toml_string_array, sha256_hex, strip_toml_comment, table_header, unquote_toml_key,
 };
@@ -36,7 +37,8 @@ pub struct GeneratedDoc {
 /// Generates the documents for the Cargo project at `root` without writing them.
 pub fn generate_project_docs(root: &Path) -> Result<Vec<GeneratedDoc>, String> {
     let crates = load_crates(root)?;
-    Ok(vec![
+    let status = crate::sdlc::page(root, GENERATED).map(|contents| GeneratedDoc { file: STATUS_FILE, contents });
+    Ok([
         GeneratedDoc {
             file: ARCHITECTURE_FILE,
             contents: architecture(&crates),
@@ -45,7 +47,10 @@ pub fn generate_project_docs(root: &Path) -> Result<Vec<GeneratedDoc>, String> {
             file: LLMS_FILE,
             contents: llms(&crates),
         },
-    ])
+    ]
+    .into_iter()
+    .chain(status)
+    .collect())
 }
 
 /// Writes the documents for the project at `root`, returning the paths of those that changed.
@@ -73,8 +78,8 @@ pub fn write_project_docs(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// generated it; in the Scion repository itself, both must be there.
 pub fn stale_project_docs(root: &Path) -> Result<Vec<&'static str>, String> {
     let required = root.join("crates/scion-core").is_dir();
-    let is_managed = |file: &str| required || is_generated(&root.join(file));
-    if ![ARCHITECTURE_FILE, LLMS_FILE].into_iter().any(is_managed) {
+    let is_managed = |file: &str| (required && file != STATUS_FILE) || is_generated(&root.join(file));
+    if ![ARCHITECTURE_FILE, LLMS_FILE, STATUS_FILE].into_iter().any(is_managed) {
         return Ok(Vec::new());
     }
     Ok(generate_project_docs(root)?

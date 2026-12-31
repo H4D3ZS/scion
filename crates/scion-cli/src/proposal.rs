@@ -24,7 +24,7 @@ use crate::go::sha256_hex;
 use crate::incidents::{now_unix, write_json};
 use crate::knowledge::TestIndex;
 use crate::paths::scion_home;
-use crate::receipts::{Outcome, ReceiptStore, TestResult, TestRun, git, package_dir, run_cargo, run_cited, test_items};
+use crate::receipts::{Outcome, ReceiptStore, TestResult, TestRun, git, package_dir, run_cargo, run_cited};
 
 const USAGE: &str = "usage: scion knowledge evaluate --base <commit> (--branch <ref> | --patch <file>) --test <module::test_name>...
                                [--features <list>] [--root <dir>] [--json]
@@ -231,6 +231,37 @@ fn changes(tree: &EvalTree, base: &str) -> Result<Vec<Change>, String> {
 fn judge_hashes(tree: &EvalTree, files: &[String]) -> BTreeMap<String, String> {
     let hash = |f: &String| fs::read(tree.path.join(f)).map_or_else(|_| "missing".to_string(), |b| sha256_hex(&b));
     files.iter().map(|f| (f.clone(), hash(f))).collect()
+}
+
+/// The source of each test function and test module in `text`, attributes included.
+fn test_items(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at].trim_start();
+        let indent = &lines[at][..lines[at].len() - line.len()];
+        at += 1;
+        if !(line.starts_with("#[cfg(test)]") || line.starts_with("#[test]") || line.starts_with("#[tokio::test")) {
+            continue;
+        }
+        // `#[ignore]` and `#[should_panic]` can stand above it.
+        let above = lines[..at - 1].iter().rev().take_while(|line| line.trim_start().starts_with("#[")).count();
+        let start = at - 1 - above;
+        let close = format!("{indent}}}");
+        while at < lines.len() {
+            let inner = lines[at];
+            at += 1;
+            let one_line = inner.starts_with(indent)
+                && !inner[indent.len()..].starts_with([' ', '\t', '#', '/'])
+                && (inner.trim_end().ends_with(';') || inner.trim_end().ends_with('}'));
+            if inner.trim_end() == close || one_line {
+                break;
+            }
+        }
+        out.push(lines[start..at].join("\n"));
+    }
+    out
 }
 
 /// The code blocks in the doc comments of `text`, each with its opening fence. Rustdoc runs them as tests.

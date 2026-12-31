@@ -1,24 +1,24 @@
 # How your project works: records a tool can check
 
-> **To try, not to rely on, 31 December 2026.** An independent reading found five ways to make an approval look present without the key of anybody on
-> the list, and five to make a criterion look tested. The signature itself holds. It is being corrected, and this note goes when a second reader has said yes.
+> **New on 31 December 2026, to try and not to rely on.** Somebody who had not written it found ten ways around the first version, and it was
+> built again. Until a second reader has said yes, do not let an approval here decide about anything that matters.
 
 An app needs none of this. Without `[sdlc]` in `scion.toml` there is no file, no rule and no line in the output.
 
 With it, you write down what you would write down anyway, as short text files in `docs/sdlc/`, and `scion check` says
-where a file claims more than there is behind it. Work that is not finished is never an error. `done` with nothing
-to show for it is.
+where one claims more than there is behind it. Work that is not finished is never an error.
+
+Two things nobody writes, because whoever writes them could make them up: **that a test passed**, which the computer that ran it knows, and
+**that something is approved**, which is a signature.
 
 ## Start
 
-Two lines in `scion.toml`:
-
-```toml
-[sdlc]
-methodology = "agile"
+```sh
+scion new demo --methodology agile
+cd demo && git init && git add -A && git commit -m "The start"
 ```
 
-And one file, `docs/sdlc/stories/STORY-0001.toml`:
+There is one story, `docs/sdlc/stories/STORY-0001.toml`, about something the new app does already:
 
 ```toml
 title = "Tapping the button on Home counts"
@@ -30,87 +30,108 @@ text = "One tap adds one"
 test = "app::the_home_counter_counts"
 ```
 
-The name of the file is its id. Who wrote it and when is in Git. When the story is finished:
+The name of the file is its id. Run the test, set `state = "done"`, commit:
 
 ```sh
-scion knowledge receipt STORY-0001/C1   # runs the test on this commit and writes the result
+scion knowledge receipt STORY-0001
 ```
 
-Then set `state = "done"` and commit both. A small app can leave the results out too, with `require = ["story"]`: then
-`done` only needs a test that exists, and the check says how many criteria were *not executed*.
+**`scion check` ends its line about the records with the one thing to do next.** An app that exists already starts with two lines in
+`scion.toml`, `[sdlc]` and `methodology = "agile"`, and its first story.
 
 ## Ways of working
 
-| `methodology` | What it adds | Kinds it requires if you do not list them |
+| `methodology` | What it adds | What a person signs |
 |---|---|---|
-| `agile` | A story has criteria before it is `ready`, and a result for each before it is `done` | story, acceptance, approval |
-| `scrum` | One sprint open at a time; a closed one says what went back | and iteration |
-| `kanban` | No more stories in progress than `wip` | as agile |
-| `hybrid` | Work names a requirement that a person approved; below it, everybody is free | requirement, story, acceptance, change, release, approval |
-| `waterfall` | Phases in an order, each closed and approved before the next begins | all of them |
-| `devops` | As kanban, and a release says what will be watched | story, acceptance, change, release, approval |
+| `agile` | A story says how somebody will see that it is done | nothing |
+| `scrum` | A story in progress belongs to a sprint, and one sprint is open at a time | nothing |
+| `kanban` | No more stories in progress than `wip` | nothing |
+| `hybrid` | Work names a requirement that somebody approved. Below it, everybody is free | requirements, releases |
+| `waterfall` | And phases in an order, each closed and approved before the next begins | requirements, phases, releases |
+| `devops` | As kanban, and a release says how to go back and what will be watched | releases |
 
-`require = ["story", "acceptance"]` replaces the last column. A kind you do not require is still checked when you use it.
+`signed = ["release"]` in `[sdlc]` replaces the last column: some of `requirement`, `iteration` and `release`. Until somebody may approve, what waits
+for a signature is listed as *open* and holds nothing up.
 
 ## The files
 
-Every record can also have `owner`, `body` (a longer text beside it), `external` (its id in another tool) and
-`supersedes` (the record that this one replaces). Keys in *italics* are optional.
-
-| File | Keys |
+| File | Keys, those that can be left out in brackets |
 |---|---|
-| `requirements/REQ-0001.toml` | `title`, *`statement`, `source`, `state` (draft, withdrawn)*, `[[criteria]]` |
-| `stories/STORY-0001.toml` | `title`, `state` (draft, ready, in-progress, done, dropped), *`type`, `requirement`, `iteration`, `rank`, `tasks`, `reason`*, `[[criteria]]` |
-| `decisions/ADR-0001.toml` | `title`, `decision`, *`context`, `consequences`, `rejected`, `requirement`* |
-| `iterations/ITER-0001.toml` | `title`, `state` (planned, open, closed), `order`, *`starts`, `ends`*, `[[returned]]` with `story` and `reason` |
-| `acceptance/ACC-0001.toml` | `criterion`, `state`, `commit`, `tier`, *`reason`, `command`, `receipt`, `test_sha256`, `covered`, `not_covered`*, `[[evidence]]` with `path`, `sha256`, *`role`* |
-| `changes/CHG-0001.toml` | `title`, `why`, `affects`, *`commits`, `impact`*, `[[tests]]` with `test`, `now`, `lost` |
-| `releases/REL-0001.toml` | `version`, `state` (draft, candidate), and for a candidate `candidate`, `scope`, `rollback`; *`gates`, `watch`, `known_limitations`, `supported_until`* |
-| `approvals/APR-0001.toml` | `decision` (approve, reject, waive), `approver`, `because`, *`expires`, `waives`*, `[[subjects]]` with `id`, `sha256` |
+| `requirements/REQ-0001.toml` | `title` (`text`, `owner`, `state = "withdrawn"`) |
+| `iterations/ITER-0001.toml` | `title`, `state` (planned, open, closed), `order` (`text`, `owner`) |
+| `stories/STORY-0001.toml` | `title`, `state` (draft, ready, in-progress, done, dropped) (`text`, `owner`, `requirement`, `iteration`, `rank`, `reason`), and `[[criteria]]` |
+| `releases/REL-0001.toml` | `version`, `scope`: the stories in it (`text`, `owner`, `rollback`: what to go back to, `watch`) |
 
-## Results
+`text` can have several lines between `"""`. A record is complete in itself: it names other records and never a text beside it. Decisions about the
+architecture stay what they are, a page of Markdown where you like it.
 
-A result has one of six states: `passed`, `failed`, `unsupported`, `not-executed`, `blocked`, `inconclusive`. All but
-the first need a `reason`. `scion check` counts all six, one for each criterion, and a criterion without a result is *not executed*.
+## Criteria
 
-A criterion says how it is shown:
+A criterion has an `id`, a `text` and one line that shows it:
 
-- **`test = "module::name"`**: the receipt of a run on that commit. `scion knowledge receipt` writes the record.
-- **`observe = "/scenarios/0/node_count"` and `control = "the same without --screen"`**: a value in a JSON report
-  that has to be another one in the control run. Use it for every new option: a test can be green for an option that does nothing.
-- **neither**: a person looked. Name the `[[evidence]]`, or say in `reason` who looked at what.
+- **`test = "module::name"`**. You can name a test before you write it. **A test that would pass without the thing shows nothing: take the thing away once and see it fail.**
+  For an option that means a run without it, and for "every screen" a test that counts the screens.
+- **`seen = "Ana, on an iPhone 17"`** for what only a person can see. It is counted apart from what a test showed, and where your way of working asks for signatures it counts once
+  the story is signed.
+- **`blocked = "no phone here"`** or **`unsupported = "Android has no such thing"`**. Neither is a pass, and a release does not go out with one: take the criterion out of
+  the story and say why in `text`.
 
-`scope = "route"` with `of = 26` makes the size of the claim part of it: `covered` has to list all 26. `tier = "phone"` says how
-near to a phone it has to be seen: code-read, compiled, headless, catalyst, simulator, emulator, phone.
-
-A result is about a commit. Later the source moves on, and the check says how many passes are for an earlier one. After a
-squash or a rebase the commit is gone from the history, and the criterion counts as not executed until it is run again.
+`scion check` counts what came out in six states: passed, failed, unsupported, not executed, blocked, inconclusive. A pass is of the criterion in these words, of that
+test, and of the source as it is: the files of the project and of every package beside it, committed or not. Change one and it is *not executed* again. On
+another computer it is *not executed* until somebody runs it there. A test that passed and failed on one source is *inconclusive*, and running it again
+does not settle that.
 
 ## Approvals
 
-`approved` is never written. A person signs, and the check computes it.
+`docs/sdlc/approvals/` is a chain of signed entries. The program writes them, people sign them.
 
-1. The people who may approve are in `docs/sdlc/approvers`, one line each: a name and the public key.
-2. Somebody writes `approvals/APR-0001.toml` with the id and the SHA-256 (`shasum -a 256 <file>`) of what is approved.
-3. The approver signs that file with a key that only they have, best one that asks for a touch or a passphrase:
+**Who may approve** is the first entry. You need a key that only you have, best one that asks for a touch or a passphrase
+(`ssh-keygen -t ed25519-sk`). The program is given the public half and never asks for the other:
 
 ```sh
-ssh-keygen -Y sign -n scion-approval -f <your key> docs/sdlc/approvals/APR-0001.toml
+scion knowledge approval approvers --add ana --key ~/.ssh/approve.pub
 ```
 
-Any later edit of the approved file or of the approval takes the approval away. A change of the list of approvers needs a signature of
-somebody who was in the list before. With two or more approvers, nobody approves a record that names them as `owner`. Put
-`docs/sdlc/approvals/* -text` in `.gitattributes`, or Git on Windows changes the line ends and with them what was signed.
+It writes the entry and prints the line that signs it, `ssh-keygen -Y sign -n scion-approval -f <key> <file>`. **Commit the entry and its `.sig`.**
+From then on work waits for what your way of working asks for.
 
-What waits for a signature is listed as *open*. It fails the check only when `approval` is in `require` and work goes on
-without it.
+**To approve something:** `scion knowledge approval REQ-0001`, and sign. The entry has the hash of the record with everything it refers to, so an edit ends the approval, and
+approving a release approves the text of each story in it and the requirement of each.
 
-This shows that something was changed. It does not stop somebody with a shell on your computer: keep the keys of the store where
-an upload needs a second person.
+- **Take it back, or a signature by mistake:** sign the opposite, `--reject --because "..."`, or approve what is right now. The last word counts. Nothing is ever deleted.
+- **Somebody comes or goes:** `approvers --add` or `--remove`, signed by somebody in the list. What they approved before stays approved.
+- **Two people sign on two branches:** nothing to do. The next entry names both. If they said different things about one text, it is *open*, and the line says who has to sign again.
+- **With two or more people** nobody's approval counts for a record that names them as `owner`.
+- **"Git had this signature and it is gone"** or **"this comes after ..., which is not here":** somebody deleted an entry, or a merge lost it. Bring the file back from Git,
+  `git log --full-history -- docs/sdlc/approvals` shows where it was.
 
-## What the check does not see
+## A build for a store
 
-- Whether a requirement is the right one, or a criterion says what it means.
-- A test that passes and asserts too little. `observe` helps, a second reader helps more.
-- A decision that nobody wrote down.
-- A receipt made on another computer. It says how many results rest on one; let your CI run those tests again.
+Where releases are signed, `scion ship` builds for a store only what somebody approved: this version, this source, every story in `scope` done and every criterion passed here.
+A build that is not for a store says what is missing and goes on. The ordinary way is a build server that has the repository, with its whole history, and nothing else:
+
+```sh
+# you, on a clean commit
+scion knowledge approval REL-0001        # and sign, commit, push
+# the server
+scion knowledge receipt REL-0001         # runs every test of every story in the release
+scion ship --platform ios --upload
+```
+
+"The computer that ran the tests" and the one that ships are then the same. Writing and signing records does not change the source; changing anything else does.
+
+## Who goes on with the work
+
+`scion docs --write` lists all of it in `docs/sdlc/STATUS.md`. `scion handoff` and `scion docs --task` name the stories in progress and what is next.
+
+## What this does not do
+
+- It does not know whether a requirement is the right one, or was read before it was signed.
+- It does not stop somebody who can rewrite the history of the repository, or who has a shell on the computer that checks. It shows what was changed. Keep the keys of the store
+  where an upload needs a second person.
+- Whoever can push can block: a list of approvers from somebody who is in none, or who was taken off, lets nobody approve until its commit is taken out of the
+  history. It never lets anybody in. Let `scion check` run before a branch is merged.
+- The very first list of approvers is believed, because nothing comes before it. Look at who is in it: `scion check` names them. A copy of the project in
+  another directory begins with a list of its own. Make the first list once, on the main branch: two first lists exclude each other.
+- It is switched off by an edit of `scion.toml`, as a build script is by an edit of the script. That is a line in a diff that somebody has to read.
+- "The source as it is" is what Git has or would take, and the packages that a `path` in a `Cargo.toml` names. A file that Git ignores is not seen.

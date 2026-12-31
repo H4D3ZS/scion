@@ -1,25 +1,23 @@
-//! What is wrong with the records of a project. The rule behind all of these: a record that claims more than there
-//! is behind it is an error, and work that is not finished is not.
+//! What is wrong with the records of a project. The rule behind all of these: a record that claims more than there is behind it is
+//! an error, and work that is not finished is not.
+//!
+//! No record says that a test passed. That is a receipt, sealed on the computer that ran it, and it is of one criterion as it
+//! is worded, one test and one source. On another computer the criterion is *not executed* until somebody runs it there.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::approvals::{self, Approvals};
-use super::{APPROVERS, HOW_TO_SIGN, Keys, Kind, Methodology, Record, Records, SDLC_DIR, Settings, list, text};
+use super::chain::{self, Chain, Word};
+use super::text::{Keys, list, text};
+use super::{Kind, Methodology, Record, Records, SDLC_DIR, Settings, number, source};
 use crate::go::sha256_hex;
 use crate::knowledge::TestIndex;
-use crate::receipts::{Outcome, ReceiptStore, Standing, git, test_items};
+use crate::receipts::{Outcome, Receipt, ReceiptStore, git};
 
 /// What can come out for a criterion. There is no seventh, and only the first is a pass.
-pub(super) const STATES: [&str; 6] = ["passed", "failed", "unsupported", "not-executed", "blocked", "inconclusive"];
+const STATES: [&str; 6] = ["passed", "failed", "unsupported", "not executed", "blocked", "inconclusive"];
 const PASSED: usize = 0;
 const NOT_EXECUTED: usize = 3;
-const INCONCLUSIVE: usize = 5;
-
-/// How far a result is from a phone in somebody's hand.
-const TIERS: [&str; 7] = ["code-read", "compiled", "headless", "catalyst", "simulator", "emulator", "phone"];
 
 /// Something wrong with a record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +52,21 @@ pub struct Judgement {
     pub records: Line,
     /// Who has approved, and what is open.
     pub approvals: Line,
+    /// The one thing to do now, as a sentence. None while something is wrong: that comes first.
+    pub next: Option<String>,
+    /// The stories that are in progress, each with what it still lacks.
+    pub working: Vec<String>,
+    /// What a build for a store waits for. None in a project where nobody signs a release.
+    pub release: Option<Release>,
+}
+
+/// The release that the source as it is now belongs to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Release {
+    /// Its version, if there is one.
+    pub version: Option<String>,
+    /// What it lacks, each with how to put it right.
+    pub missing: Vec<String>,
 }
 
 /// Judges the records of the project at `root`, with the receipts in `store`. `None` for a project that has
@@ -63,118 +76,96 @@ pub fn judge(root: &Path, store: &ReceiptStore) -> Option<Judgement> {
     let records = Records::read(root);
     let settings = match Settings::read(root) {
         Ok(Some(settings)) => settings,
-        Ok(None) if records.is_empty() => return None,
+        // Without a record there is no sign that this project keeps any, and others say that its settings cannot be read.
+        Ok(None) | Err(_) if records.all.is_empty() && Settings::is_set(root) != Some(true) && !root.join(chain::DIR).is_dir() => return None,
         Ok(None) => {
-            let message = format!("{SDLC_DIR} has records, and scion.toml does not say what holds for them: add `[sdlc]` and `methodology = \"agile\"`");
+            let message = format!("{SDLC_DIR} has records, and scion.toml does not say how the project works: add `[sdlc]` and `methodology = \"agile\"`");
             return Some(unjudged(vec![message]));
         }
-        // Without a record there is no sign that this project keeps any, and others say that its settings cannot be read.
-        Err(_) if records.is_empty() && fs::read_to_string(root.join("scion.toml")).is_err() => return None,
         Err(wrong) => return Some(unjudged(wrong)),
     };
-    let history = History::new(root);
-    let mut findings: Vec<Finding> = records
-        .broken
-        .iter()
-        .map(|(file, why)| Finding { is_approval: false, file: file.clone(), message: why.clone() })
-        .collect();
-    let approvals = approvals::read(root, &records, &history);
+    let receipts = store.of_criteria();
     let mut judge = Judge {
         root,
-        store,
         records: &records,
         settings: &settings,
-        history: &history,
-        approvals: &approvals,
-        superseded: records.all.iter().flat_map(|record| record.list("supersedes")).collect(),
-        exempt: BTreeSet::new(),
-        results: BTreeMap::new(),
+        chain: Chain::read(root),
+        // Reading every file for nothing would be slow.
+        source: if receipts.is_empty() { Err("nothing was run on this computer".to_string()) } else { source(root) },
+        receipts,
         tests: None,
-        elsewhere: 0,
         findings: Vec::new(),
     };
-    judge.exempt = judge.done_before_a_switch();
-    judge.shapes();
-    judge.references();
+    for (file, why) in &records.broken {
+        judge.findings.push(Finding { is_approval: false, file: file.clone(), message: why.clone() });
+    }
+    judge.records();
     let stands = judge.criteria();
     judge.stories();
     judge.iterations();
-    judge.releases();
-    if settings.requires(Kind::Change) {
-        judge.changes();
-    }
     let open = judge.open();
-    let elsewhere = judge.elsewhere;
-    findings.append(&mut judge.findings);
-    findings.extend(approvals.findings.iter().cloned());
+    let mut findings = std::mem::take(&mut judge.findings);
+    findings.extend(std::mem::take(&mut judge.chain.findings));
     findings.sort_by(|a, b| (a.is_approval, &a.file, &a.message).cmp(&(b.is_approval, &b.file, &b.message)));
-    Some(Judgement { findings, records: records_line(&settings, &records, &history, &stands, elsewhere), approvals: approvals.line(open) })
+    let next = if findings.is_empty() { judge.next(&stands) } else { None };
+    Some(Judgement {
+        records: judge.records_line(&stands, next.as_deref()),
+        approvals: judge.approvals_line(&open),
+        working: judge.working(&stands),
+        release: judge.release(&stands),
+        next,
+        findings,
+    })
 }
 
 /// The settings say nothing, so neither can this.
 fn unjudged(wrong: Vec<String>) -> Judgement {
-    let findings = wrong.into_iter().map(|message| Finding { is_approval: false, file: "scion.toml".to_string(), message }).collect();
-    let line = || Line::NotRun("[sdlc] in scion.toml does not say how this project works".to_string());
-    Judgement { findings, records: line(), approvals: line() }
+    let why = "[sdlc] in scion.toml does not say how this project works".to_string();
+    Judgement {
+        findings: wrong.into_iter().map(|message| Finding { is_approval: false, file: "scion.toml".to_string(), message }).collect(),
+        records: Line::NotRun(why.clone()),
+        approvals: Line::NotRun(why.clone()),
+        next: None,
+        working: Vec::new(),
+        release: Some(Release { version: None, missing: vec![why] }),
+    }
 }
 
-fn records_line(settings: &Settings, records: &Records, history: &History, stands: &[Stand], elsewhere: usize) -> Line {
-    let name = settings.methodology.name();
-    if records.is_empty() {
-        return Line::Nothing(format!("{name}, and {SDLC_DIR} has no record yet"));
-    }
-    if records.of(Kind::Acceptance).next().is_some() && let Some(why) = history.trouble() {
-        return Line::NotRun(format!("{name}: whether the results are for this source cannot be told: {why}"));
-    }
-    let of = |kind: Kind, one: &str, many: &str| match records.of(kind).count() {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        n => Some(format!("{n} {many}")),
-    };
-    let kinds = [
-        of(Kind::Requirement, "requirement", "requirements"),
-        of(Kind::Decision, "decision", "decisions"),
-        of(Kind::Story, "story", "stories"),
-        of(Kind::Release, "release", "releases"),
-    ];
-    let mut said = kinds.into_iter().flatten().collect::<Vec<_>>();
-    // All six, so that nobody reads the `pass` in front of it as "everything passed".
-    let count = |state: usize| stands.iter().filter(|stand| stand.state == state).count();
-    let counts: Vec<String> = STATES.iter().enumerate().map(|(at, state)| format!("{} {}", count(at), state.replace('-', " "))).collect();
-    let criteria = if stands.len() == 1 { "criterion" } else { "criteria" };
-    said.push(format!("{} {criteria} ({})", stands.len(), counts.join(", ")));
-    let mut line = format!("{name}: {}", said.join(", "));
-    let old = stands.iter().filter(|stand| stand.state == PASSED && !stand.is_current).count();
-    if old > 0 {
-        line += &format!("; {old} passed on an earlier source, not on this one");
-    }
-    if elsewhere > 0 {
-        line += &format!("; {elsewhere} rest on a test run on another computer, which nothing here proves");
-    }
-    Line::Ran(line)
+/// What a receipt of `criterion` of the story `id` is bound to: its words and its test.
+pub(super) fn criterion_hash(id: &str, criterion: &Keys) -> String {
+    let part = |key: &str| text(criterion, key).unwrap_or_default();
+    sha256_hex(format!("{id}/{}\n{}\n{}", part("id"), part("text"), part("test")).as_bytes())
 }
 
-/// Where a criterion stands: its place in [`STATES`], and whether that was found out on this source.
-#[derive(Clone, Copy)]
+/// Where one criterion stands.
 struct Stand {
+    story: String,
+    /// `C1`.
+    id: String,
+    /// Its place in [`STATES`].
     state: usize,
-    is_current: bool,
+    /// Somebody says to have seen it, and where that is asked for has signed it. It is counted apart from what a test showed.
+    is_seen: bool,
+}
+
+impl Stand {
+    fn holds(&self) -> bool {
+        self.state == PASSED || self.is_seen
+    }
+
+    fn said(&self) -> &'static str {
+        if self.is_seen { "seen" } else { STATES[self.state] }
+    }
 }
 
 struct Judge<'a> {
     root: &'a Path,
-    store: &'a ReceiptStore,
     records: &'a Records,
     settings: &'a Settings,
-    history: &'a History<'a>,
-    approvals: &'a Approvals,
-    superseded: BTreeSet<&'a str>,
-    /// Stories that were done before the project worked this way, as a change record lists them.
-    exempt: BTreeSet<&'a str>,
-    /// The results of each criterion, oldest first.
-    results: BTreeMap<&'a str, Vec<&'a Record>>,
+    chain: Chain,
+    source: Result<Vec<String>, String>,
+    receipts: Vec<Receipt>,
     tests: Option<TestIndex>,
-    elsewhere: usize,
     findings: Vec<Finding>,
 }
 
@@ -183,233 +174,121 @@ impl<'a> Judge<'a> {
         self.findings.push(Finding { is_approval: false, file: record.file.clone(), message: message.into() });
     }
 
-    /// Records of `kind` that still count.
-    fn active(&self, kind: Kind) -> Vec<&'a Record> {
+    fn of(&self, kind: Kind) -> Vec<&'a Record> {
         let records: &'a Records = self.records;
-        records.of(kind).filter(|record| !self.superseded.contains(record.id.as_str())).collect()
+        records.of(kind).collect()
     }
 
-    fn done_before_a_switch(&self) -> BTreeSet<&'a str> {
-        let switches = self.active(Kind::Change).into_iter().map(|change| change.list("affects"));
-        switches.filter(|affects| affects.contains(&"sdlc")).flatten().filter(|id| Kind::of(id) == Some(Kind::Story)).collect()
+    fn word(&self, record: &Record) -> Word {
+        self.chain.word(&record.id, &self.records.digest(record), record.text("owner"))
     }
 
-    fn shapes(&mut self) {
-        let records: &'a Records = self.records;
-        for record in &records.all {
-            for wrong in record.misuses() {
-                self.add(record, wrong);
-            }
+    /// Whether work has to wait for the signature on `record`. While nobody may approve, and where nothing could be verified,
+    /// that is said and holds nothing up.
+    fn is_held_up(&self, record: &Record) -> bool {
+        self.settings.signed.contains(&record.kind)
+            && !self.chain.people.is_empty()
+            && self.chain.trouble.is_none()
+            && self.word(record) != Word::Approved
+    }
+
+    /// What to do for a signature on `record`: write the entry, or sign the one that is there.
+    fn how_to_sign(&self, record: &Record) -> String {
+        let digest = self.records.digest(record);
+        match self.chain.drafts.iter().find(|draft| draft.about == record.id && draft.record == digest) {
+            Some(draft) => format!("{} signs it with {}", draft.by, super::command::how_to_sign(&draft.file)),
+            None => format!("`scion knowledge approval {}` writes what to sign", record.id),
         }
     }
 
-    /// The file that has `test`, or why there is none.
-    fn test(&mut self, test: &str) -> Result<String, String> {
-        let root = self.root;
-        let found = self.tests.get_or_insert_with(|| TestIndex::scan(root)).resolve(test, root);
-        found.map_err(|why| why.replacen("regression test ", "", 1)).and_then(|file| {
-            if test.contains("::") { Ok(file) } else { Err(format!("`{test}` names a file: write `module::test_name`")) }
-        })
+    /// Whether somebody has signed the text of this story: by itself, or as a part of a release.
+    fn is_vouched(&self, story: &Record) -> bool {
+        let releases = self.records.of(Kind::Release).filter(|release| list(&release.keys, "scope").contains(&story.id.as_str()));
+        std::iter::once(story).chain(releases).any(|record| self.word(record) == Word::Approved)
     }
 
-    /// Every id, file, commit and test that a record names has to be there.
-    fn references(&mut self) {
+    /// What is wrong with each record by itself, and what it names that is not there.
+    fn records(&mut self) {
         let records: &'a Records = self.records;
         for record in &records.all {
-            let mut missing = Vec::new();
-            let mut needs = |key: &str, id: &str, kinds: &[Kind]| {
-                let kind = Kind::of(id);
-                if !kind.is_some_and(|kind| kinds.contains(&kind)) {
-                    let known: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
-                    missing.push(format!("`{key}` names `{id}`, which is not the id of a {}", known.join(" or a ")));
-                } else if records.find(id).is_none() {
-                    missing.push(format!("`{key}` names {id}, and there is no such record"));
-                }
-            };
-            for (key, kinds) in [
-                ("requirement", &[Kind::Requirement][..]),
-                ("iteration", &[Kind::Iteration]),
-                ("supersedes", &[record.kind]),
-                ("scope", &[Kind::Requirement, Kind::Story]),
-            ] {
-                record.list(key).into_iter().for_each(|id| needs(key, id, kinds));
-            }
-            record.list("affects").into_iter().filter(|id| *id != "sdlc").for_each(|id| needs("affects", id, &Kind::ALL));
-            record.tables("returned").filter_map(|keys| text(keys, "story")).for_each(|id| needs("story", id, &[Kind::Story]));
-            record.tables("subjects").filter_map(|keys| text(keys, "id")).filter(|id| *id != "approvers").for_each(|id| needs("id", id, &Kind::ALL));
-            for key in ["criterion", "gates", "waives"] {
-                for id in record.list(key).into_iter().filter(|id| records.criterion(id).is_none()) {
-                    missing.push(format!("`{key}` names {id}, and there is no such criterion"));
-                }
-            }
-            for path in record.text("body").into_iter().filter(|path| !self.is_file(path)) {
-                missing.push(format!("`body` names {path}, and there is no such file in the project"));
-            }
-            for keys in record.tables("criteria") {
-                let id = text(keys, "id").unwrap_or_default();
-                for key in ["test", "of_from"] {
-                    if let Some(Err(why)) = text(keys, key).map(|test| self.test(test)) {
-                        missing.push(format!("criterion {id}: {why}"));
+            let mut wrong = record.wrong();
+            for (key, kind) in [("requirement", Kind::Requirement), ("iteration", Kind::Iteration), ("scope", Kind::Story)] {
+                for id in record.text(key).into_iter().chain(list(&record.keys, key)) {
+                    if Kind::of(id) != Some(kind) {
+                        wrong.push(format!("`{key}` names `{id}`, which is not the id of a {}", kind.names().2));
+                    } else if records.find(id).is_none() {
+                        wrong.push(format!("`{key}` names {id}, and there is no such record"));
                     }
                 }
-                if text(keys, "tier").is_some_and(|tier| !TIERS.contains(&tier)) {
-                    missing.push(format!("criterion {id}: `tier` is one of {}", TIERS.join(", ")));
+            }
+            if record.kind == Kind::Release {
+                if list(&record.keys, "scope").is_empty() {
+                    wrong.push("a release has something in it: `scope = [\"STORY-0001\"]`".to_string());
                 }
-                if !list(keys, "observe").is_empty() && text(keys, "control").is_none() {
-                    missing.push(format!("criterion {id}: `observe` needs `control`: the run in which the same value has to be another one"));
+                if self.settings.methodology == Methodology::Devops {
+                    let missing = ["rollback", "watch"].into_iter().filter(|key| !record.keys.contains_key(*key));
+                    wrong.extend(missing.map(|key| format!("a release says how to go back and what will be watched: `{key} = ...`")));
                 }
             }
-            for why in missing {
+            for why in wrong {
                 self.add(record, why);
             }
         }
     }
 
-    fn is_file(&self, path: &str) -> bool {
-        !path.starts_with('/') && !path.split('/').any(|part| part == "..") && self.root.join(path).is_file()
+    fn test(&mut self, test: &str) -> Result<String, String> {
+        let root = self.root;
+        self.tests.get_or_insert_with(|| TestIndex::scan(root)).resolve(test, root)
     }
 
-    /// Judges every result, and says where each criterion stands that still counts.
+    /// Where each criterion stands, of all stories that were not dropped.
     fn criteria(&mut self) -> Vec<Stand> {
-        for result in self.active(Kind::Acceptance) {
-            self.results.entry(result.text("criterion").unwrap_or_default()).or_default().push(result);
-            self.result(result);
-        }
-        let holders = [self.active(Kind::Requirement), self.active(Kind::Story)].concat();
+        let wants_signature = !self.settings.signed.is_empty();
         let mut stands = Vec::new();
-        for holder in holders.into_iter().filter(|holder| !["withdrawn", "dropped"].contains(&holder.state())) {
-            for criterion in holder.tables("criteria") {
-                let id = format!("{}/{}", holder.id, text(criterion, "id").unwrap_or_default());
-                stands.push(self.stand(&id, criterion));
+        for story in self.of(Kind::Story).into_iter().filter(|story| story.state() != "dropped") {
+            for criterion in &story.criteria {
+                let id = text(criterion, "id").unwrap_or_default().to_string();
+                let is_seen = criterion.contains_key("seen") && (!wants_signature || self.is_vouched(story));
+                let hash = criterion_hash(&story.id, criterion);
+                let of_it: Vec<&Receipt> = self.receipts.iter().filter(|receipt| receipt.criterion.as_deref() == Some(&hash)).collect();
+                let here = |receipt: &&&Receipt| receipt.source.is_some() && receipt.source.as_ref() == self.source.as_ref().ok();
+                let came = |outcome: Outcome| of_it.iter().filter(here).any(|receipt| receipt.outcome == outcome);
+                let state = match (came(Outcome::Passed), came(Outcome::Failed)) {
+                    // Two runs that disagree settle nothing, whichever came last.
+                    (true, true) => 5,
+                    (false, true) => 1,
+                    _ if criterion.contains_key("unsupported") => 2,
+                    _ if criterion.contains_key("blocked") => 4,
+                    (true, false) => PASSED,
+                    (false, false) => NOT_EXECUTED,
+                };
+                stands.push(Stand { story: story.id.clone(), id: id.clone(), state, is_seen });
+                self.criterion(story, criterion, &id, state);
             }
         }
         stands
     }
 
-    /// What holds for a result whatever came later.
-    fn result(&mut self, result: &'a Record) {
-        let state = result.state();
-        if STATES.contains(&state) && state != "passed" && result.text("reason").is_none() {
-            self.add(result, format!("`{state}` needs a `reason`: what came out, or what is missing"));
-        }
-        if result.text("tier").is_some_and(|tier| !TIERS.contains(&tier)) {
-            self.add(result, format!("`tier` is one of {}", TIERS.join(", ")));
-        }
-        for keys in result.tables("evidence") {
-            let (Some(path), Some(hash)) = (text(keys, "path"), text(keys, "sha256")) else { continue };
-            let is = fs::read(self.root.join(path)).ok().filter(|_| self.is_file(path)).map(|bytes| sha256_hex(&bytes));
-            match is {
-                None => self.add(result, format!("evidence `{path}` is not a file of this project")),
-                Some(is) if is != hash => self.add(result, format!("evidence `{path}` is not the file that was recorded: it has sha256 = \"{is}\" now")),
-                Some(_) => {}
-            }
-        }
-    }
-
-    /// Where one criterion stands: its newest result, if that is worth what it says.
-    fn stand(&mut self, id: &str, criterion: &'a Keys) -> Stand {
-        let nothing = Stand { state: NOT_EXECUTED, is_current: false };
-        let results = self.results.get(id).cloned().unwrap_or_default();
-        let Some(&newest) = results.last() else { return nothing };
-        let commit = newest.text("commit").unwrap_or_default();
-        let Some(state) = STATES.iter().position(|state| *state == newest.state()) else { return nothing };
-        match self.history.commit(commit) {
-            // A result for a source that this history does not have says nothing of the one it has. That is no
-            // false claim: a squashed branch leaves its results like that.
-            Commit::Unknown => return nothing,
-            Commit::Unclear => {
-                self.add(newest, format!("`commit` is the whole id of a commit, and `{commit}` is not: `git rev-parse HEAD`"));
-                return nothing;
-            }
-            Commit::Known => {}
-        }
-        // Two runs that disagree settle nothing, whichever came last.
-        let same: Vec<&str> = results.iter().filter(|other| other.text("commit") == Some(commit)).map(|other| other.state()).collect();
-        if same.contains(&"passed") && same.contains(&"failed") {
-            if state == PASSED {
-                self.add(newest, format!("{id} passed and failed on the same commit, so it did not pass: record it as `inconclusive`, find out why, and run it on the commit that fixes it"));
-            }
-            return Stand { state: INCONCLUSIVE, is_current: self.history.is_current(commit) };
-        }
-        if state == PASSED && !self.has_passed(id, criterion, newest, commit) {
-            return nothing;
-        }
-        Stand { state, is_current: self.history.is_current(commit) }
-    }
-
-    /// Whether `result` may say `passed`.
-    fn has_passed(&mut self, id: &str, criterion: &Keys, result: &'a Record, commit: &str) -> bool {
-        let before = self.findings.len();
+    fn criterion(&mut self, story: &Record, criterion: &Keys, id: &str, state: usize) {
+        let is_done = story.state() == "done";
         if let Some(test) = text(criterion, "test") {
-            let how = format!("run `scion knowledge receipt {id}` on a clean commit, which writes the record");
-            let seen = result.text("receipt").and_then(|seal| self.store.by_seal(seal));
-            match (result.text("receipt").zip(result.text("test_sha256")), seen) {
-                (None, _) => self.add(result, format!("nothing shows that `{test}` ran: {how}")),
-                (_, Some(seen)) if seen.test != test || seen.commit != commit || seen.outcome != Outcome::Passed || seen.dirty => {
-                    self.add(result, format!("the receipt is not of a pass of `{test}` on that commit: {how}"));
-                }
-                (_, Some(_)) => {}
-                (_, None) => self.elsewhere += 1,
-            }
-            if matches!(self.store.standing(test, commit), Standing::Failed(_) | Standing::Inconclusive { .. }) {
-                self.add(result, format!("`{test}` also failed on that commit on this computer, so it did not pass: record it as `inconclusive`, and find out why"));
-            }
-        } else if !list(criterion, "observe").is_empty() {
-            if let Err(why) = self.observed(criterion, result) {
-                self.add(result, why);
-            }
-        } else if result.tables("evidence").next().is_none() && result.text("reason").is_none() {
-            self.add(result, "nobody can tell why this passed: name the `[[evidence]]`, or say in `reason` who looked at what");
-        }
-        if let Some(of) = text(criterion, "of") {
-            let covered = result.list("covered").into_iter().collect::<BTreeSet<_>>().len();
-            if of.parse() != Ok(covered) {
-                let unit = text(criterion, "scope").unwrap_or("item");
-                self.add(result, format!("{id} is about {of} of `{unit}`, and `covered` lists {covered}: that is `not-executed`, with the others in `not_covered`"));
+            match self.test(test) {
+                // A story can say which test it wants before somebody writes it.
+                Err(why) if is_done || !why.ends_with("does not exist") => self.add(story, format!("criterion {id}: {}", why.replacen("regression test ", "", 1))),
+                Ok(_) if !test.contains("::") => self.add(story, format!("criterion {id}: `{test}` names a file: write `module::test_name`")),
+                _ => {}
             }
         }
-        if let (Some(needed), Some(tier)) = (text(criterion, "tier"), result.text("tier"))
-            && !reaches(tier, needed)
-        {
-            self.add(result, format!("{id} asks for `{needed}`, and this was seen on `{tier}`: record it as `not-executed` until it is"));
+        if is_done && [1, 5].contains(&state) {
+            self.add(story, format!("this is `done`, and {id} {} on this source: mend it, or put this back to `in-progress`", STATES[state]));
         }
-        self.findings.len() == before
-    }
-
-    /// A value that is the same with and without the thing it is about shows nothing about it.
-    fn observed(&self, criterion: &Keys, result: &Record) -> Result<(), String> {
-        let report = |role: &str| {
-            let keys = result.tables("evidence").find(|keys| text(keys, "role") == Some(role));
-            let path = keys.and_then(|keys| text(keys, "path")).ok_or_else(|| format!("name the report in [[evidence]] with `role = \"{role}\"`"))?;
-            let bytes = fs::read(self.root.join(path)).map_err(|e| format!("{path}: {e}"))?;
-            serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| format!("{path} is not JSON: {e}"))
-        };
-        let (subject, control) = (report("subject")?, report("control")?);
-        let command = result.text("command").unwrap_or_default();
-        let mut why = String::new();
-        for pointer in list(criterion, "observe") {
-            let Some(value) = subject.pointer(pointer) else { return Err(format!("the report has nothing at `{pointer}`")) };
-            let shown = value.as_str().map_or_else(|| value.to_string(), str::to_string);
-            if Some(value) == control.pointer(pointer) {
-                why = format!("`{pointer}` is {shown} with and without it, so this shows nothing: what was asked for changed nothing");
-            } else if command.split([' ', '=']).any(|word| word == shown) {
-                why = format!("`{pointer}` is only the word `{shown}` of the command again: observe something that the program found out");
-            } else {
-                return Ok(());
-            }
+        if is_done && !["test", "seen", "blocked", "unsupported"].iter().any(|key| criterion.contains_key(*key)) {
+            self.add(story, format!("this is `done`, and nothing shows {id}: name the test in it, `test = \"module::test_name\"`, or say who saw it, `seen = \"...\"`"));
         }
-        Err(why)
-    }
-
-    /// Whether this record still waits for the signature it needs. Without `approval` in `require` that is said
-    /// and not held against it.
-    fn is_held_up(&self, record: &Record) -> bool {
-        let settings = self.settings;
-        settings.requires(Kind::Approval) && settings.methodology.approves(record.kind) && !self.approvals.has_approved(record)
     }
 
     fn stories(&mut self) {
-        let stories = self.active(Kind::Story);
+        let stories = self.of(Kind::Story);
         let working: Vec<&&Record> = stories.iter().filter(|story| story.state() == "in-progress").collect();
         if let (Some(&first), Some(most)) = (working.first(), self.settings.wip.filter(|most| working.len() > *most)) {
             let all: Vec<&str> = working.iter().map(|story| story.id.as_str()).collect();
@@ -420,22 +299,19 @@ impl<'a> Judge<'a> {
             self.findings.push(Finding { is_approval: false, file: "scion.toml".to_string(), message });
         }
         for story in stories {
-            let state = story.state();
-            if state == "dropped" && story.text("reason").is_none() {
+            if story.state() == "dropped" && story.text("reason").is_none() {
                 self.add(story, "`dropped` needs a `reason`");
             }
-            if !["ready", "in-progress", "done"].contains(&state) {
+            if (story.is_begun() || story.state() == "ready") && story.criteria.is_empty() {
+                self.add(story, format!("`{}` needs a [[criteria]]: how will somebody see that this is done?", story.state()));
+            }
+            if !story.is_begun() {
                 continue;
             }
-            if story.tables("criteria").next().is_none() {
-                self.add(story, format!("`{state}` needs a [[criteria]]: how will somebody see that this is done?"));
-            }
-            if state == "ready" || self.exempt.contains(story.id.as_str()) {
-                continue;
-            }
-            for (kind, key) in [(Kind::Requirement, "requirement"), (Kind::Iteration, "iteration")] {
-                if self.settings.requires(kind) && story.text(key).is_none() {
-                    self.add(story, format!("work on this has begun, and it does not say for which {key}: add `{key} = \"{}-0001\"`", kind.names().0));
+            for kind in [Kind::Requirement, Kind::Iteration] {
+                let (prefix, _, key) = kind.names();
+                if self.settings.methodology.needs(kind) && story.text(key).is_none() {
+                    self.add(story, format!("work on this has begun, and it does not say for which {key}: add `{key} = \"{prefix}-0001\"`"));
                 }
             }
             let records: &'a Records = self.records;
@@ -443,306 +319,250 @@ impl<'a> Judge<'a> {
                 if needed.state() == "withdrawn" {
                     self.add(story, format!("{} is withdrawn: drop this story, or name another requirement", needed.id));
                 } else if self.is_held_up(needed) {
-                    self.add(story, format!("work on this has begun, and {} is not approved: {HOW_TO_SIGN}, or put this back to `ready`", needed.id));
+                    self.add(story, format!("work on this has begun, and {} is not approved: {}. Or put this back to `ready`", needed.id, self.how_to_sign(needed)));
                 }
-            }
-            if state == "done" {
-                self.done(story);
-            }
-        }
-    }
-
-    /// `done` says that every criterion has a result, whatever it is.
-    fn done(&mut self, story: &'a Record) {
-        for criterion in story.tables("criteria") {
-            let id = format!("{}/{}", story.id, text(criterion, "id").unwrap_or_default());
-            if self.results.contains_key(id.as_str()) {
-                continue;
-            }
-            match (self.settings.requires(Kind::Acceptance), text(criterion, "test")) {
-                (true, Some(_)) => self.add(story, format!("this is done, and {id} has no result: run `scion knowledge receipt {id}`")),
-                (true, None) => self.add(story, format!("this is done, and {id} has no result: add one to {SDLC_DIR}/acceptance, also if it is `not-executed`")),
-                (false, None) => self.add(story, format!("this is done, and nothing shows {id}: name the test in it, `test = \"module::test_name\"`")),
-                // That the test is there was looked at with the other references.
-                (false, Some(_)) => {}
             }
         }
     }
 
     fn iterations(&mut self) {
-        let iterations = self.active(Kind::Iteration);
-        let stories = self.active(Kind::Story);
+        let (iterations, stories) = (self.of(Kind::Iteration), self.of(Kind::Story));
         let order = |iteration: &Record| iteration.text("order").and_then(|order| order.parse::<u64>().ok());
-        for iteration in iterations.iter().filter(|iteration| iteration.text("order").is_some() && order(iteration).is_none()) {
+        for iteration in iterations.iter().filter(|iteration| order(iteration).is_none()) {
             self.add(iteration, "`order` is a number: 1 for the first");
         }
-        let is_open = |id: Option<&str>| iterations.iter().any(|other| Some(other.id.as_str()) == id && other.state() == "open");
-        if self.settings.methodology == Methodology::Scrum {
-            let open: Vec<&&Record> = iterations.iter().filter(|iteration| iteration.state() == "open").collect();
-            if let [first, _, ..] = open[..] {
-                let all: Vec<&str> = open.iter().map(|iteration| iteration.id.as_str()).collect();
-                self.add(first, format!("one sprint is open at a time, and these are: {}. Close the others", all.join(", ")));
-            }
-            for story in stories.iter().filter(|story| story.state() == "in-progress" && story.text("iteration").is_some()) {
-                if !is_open(story.text("iteration")) {
-                    self.add(story, "this is in progress, and its sprint is not open: name the open one");
-                }
-            }
+        let open: Vec<&&Record> = iterations.iter().filter(|iteration| iteration.state() == "open").collect();
+        if self.settings.methodology == Methodology::Scrum
+            && let [first, _, ..] = open[..]
+        {
+            let all: Vec<&str> = open.iter().map(|iteration| iteration.id.as_str()).collect();
+            self.add(first, format!("one sprint is open at a time, and these are: {}. Close the others", all.join(", ")));
         }
-        for iteration in iterations.iter().filter(|iteration| iteration.state() == "closed") {
-            let returned: BTreeSet<&str> = iteration.tables("returned").filter_map(|keys| text(keys, "story")).collect();
-            for story in stories.iter().filter(|story| story.text("iteration") == Some(iteration.id.as_str())) {
-                if !["done", "dropped"].contains(&story.state()) && !returned.contains(story.id.as_str()) {
-                    self.add(iteration, format!("this is closed, and {} in it is not done: list it under [[returned]] with a `reason`", story.id));
-                }
+        for story in stories {
+            let Some(own) = iterations.iter().find(|iteration| Some(iteration.id.as_str()) == story.text("iteration")) else { continue };
+            if own.state() == "closed" && !["done", "dropped"].contains(&story.state()) {
+                self.add(story, format!("{} is closed, and this is not done: name the iteration it goes on in", own.id));
             }
-        }
-        if self.settings.methodology == Methodology::Waterfall {
-            for story in stories.iter().filter(|story| ["in-progress", "done"].contains(&story.state())) {
-                let Some(phase) = iterations.iter().find(|phase| Some(phase.id.as_str()) == story.text("iteration")) else { continue };
-                let earlier = iterations.iter().filter(|other| order(other) < order(phase));
-                let earlier: Vec<&&Record> = earlier.collect();
-                for before in earlier {
-                    if before.state() != "closed" {
-                        self.add(story, format!("work on this has begun, and {} before its phase is not closed", before.id));
-                    } else if self.is_held_up(before) {
-                        self.add(story, format!("work on this has begun, and {} before its phase is not approved: {HOW_TO_SIGN}", before.id));
-                    }
+            if self.settings.methodology == Methodology::Scrum && story.state() == "in-progress" && own.state() == "planned" {
+                self.add(story, format!("this is in progress, and {} is not open yet", own.id));
+            }
+            if self.settings.methodology != Methodology::Waterfall || !story.is_begun() {
+                continue;
+            }
+            for before in iterations.iter().filter(|other| order(other) < order(own)) {
+                if before.state() != "closed" {
+                    self.add(story, format!("work on this has begun, and {} before its phase is not closed", before.id));
+                } else if self.is_held_up(before) {
+                    self.add(story, format!("work on this has begun, and {} before its phase is not approved: {}", before.id, self.how_to_sign(before)));
                 }
             }
         }
     }
 
-    fn releases(&mut self) {
-        for release in self.active(Kind::Release).into_iter().filter(|release| release.state() == "candidate") {
-            for key in ["candidate", "scope", "rollback"] {
-                if release.list(key).is_empty() {
-                    self.add(release, format!("a candidate needs `{key} = ...`"));
-                }
-            }
-            if self.settings.methodology == Methodology::Devops && release.list("watch").is_empty() {
-                self.add(release, "a release says what will be watched once it is out: `watch = [\"crashes\"]`");
-            }
-            let Some(candidate) = release.text("candidate") else { continue };
-            match self.history.commit(candidate) {
-                Commit::Known => {}
-                Commit::Unclear => {
-                    self.add(release, format!("`candidate` is the whole id of a commit, and `{candidate}` is not: `git rev-parse HEAD`"));
-                    continue;
-                }
-                Commit::Unknown => {
-                    if self.history.trouble().is_none() {
-                        self.add(release, format!("this history has no commit {candidate}"));
-                    }
-                    continue;
-                }
-            }
-            for gate in release.list("gates") {
-                let passed = |result: &&&Record| result.state() == "passed";
-                let results = self.results.get(gate).cloned().unwrap_or_default();
-                let there: Vec<_> = results.iter().filter(|result| self.history.is_same(result.text("commit").unwrap_or_default(), candidate)).collect();
-                if there.last().is_none_or(|newest| newest.state() != "passed") {
-                    let state = there.last().map_or("not executed", |newest| newest.state());
-                    let last = results.iter().rev().find(passed).and_then(|result| result.text("commit"));
-                    let last = last.map_or("it never passed".to_string(), |commit| format!("it last passed at {}", short(commit)));
-                    self.add(release, format!("{gate} is {state} at the candidate {}, and {last}: run it there, or name a commit where it passed", short(candidate)));
-                }
-            }
-        }
-    }
-
-    /// What was approved, and the tests that results rest on, do not change without a word.
-    fn changes(&mut self) {
-        let changes = self.active(Kind::Change);
-        for record in self.active(Kind::Requirement) {
-            if self.approvals.was_rewritten(record) && !changes.iter().any(|change| change.list("affects").contains(&record.id.as_str())) {
-                self.add(record, format!("this was approved and then changed: say why in {SDLC_DIR}/changes, with `affects = [\"{}\"]`", record.id));
-            }
-        }
-        let said: BTreeSet<(&str, &str)> = changes
-            .iter()
-            .flat_map(|change| change.tables("tests"))
-            .filter_map(|keys| Some((text(keys, "test")?, text(keys, "now")?)))
-            .collect();
-        for (id, results) in self.results.clone() {
-            let Some(test) = self.records.criterion(id).and_then(|criterion| text(criterion, "test")) else { continue };
-            let passed: Vec<&Record> = results.into_iter().filter(|result| result.state() == "passed" && result.text("test_sha256").is_some()).collect();
-            let Some(&last) = passed.last() else { continue };
-            let Ok(file) = self.test(test) else { continue };
-            let now = test_sha256(&fs::read_to_string(self.root.join(file)).unwrap_or_default(), test).unwrap_or_default();
-            let mut texts: Vec<(&Record, String)> =
-                passed.iter().map(|result| (*result, result.text("test_sha256").unwrap_or_default().to_string())).collect();
-            texts.push((last, now));
-            for pair in texts.windows(2) {
-                let ((_, before), (at, after)) = (&pair[0], &pair[1]);
-                if before != after && !said.contains(&(test, after.as_str())) {
-                    self.add(at, format!(
-                        "`{test}` was changed after it was accepted here. Say what it no longer tests in {SDLC_DIR}/changes: \
-                         [[tests]] test = \"{test}\", now = \"{after}\", lost = []"
-                    ));
-                }
-            }
-        }
-    }
-
-    /// What waits for a signature. Work that has not begun does not.
-    fn open(&self) -> Vec<String> {
-        let begun: BTreeSet<&str> = self
-            .active(Kind::Story)
-            .into_iter()
-            .filter(|story| ["in-progress", "done"].contains(&story.state()))
-            .filter_map(|story| story.text("requirement"))
-            .collect();
+    /// The records that wait for a signature. Work that has not begun does not.
+    fn waiting(&self) -> Vec<&'a Record> {
+        let stories = self.of(Kind::Story);
         let waits = |record: &&Record| match record.kind {
-            Kind::Requirement => begun.contains(record.id.as_str()) && record.state() != "withdrawn",
+            Kind::Requirement => record.state() != "withdrawn" && stories.iter().any(|story| story.is_begun() && story.text("requirement") == Some(&record.id)),
             Kind::Iteration => record.state() == "closed",
-            Kind::Release => record.state() == "candidate",
-            _ => true,
+            Kind::Release => true,
+            // Somebody's word counts once it is signed.
+            Kind::Story => !self.settings.signed.is_empty() && record.state() == "done" && record.criteria.iter().any(|criterion| criterion.contains_key("seen")),
         };
-        let needed = Kind::ALL.into_iter().filter(|kind| self.settings.methodology.approves(*kind)).flat_map(|kind| self.active(kind));
-        needed.filter(waits).filter(|record| !self.approvals.has_approved(record)).map(|record| record.id.clone()).collect()
-    }
-}
-
-/// Whether what was seen on `tier` counts where `needed` is asked for. A simulator does not stand for an emulator,
-/// nor the other way round: they are of different phones.
-fn reaches(tier: &str, needed: &str) -> bool {
-    let rank = |tier: &str| TIERS.iter().position(|known| *known == tier);
-    tier == needed || tier == "phone" || (rank(needed) <= Some(2) && rank(tier) >= rank(needed)) || (needed, tier) == ("catalyst", "simulator")
-}
-
-/// The SHA-256 of the test called `cited` in `source`, with the attributes above it.
-pub(super) fn test_sha256(source: &str, cited: &str) -> Option<String> {
-    let name = cited.rsplit("::").next()?;
-    let has = |item: &String| item.lines().any(|line| line.contains(&format!("fn {name}(")));
-    let mut item = test_items(source).into_iter().find(has)?;
-    // A test module is one item. The test is one of those in it.
-    while let Some(at) = item.lines().take_while(|line| line.trim_start().starts_with("#[")).position(|line| line.contains("cfg(test)")) {
-        let inside: Vec<&str> = item.lines().skip(at + 1).collect();
-        item = test_items(&inside.join("\n")).into_iter().find(has)?;
-    }
-    Some(sha256_hex(item.as_bytes()))
-}
-
-fn short(commit: &str) -> &str {
-    commit.get(..12).unwrap_or(commit)
-}
-
-/// What Git knows of a commit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Commit {
-    /// `HEAD` descends from it.
-    Known,
-    /// It does not, or there is no such commit here.
-    Unknown,
-    /// That is not a commit id, or not a whole one.
-    Unclear,
-}
-
-/// Questions to Git about the project at `root`, each asked once.
-pub(super) struct History<'a> {
-    pub(super) root: &'a Path,
-    trouble: Option<String>,
-    commits: RefCell<BTreeMap<String, Commit>>,
-    same: RefCell<BTreeMap<(String, String), bool>>,
-}
-
-impl<'a> History<'a> {
-    fn new(root: &'a Path) -> Self {
-        let trouble = match git(root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
-            Err(_) => Some("Git has no commit here".to_string()),
-            Ok(_) => match git(root, &["rev-parse", "--is-shallow-repository"]) {
-                Ok(shallow) if shallow.trim() == "true" => Some("this clone has only the newest commits: `git fetch --unshallow`".to_string()),
-                Ok(_) => None,
-                Err(e) => Some(e),
-            },
-        };
-        Self { root, trouble, commits: RefCell::default(), same: RefCell::default() }
+        let asked = |record: &&Record| record.kind == Kind::Story || self.settings.signed.contains(&record.kind);
+        let records: &'a Records = self.records;
+        let is_signed = |record: &Record| if record.kind == Kind::Story { self.is_vouched(record) } else { self.word(record) == Word::Approved };
+        records.all.iter().filter(asked).filter(waits).filter(|record| !is_signed(record)).collect()
     }
 
-    /// Why Git cannot answer for the whole history.
-    pub(super) fn trouble(&self) -> Option<&str> {
-        self.trouble.as_deref()
+    fn open(&self) -> Vec<String> {
+        let waiting = self.waiting().into_iter().filter_map(|record| match self.word(record) {
+            Word::Open(why) => Some(why),
+            Word::Approved => None,
+        });
+        waiting.collect()
     }
 
-    fn commit(&self, id: &str) -> Commit {
-        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Commit::Unclear;
+    /// The line of the approvals. While anything is open it is no pass.
+    fn approvals_line(&self, open: &[String]) -> Line {
+        if let Some(why) = &self.chain.trouble {
+            return Line::NotRun(format!("no approval was verified: {why}"));
         }
-        *self.commits.borrow_mut().entry(id.to_string()).or_insert_with(|| {
-            // The nearest common ancestor of a commit and one of its descendants is the commit.
-            match git(self.root, &["merge-base", id, "HEAD"]) {
-                Ok(base) if base.trim() == id => Commit::Known,
-                _ => Commit::Unknown,
-            }
-        })
-    }
-
-    /// Whether nothing but records changed between two commits.
-    fn is_same(&self, one: &str, other: &str) -> bool {
-        let ask = || {
-            let records = format!(":(exclude){SDLC_DIR}");
-            git(self.root, &["diff", "--name-only", "--no-ext-diff", one, other, "--", ".", &records]).is_ok_and(|changed| changed.trim().is_empty())
+        let verified = match self.chain.verified() {
+            0 => "nothing is signed".to_string(),
+            1 => "1 signature verified".to_string(),
+            n => format!("{n} signatures verified"),
         };
-        one == other || *self.same.borrow_mut().entry((one.to_string(), other.to_string())).or_insert_with(ask)
-    }
-
-    fn is_current(&self, commit: &str) -> bool {
-        self.is_same(commit, "HEAD")
-    }
-
-    /// Every version that the list of approvers had, oldest first, the one in the directory last.
-    pub(super) fn approvers(&self) -> Result<Vec<Vec<u8>>, String> {
-        let mut versions: Vec<Vec<u8>> = Vec::new();
-        if let Some(why) = self.trouble() {
-            return Err(why.to_string());
+        let people: Vec<&str> = self.chain.people.iter().filter_map(|person| person.split(' ').next()).collect();
+        let who = match people[..] {
+            [] if self.chain.verified() > 0 => "; nobody may approve".to_string(),
+            [] => "; nobody may approve yet, so this holds nothing up: `scion knowledge approval approvers --add <name> --key <key.pub>`".to_string(),
+            [one] => format!("; {one} alone may approve: work and approval are not separated"),
+            _ => format!("; {} may approve", people.join(", ")),
+        };
+        if !open.is_empty() {
+            let more = if open.len() > 5 { format!(" and {} more", open.len() - 5) } else { String::new() };
+            return Line::Open(format!("{} open: {}{more}; {verified}{who}", open.len(), open[..open.len().min(5)].join(", ")));
         }
-        let commits = git(self.root, &["log", "--reverse", "--format=%H", "--", APPROVERS])?;
-        for commit in commits.lines() {
-            // A commit that took the list away has none. Whoever brings another is held to the one before it.
-            if let Ok(version) = git(self.root, &["show", &format!("{commit}:./{APPROVERS}")]) {
-                versions.push(version.into_bytes());
+        if self.chain.verified() == 0 {
+            return Line::Nothing("nothing waits for an approval, and none is there".to_string());
+        }
+        Line::Ran(format!("{verified}{who}"))
+    }
+
+    fn records_line(&self, stands: &[Stand], next: Option<&str>) -> Line {
+        let name = self.settings.methodology.name();
+        let next = next.map(|next| format!(". Next: {next}")).unwrap_or_default();
+        if self.records.all.is_empty() && self.records.broken.is_empty() {
+            return Line::Nothing(format!("{name}, and {SDLC_DIR} has no record yet{next}"));
+        }
+        let of = |kind: Kind, many: &str| match self.of(kind).len() {
+            0 => None,
+            1 => Some(format!("1 {}", kind.names().2)),
+            n => Some(format!("{n} {many}")),
+        };
+        let kinds = [of(Kind::Requirement, "requirements"), of(Kind::Story, "stories"), of(Kind::Release, "releases")];
+        let mut said: Vec<String> = kinds.into_iter().flatten().collect();
+        // All six, so that nobody reads the `pass` in front of it as "everything passed".
+        let count = |state: usize| stands.iter().filter(|stand| !stand.is_seen && stand.state == state).count();
+        let counts: Vec<String> = STATES.iter().enumerate().map(|(at, state)| format!("{} {state}", count(at))).collect();
+        said.push(format!("{} {} (on this source: {})", stands.len(), if stands.len() == 1 { "criterion" } else { "criteria" }, counts.join(", ")));
+        let mut line = format!("{name}: {}", said.join(", "));
+        let seen = stands.iter().filter(|stand| stand.is_seen).count();
+        if seen > 0 {
+            line += &format!("; {seen} rest on somebody's word");
+        }
+        if !self.receipts.is_empty() && let Err(why) = &self.source {
+            line += &format!("; which source this is cannot be told: {why}");
+        }
+        Line::Ran(line + &next)
+    }
+
+    /// The one thing to do now.
+    fn next(&mut self, stands: &[Stand]) -> Option<String> {
+        let mut stories = self.of(Kind::Story);
+        stories.sort_by_key(|story| story.text("rank").and_then(|rank| rank.parse::<u64>().ok()).unwrap_or(u64::MAX));
+        let with = |state: &str| stories.iter().copied().find(|story| story.state() == state);
+        if let Some(story) = with("in-progress") {
+            return Some(self.next_in(story, stands));
+        }
+        for iteration in self.of(Kind::Iteration).into_iter().filter(|iteration| iteration.state() == "open") {
+            let mut inside = stories.iter().filter(|story| story.text("iteration") == Some(iteration.id.as_str())).peekable();
+            if inside.peek().is_some() && inside.all(|story| ["done", "dropped"].contains(&story.state())) {
+                return Some(format!("everything in {} is done: set `state = \"closed\"` in {}", iteration.id, iteration.file));
             }
         }
-        versions.extend(fs::read(self.root.join(APPROVERS)).ok());
-        versions.dedup();
-        Ok(versions)
+        let may_sign = !self.chain.people.is_empty() && self.chain.trouble.is_none();
+        let ready = with("ready");
+        let needed = ready.and_then(|story| story.text("requirement")).and_then(|id| self.records.find(id)).filter(|needed| self.is_held_up(needed));
+        if let Some(record) = needed.or_else(|| self.waiting().first().copied().filter(|_| may_sign)) {
+            return Some(format!("have {} approved: {}", record.id, self.how_to_sign(record)));
+        }
+        if let Some(story) = ready {
+            return Some(format!("begin {}: set `state = \"in-progress\"` in {}", story.id, story.file));
+        }
+        if let Some(story) = with("draft") {
+            return Some(format!("say in a [[criteria]] of {} how somebody will see that it is done, and set `state = \"ready\"`", story.file));
+        }
+        let free = |kind: Kind| self.of(kind).last().map_or(0, |last| number(&last.id)) + 1;
+        let release = if self.settings.signed.contains(&Kind::Release) && !stories.is_empty() {
+            format!(", or {SDLC_DIR}/releases/REL-{:04}.toml if this goes out", free(Kind::Release))
+        } else {
+            String::new()
+        };
+        Some(format!("write {SDLC_DIR}/stories/STORY-{:04}.toml{release}", free(Kind::Story)))
+    }
+
+    /// The next thing to do for a story in progress.
+    fn next_in(&mut self, story: &Record, stands: &[Stand]) -> String {
+        for criterion in &story.criteria {
+            let id = text(criterion, "id").unwrap_or_default();
+            let named = format!("{}/{id}", story.id);
+            let state = stands.iter().find(|stand| stand.story == story.id && stand.id == id).map_or(NOT_EXECUTED, |stand| stand.state);
+            let Some(test) = text(criterion, "test") else {
+                if ["seen", "blocked", "unsupported"].iter().any(|key| criterion.contains_key(*key)) {
+                    continue;
+                }
+                return format!("name the test that shows {named}, `test = \"module::test_name\"`, or say in `seen` who saw it");
+            };
+            if self.test(test).is_err() {
+                return format!("write the test `{test}` that {named} names; `scion docs --section test` shows how");
+            }
+            match STATES[state] {
+                "not executed" => return format!("run the test of {named}: `scion knowledge receipt {named}`"),
+                "failed" | "inconclusive" => return format!("{named} {}: mend it, and run it again, `scion knowledge receipt {named}`", STATES[state]),
+                _ => {}
+            }
+        }
+        format!("set `state = \"done\"` in {}, and commit", story.file)
+    }
+
+    fn working(&self, stands: &[Stand]) -> Vec<String> {
+        let working = self.of(Kind::Story).into_iter().filter(|story| story.state() == "in-progress");
+        let said = |story: &Record| {
+            let of_it = stands.iter().filter(|stand| stand.story == story.id);
+            of_it.map(|stand| format!("{} {}", stand.id, stand.said())).collect::<Vec<_>>().join(", ")
+        };
+        working.map(|story| format!("{}: {} ({})", story.id, story.text("title").unwrap_or_default(), said(story))).collect()
+    }
+
+    /// What the source as it is now lacks to go to a store.
+    fn release(&self, stands: &[Stand]) -> Option<Release> {
+        if !self.settings.signed.contains(&Kind::Release) {
+            return None;
+        }
+        let mut found = Release::default();
+        let changed = git(self.root, &["status", "--porcelain", "--", "."]);
+        let now = match (&self.chain.trouble, &source(self.root), &changed) {
+            (Some(why), ..) | (_, Err(why), _) | (.., Err(why)) => {
+                found.missing.push(why.clone());
+                return Some(found);
+            }
+            (None, Ok(now), Ok(changed)) => {
+                if !changed.trim().is_empty() {
+                    found.missing.push("there are uncommitted changes: commit them".to_string());
+                }
+                now.clone()
+            }
+        };
+        let releases = self.of(Kind::Release);
+        let of_this = |release: &&&Record| self.word(release) == Word::Approved && self.chain.sources_of(&release.id).contains(&now.as_slice());
+        let Some(release) = releases.iter().rfind(of_this).or(releases.last()) else {
+            found.missing.push(format!("write {SDLC_DIR}/releases/REL-0001.toml with `version` and `scope`, the stories in it, and have it approved"));
+            return Some(found);
+        };
+        found.version = release.text("version").map(str::to_string);
+        for id in list(&release.keys, "scope") {
+            let Some(story) = self.records.find(id) else { continue };
+            if story.state() != "done" {
+                found.missing.push(format!("{id} in {} is `{}`: finish it, or take it out", release.id, story.state()));
+            }
+            for stand in stands.iter().filter(|stand| stand.story == id && !stand.holds()) {
+                let how = if [2, 4].contains(&stand.state) {
+                    "take the criterion out of the story, and say why in its `text`".to_string()
+                } else {
+                    format!("`scion knowledge receipt {}` runs every test of the release", release.id)
+                };
+                found.missing.push(format!("{id}/{} {} here: {how}", stand.id, stand.said()));
+            }
+        }
+        let again = self.how_to_sign(release);
+        let then = self.chain.sources_of(&release.id);
+        match self.word(release) {
+            Word::Open(why) => found.missing.push(format!("{why}: {again}")),
+            Word::Approved if !then.contains(&now.as_slice()) => {
+                let what = if then.iter().any(|then| then.first() == now.first()) { "a package beside the project" } else { "this project" };
+                found.missing.push(format!("{} was approved for another source: {what} was changed since. {again}", release.id));
+            }
+            Word::Approved => {}
+        }
+        Some(found)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_simulator_is_no_emulator_and_neither_is_a_phone() {
-        for (tier, needed, enough) in [
-            ("phone", "simulator", true),
-            ("simulator", "catalyst", true),
-            ("emulator", "headless", true),
-            ("headless", "headless", true),
-            ("headless", "compiled", true),
-            ("emulator", "simulator", false),
-            ("simulator", "emulator", false),
-            ("emulator", "catalyst", false),
-            ("catalyst", "phone", false),
-            ("headless", "phone", false),
-            ("code-read", "headless", false),
-        ] {
-            assert_eq!(reaches(tier, needed), enough, "{tier} for {needed}");
-        }
-    }
-
-    #[test]
-    fn the_hash_of_a_test_is_of_that_test_and_of_what_switches_it_off() {
-        let source = "fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert!(true);\n    }\n\n    #[test]\n    fn two() {\n        assert!(true);\n    }\n}\n";
-        let one = |source: &str| test_sha256(source, "tests::one");
-        assert!(one(source).is_some());
-        assert_eq!(one(source), one(&source.replace("fn f() {}", "fn f() { g() }").replace("fn two() {\n        assert!(true);", "fn two() {")));
-        assert_ne!(one(source), one(&source.replacen("assert!(true);", "", 1)));
-        assert_ne!(one(source), one(&source.replacen("    #[test]", "    #[ignore]\n    #[test]", 1)));
-        assert_ne!(one(source), one(&source.replacen("    #[test]", "    #[test]\n    #[ignore]", 1)));
-        assert_eq!(test_sha256(source, "tests::three"), None);
-        assert!(test_sha256("#[test]\nfn alone() {\n}\n", "app::alone").is_some());
-    }
+/// The stories a record speaks of, for the commands: itself, or those in the scope of a release.
+pub(super) fn stories_of<'a>(records: &'a Records, id: &str) -> Vec<&'a Record> {
+    let Some(record) = records.find(id) else { return Vec::new() };
+    let scope: BTreeSet<&str> = list(&record.keys, "scope").into_iter().collect();
+    records.of(Kind::Story).filter(|story| story.id == id || scope.contains(story.id.as_str())).collect()
 }
