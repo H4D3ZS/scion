@@ -95,7 +95,7 @@ impl MotionEngine {
         let Some(shown) = halt(node) else { return };
         let rest = self.at_rest(node);
         for channel in TRANSFORM.into_iter().chain([Channel::Opacity]) {
-            let (from, to) = (shown.value(channel), rest.value(channel));
+            let (from, to) = (shown.value(channel), self.resting(node, channel).unwrap_or(rest.value(channel)));
             // Below this nobody sees it: a twentieth of a point, or half a percent.
             let visible = if matches!(channel, Channel::TranslateX | Channel::TranslateY) { 0.05 } else { 0.005 };
             if from.is_finite() && (from - to).abs() > visible && !self.owns(node, channel) {
@@ -129,6 +129,7 @@ impl MotionEngine {
                 self.renew_links(*id);
             }
             match op {
+                MutationOp::SetFrame { id, width, height, .. } if !self.zoomed.is_empty() => self.resize_zoomed(*id, (*width, *height)),
                 MutationOp::SetVisibility { id, hidden, opacity, transition } => {
                     let node = *id;
                     let declared = self.declared.entry(node).or_insert_with(|| Declared::blank(node));
@@ -207,6 +208,7 @@ impl MotionEngine {
         if let Some(pose) = self.poses.get_mut(&node) {
             pose.write(channel, now);
         }
+        self.note_rest(node, channel, now);
         None
     }
 

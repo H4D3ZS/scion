@@ -114,7 +114,8 @@ pub const OP_ANNOUNCE_SCREEN: i32 = 41;
 /// 14 hero morph (`aux` = source node; floats = spring response, damping ratio),
 /// 15 touch feedback (`aux` = style code, color), 16 rubber band (`aux_hi` = horizontal;
 /// floats = limit, response, damping), 17 predictive back, 18 anchor (`aux` = anchor; float = gap),
-/// 19 scroll-to, 20 end back gesture, 21 scroll-to-x, 22 card dismiss gesture (iOS only).
+/// 19 scroll-to, 20 end back gesture, 21 scroll-to-x, 22 card dismiss gesture (iOS only), 23 page out of a card (`aux` = card,
+/// `aux2` = the picture both show; floats = response, damping), 24 the way back.
 pub const OP_MOTION: i32 = 64;
 /// Fixed float payload width of an [`OP_MOTION`] record.
 pub const MOTION_FLOATS: usize = 7;
@@ -176,7 +177,8 @@ impl PackedBatch {
     /// The picture that stands in `slot` of [`Self::strings`].
     #[must_use]
     pub fn picture(&self, slot: usize) -> Option<&[u8]> {
-        self.pictures.iter().find(|(at, _)| *at == slot).map(|(_, bytes)| bytes.as_slice())
+        // They are added as their slots are, in order.
+        self.pictures.binary_search_by_key(&slot, |(at, _)| *at).ok().map(|at| self.pictures[at].1.as_slice())
     }
 }
 

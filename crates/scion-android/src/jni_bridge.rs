@@ -243,6 +243,8 @@ struct AndroidAppState {
     /// Reused copy of the step's frames, so the engine's `&mut` borrow can be released before the
     /// completed exits are taken. Grows once to the working set, then never allocates again.
     motion_frames: Vec<scion_core::MotionFrame>,
+    /// The pictures cropped by the last step, copied out for the same reason.
+    motion_crops: Vec<(scion_core::NodeId, Option<scion_core::motion::Crop>)>,
     /// Pan recognizer samples reported since the last vsync, applied to the engine at the top of
     /// the next frame. Buffering them means a 240 Hz touch stream costs one engine pass, not one
     /// per `MotionEvent`.
@@ -406,6 +408,32 @@ fn push_motion_to_java<'local>(
     pushed
 }
 
+/// Tells Java which part of a picture to show, for those in a box that is on its way to other proportions. Not in the buffer of
+/// [`push_motion_to_java`], because nearly no frame has one.
+fn push_crops_to_java<'local>(
+    env: &mut Env<'local>,
+    mounter: &JObject<'local>,
+    crops: &[(scion_core::NodeId, Option<scion_core::motion::Crop>)],
+) -> jni::errors::Result<()> {
+    for (node, crop) in crops {
+        let [left, top, right, bottom] = crop.unwrap_or([0.0; 4]);
+        env.call_method(
+            mounter,
+            jni_str!("cropPicture"),
+            jni_sig!("(JZFFFF)V"),
+            &[
+                JValue::Long(scion_core::node_id_to_u64(*node) as jlong),
+                JValue::Bool(crop.is_some()),
+                JValue::Float(left),
+                JValue::Float(top),
+                JValue::Float(right),
+                JValue::Float(bottom),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn push_motion_frames<'local>(
     env: &mut Env<'local>,
     mounter: &JObject<'local>,
@@ -471,8 +499,12 @@ fn drain_motion_requests(state: &mut AndroidAppState) {
             MotionRequest::LayoutTransition { node, spring } => {
                 state.packer.register_layout_transition(node, spring);
             }
-            MotionRequest::NoLayoutTransition { node } => state.packer.drop_layout_transition(node),
+            MotionRequest::NoLayoutTransition { node } => {
+                state.packer.drop_layout_transition(node);
+                state.motion_engine.land_flip(node);
+            }
             MotionRequest::Nudge { node, dx, dy } => state.motion_engine.nudge(node, dx, dy),
+            MotionRequest::LetGo { node } => state.motion_engine.let_go(node),
             // Registering queues a recognizer for Java to attach; the samples it reports back are
             // what actually drives the engine, in `drain_gesture_motion`.
             MotionRequest::PanMotion { node, config } => state.packer.register_pan_motion(node, config),
@@ -561,11 +593,18 @@ fn attach_gesture_bindings<'local>(
             crate::pack::GestureBind::Zoom(node) => {
                 let Some(config) = state.packer.zoom_motion(node) else { continue };
                 let (turns, double_tap) = (!config.angles.is_empty(), config.double_tap.is_some());
+                let (closer, further) = (env.new_string(&config.actions.0)?, env.new_string(&config.actions.1)?);
                 env.call_method(
                     &mounter,
                     jni_str!("bindZoomMotion"),
-                    jni_sig!("(JZZ)V"),
-                    &[JValue::Long(scion_core::node_id_to_u64(node) as jlong), JValue::Bool(turns), JValue::Bool(double_tap)],
+                    jni_sig!("(JZZLjava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Long(scion_core::node_id_to_u64(node) as jlong),
+                        JValue::Bool(turns),
+                        JValue::Bool(double_tap),
+                        JValue::Object(&closer),
+                        JValue::Object(&further),
+                    ],
                 )?;
             }
             crate::pack::GestureBind::Scroll(node) => {
@@ -660,7 +699,10 @@ fn step_state<'local>(env: &mut Env<'local>, state: &mut AndroidAppState, frame_
         // Copy the step's frames into the reused scratch so the engine's `&mut` borrow ends here:
         // the exits that completed *during this step* can only be taken afterwards.
         state.motion_frames.clear();
-        state.motion_frames.extend_from_slice(state.motion_engine.step(dt).frames());
+        state.motion_crops.clear();
+        let batch = state.motion_engine.step(dt);
+        state.motion_frames.extend_from_slice(batch.frames());
+        state.motion_crops.extend_from_slice(batch.crops());
         // The pump stops at the frame that settles, so no idle tick re-bases the clock for the
         // next motion.
         if state.motion_engine.is_idle() {
@@ -670,6 +712,7 @@ fn step_state<'local>(env: &mut Env<'local>, state: &mut AndroidAppState, frame_
         let ghosts = state.exits.release(settled, &mut state.motion_engine);
         state.packer.release_ghosts(&ghosts);
         push_motion_to_java(env, &mounter_local, &state.motion_frames, &ghosts)?;
+        push_crops_to_java(env, &mounter_local, &state.motion_crops)?;
         // Stepping plus the one JNI call that writes the View properties, as on iOS.
         #[cfg(any(debug_assertions, feature = "devtools"))]
         timer.stop();
@@ -1310,6 +1353,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
                 exits: scion_core::ExitPool::default(),
                 motion_clock: scion_core::MotionClock::new(),
                 motion_frames: Vec::new(),
+                motion_crops: Vec::new(),
                 pan_samples: Vec::new(),
                 scroll_samples: Vec::new(),
                 zoom_inputs: Vec::new(),
@@ -1607,6 +1651,8 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchZoomMotion<
             1 => moved(scion_core::PanPhase::Changed),
             2 => moved(scion_core::PanPhase::Ended),
             4 => scion_core::ZoomInput::DoubleTap { node, x, y },
+            5 | 6 => scion_core::ZoomInput::Step { node, closer: phase == 5 },
+            7 => scion_core::ZoomInput::Shows { node, aspect: x },
             _ => moved(scion_core::PanPhase::Cancelled),
         };
         let ran = with_state(env, |state, _| {

@@ -6,13 +6,15 @@
 //!
 //! It all follows from how far the outer box has come, so there is no motion of its own that could drift away, and a transition
 //! that turns round takes everything back with it.
+//!
+//! How a view looks at rest is not the box's to say. The app may have declared an offset, a thumb may stand where an animation
+//! left it, a row may be swiped open. That is remembered, everything is on top of it, and it is what the view ends at.
 
 use super::{Channel, MotionEngine};
-use crate::id::NodeId;
+use crate::id::{NodeId, NodeMap};
 use crate::mutation::WidgetKind;
 use crate::node::Frame;
 use crate::runtime::Runtime;
-use crate::id::NodeMap;
 
 /// A view in a box that changes size: where it was and where it is laid out now, in the coordinates of the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +100,17 @@ impl Span {
     }
 }
 
+/// What becomes of a view in a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stay {
+    /// It is moved against the box.
+    In,
+    /// It is no longer looked after, and has to be written once more as it rests.
+    Out,
+    /// Its view went away, or something else looks after it.
+    Gone,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Item {
     node: NodeId,
@@ -107,39 +120,50 @@ struct Item {
     after: [Span; 2],
     /// What was shown last.
     shown: [Span; 2],
+    /// How it looks when the box does not move it, by [`KEPT`]: what the app declared, or what another motion left it at.
+    rest: [f32; 4],
+    stay: Stay,
+    /// What is cut off it now, on the left and right and above and below.
+    cut: [f32; 2],
 }
 
 /// A box on its way, and what is in it.
 #[derive(Clone, Debug)]
 pub(super) struct Shape {
-    root: NodeId,
-    /// The scale the box set out at.
+    /// The scale the box set out at, and the one it rests at.
     from: [f32; 2],
+    to: [f32; 2],
     /// Its size as laid out.
     size: [f32; 2],
     items: Vec<Item>,
 }
 
+/// Where a view is looked after: the box, and its place among the items of that.
+pub(super) type Place = (NodeId, usize);
+
 const SCALES: [Channel; 2] = [Channel::ScaleX, Channel::ScaleY];
-const MOVES: [Channel; 2] = [Channel::TranslateX, Channel::TranslateY];
+/// The channels by which a view in a box is moved against it.
+const KEPT: [Channel; 4] = [Channel::TranslateX, Channel::TranslateY, Channel::ScaleX, Channel::ScaleY];
+/// How a view is that nothing ever moved.
+const STILL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 /// A box that differs from its new size by less than this is not growing.
 const SAME: f32 = 0.002;
 
-impl Shape {
-    pub(super) fn names(&self, node: NodeId) -> bool {
-        self.root == node
-    }
+fn not_nothing(scale: f32) -> f32 {
+    if scale.abs() < 0.01 { 0.01 } else { scale }
+}
 
-    /// Where every item belongs when the box is at `scale`, as its offset and its scale on both axes.
-    fn place(&mut self, scale: [f32; 2]) -> impl Iterator<Item = (NodeId, [f32; 2], [f32; 2])> + '_ {
+impl Shape {
+    /// Works out what every item covers when the box is at `scale`.
+    fn place(&mut self, scale: [f32; 2]) {
         let part = |axis: usize| {
-            let way = 1.0 - self.from[axis];
+            let way = self.to[axis] - self.from[axis];
             (way.abs() > SAME).then(|| (scale[axis] - self.from[axis]) / way)
         };
         let (x, y) = (part(0), part(1));
         let parts = [x.or(y).unwrap_or(1.0), y.or(x).unwrap_or(1.0)];
-        for index in 0..self.items.len() {
-            let item = self.items[index];
+        for item in &mut self.items {
+            item.cut = [0.0; 2];
             let mut shown = [0, 1].map(|axis| item.before[axis].towards(item.after[axis], parts[axis]));
             match item.kind {
                 WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput => {
@@ -151,35 +175,38 @@ impl Shape {
                     // One factor for both sides, and it still fills its place.
                     let factor = |axis: usize| shown[axis].long / item.after[axis].long.max(1.0);
                     let factor = factor(0).max(factor(1));
-                    for (shown, after) in shown.iter_mut().zip(&item.after) {
+                    for (axis, (shown, after)) in shown.iter_mut().zip(&item.after).enumerate() {
                         let long = after.long * factor;
+                        item.cut[axis] = ((1.0 - shown.long / long.max(0.01)) / 2.0).clamp(0.0, 0.5);
                         *shown = Span { at: shown.middle() - long / 2.0, long };
                     }
                 }
                 _ => {}
             }
-            self.items[index].shown = shown;
+            item.shown = shown;
         }
-        let (items, size) = (&self.items, self.size);
-        items.iter().map(move |item| {
-            let (mut offset, mut own) = ([0.0; 2], [1.0; 2]);
-            for axis in 0..2 {
-                let (laid_out, shown, outer) = match item.inside.map(|index| &items[index]) {
-                    Some(outer) => {
-                        (outer.after[axis], outer.shown[axis], outer.shown[axis].long / outer.after[axis].long.max(0.01))
-                    }
-                    None => {
-                        let whole = Span { at: 0.0, long: size[axis] };
-                        (whole, Span { at: 0.0, long: size[axis] * scale[axis] }, scale[axis])
-                    }
-                };
-                let outer = if outer.abs() < 0.01 { 0.01 } else { outer };
-                let rests = item.after[axis].middle() - laid_out.middle();
-                offset[axis] = (item.shown[axis].middle() - shown.middle()) / outer - rests;
-                own[axis] = item.shown[axis].long / item.after[axis].long.max(0.01) / outer;
-            }
-            (item.node, offset, own)
-        })
+    }
+
+    /// What to write to an item for that, by [`KEPT`], with the box at `scale`. What the item rests at is on top of it: moved as
+    /// far on the screen as it is at rest, and as much larger.
+    fn values(&self, item: &Item, scale: [f32; 2]) -> [f32; 4] {
+        let mut values = item.rest;
+        for axis in 0..2 {
+            let (laid_out, shown, outer) = match item.inside.map(|index| &self.items[index]) {
+                Some(outer) => (outer.after[axis], outer.shown[axis], outer.shown[axis].long / outer.after[axis].long.max(0.01)),
+                None => {
+                    // Without the scale that the box itself rests at: that is the same for all of it.
+                    let scale = scale[axis] / not_nothing(self.to[axis]);
+                    let whole = Span { at: 0.0, long: self.size[axis] };
+                    (whole, Span { at: 0.0, long: self.size[axis] * scale }, scale)
+                }
+            };
+            let outer = not_nothing(outer);
+            let rests = item.after[axis].middle() - laid_out.middle();
+            values[axis] = (item.shown[axis].middle() - shown.middle() + item.rest[axis]) / outer - rests;
+            values[axis + 2] = item.rest[axis + 2] * item.shown[axis].long / item.after[axis].long.max(0.01) / outer;
+        }
+        values
     }
 }
 
@@ -187,24 +214,83 @@ impl MotionEngine {
     /// Keeps the shape of what is in `root` for as long as `root` is on its way to another size. Call it after
     /// [`start_flip`](Self::start_flip) with the frames of the box and with [`shape_items`]. Does nothing for a box that only moves.
     pub fn keep_shapes(&mut self, root: NodeId, before: Frame, after: Frame, items: &[ShapeItem]) {
-        let known = self.shapes.iter().position(|shape| shape.root == root).map(|index| self.shapes.swap_remove(index));
-        let from = SCALES.map(|channel| self.driving(root, channel).map_or(1.0, |track| track.from));
-        if from.iter().all(|scale| (1.0 - scale).abs() <= SAME) || items.is_empty() {
-            if let Some(known) = known {
-                self.rest_shape(&known);
+        let mut known = self.shapes.remove(&root);
+        let still = |engine: &Self, channel| engine.shown(root, channel).unwrap_or(1.0);
+        let way = SCALES.map(|channel| match self.driving(root, channel) {
+            Some(track) => (track.from, track.to),
+            None => (still(self, channel), still(self, channel)),
+        });
+        if way.iter().all(|(from, to)| (to - from).abs() <= SAME) || items.is_empty() {
+            if let Some(mut known) = known {
+                known.items.iter_mut().filter(|item| item.stay == Stay::In).for_each(|item| item.stay = Stay::Out);
+                self.shapes.insert(root, known);
             }
             return;
         }
         let spans = |frame: Frame, of: Frame| {
             [Span { at: frame.x - of.x, long: frame.width }, Span { at: frame.y - of.y, long: frame.height }]
         };
-        let was = |node: NodeId| known.as_ref()?.items.iter().find(|item| item.node == node).map(|item| item.shown);
-        let items = items.iter().map(|item| {
-            // Caught on its way, it goes on from where it is seen.
-            let before = was(item.node).unwrap_or_else(|| spans(item.before, before));
-            Item { node: item.node, inside: item.inside, kind: item.kind, before, after: spans(item.after, after), shown: before }
-        });
-        self.shapes.push(Shape { root, from, size: [after.width, after.height], items: items.collect() });
+        let mut kept: Vec<Item> = Vec::with_capacity(items.len());
+        for item in items {
+            let mut was = spans(item.before, before);
+            let mut rest = None;
+            if let Some(&(box_of_it, index)) = self.in_shape.get(&item.node) {
+                if box_of_it != root {
+                    rest = self.shapes.get(&box_of_it).map(|shape| shape.items[index].rest);
+                    self.forget_shape(item.node);
+                } else if let Some(known) = known.as_mut().map(|known| &mut known.items[index]) {
+                    // Caught on its way, it goes on from where it is seen.
+                    if known.stay == Stay::In {
+                        was = known.shown;
+                    }
+                    rest = Some(known.rest);
+                    known.stay = Stay::Gone;
+                }
+            }
+            let rest = rest.unwrap_or_else(|| self.rest_of(item.node));
+            let (node, inside, kind, after) = (item.node, item.inside, item.kind, spans(item.after, after));
+            kept.push(Item { node, inside, kind, before: was, after, shown: was, rest, stay: Stay::In, cut: [0.0; 2] });
+        }
+        // What was in the box and is not any more would stay as it was drawn last.
+        let left = known.into_iter().flat_map(|known| known.items).filter(|item| item.stay != Stay::Gone);
+        kept.extend(left.map(|item| Item { inside: None, stay: Stay::Out, ..item }));
+        for (index, item) in kept.iter().enumerate() {
+            self.in_shape.insert(item.node, (root, index));
+        }
+        let [(x, to_x), (y, to_y)] = way;
+        self.shapes.insert(root, Shape { from: [x, y], to: [to_x, to_y], size: [after.width, after.height], items: kept });
+    }
+
+    /// How `node` looks when nothing moves it, by [`KEPT`].
+    fn rest_of(&self, node: NodeId) -> [f32; 4] {
+        if self.immediates.is_empty() && self.on_node(node).next().is_none() {
+            let look = self.pose(node).or_else(|| super::owner::look(&self.declared, node));
+            return look.map_or(STILL, |look| KEPT.map(|channel| look.value(channel)));
+        }
+        let mut rest = STILL;
+        for (rest, channel) in rest.iter_mut().zip(KEPT) {
+            *rest = self.resting(node, channel).unwrap_or(*rest);
+        }
+        rest
+    }
+
+    /// What `node` rests at in a box that is on its way, where its pose is not that.
+    pub(super) fn rest_in_shape(&self, node: NodeId, channel: Channel) -> Option<f32> {
+        let kept = KEPT.iter().position(|kept| *kept == channel)?;
+        let (root, index) = *self.in_shape.get(&node)?;
+        Some(self.shapes.get(&root)?.items[index].rest[kept])
+    }
+
+    /// Notes that something else than its box has put `node`'s `channel` at `value`, which is what it rests at from now on.
+    pub(super) fn note_rest(&mut self, node: NodeId, channel: Channel, value: f32) {
+        if self.in_shape.is_empty() {
+            return;
+        }
+        let Some(kept) = KEPT.iter().position(|kept| *kept == channel) else { return };
+        let Some(&(root, index)) = self.in_shape.get(&node) else { return };
+        if let Some(shape) = self.shapes.get_mut(&root) {
+            shape.items[index].rest[kept] = value;
+        }
     }
 
     /// Writes where the items of every box belong whose scale changed in this step.
@@ -213,67 +299,69 @@ impl MotionEngine {
             return;
         }
         let mut shapes = std::mem::take(&mut self.shapes);
-        shapes.retain_mut(|shape| {
-            // Also when something else stopped the box half way: nothing would put its content right after that.
-            let is_there = SCALES.iter().all(|&channel| self.driving(shape.root, channel).is_none());
-            let scale = self.batch.frame(shape.root).map(|frame| [frame.scale_x, frame.scale_y]);
-            let Some(scale) = scale.or(is_there.then_some([1.0; 2])) else { return true };
-            for (node, offset, own) in shape.place(if is_there { [1.0; 2] } else { scale }) {
-                for axis in 0..2 {
-                    let (offset, own) = if is_there { (0.0, 1.0) } else { (offset[axis], own[axis]) };
-                    self.write_unless_taken(node, MOVES[axis], offset);
-                    self.write_unless_taken(node, SCALES[axis], own);
+        shapes.retain(|&root, shape| {
+            let mut is_there = true;
+            for (channel, to) in SCALES.into_iter().zip(&mut shape.to) {
+                if let Some(track) = self.driving(root, channel) {
+                    is_there = false;
+                    // The app may have given the box another scale on the way.
+                    if !matches!(track.driver, super::Driver::Decay(_)) {
+                        *to = super::lands_at(&track.driver, track.from, track.to);
+                    }
+                }
+            }
+            let scale = self.batch.frame(root).map(|frame| [frame.scale_x, frame.scale_y]);
+            if let Some(scale) = scale.filter(|_| !is_there) {
+                shape.place(scale);
+                for item in shape.items.iter().filter(|item| item.stay == Stay::In) {
+                    self.write_kept(item.node, shape.values(item, scale));
+                    if item.kind == WidgetKind::Image {
+                        let [x, y] = item.cut;
+                        self.batch.crops.push((item.node, Some([x, y, x, y])));
+                    }
+                }
+            }
+            for item in &mut shape.items {
+                // Also when something else stopped the box half way: nothing would put its content right after that.
+                if item.stay == Stay::Out || (is_there && item.stay == Stay::In) {
+                    self.write_kept(item.node, item.rest);
+                    if item.kind == WidgetKind::Image {
+                        self.batch.crops.push((item.node, None));
+                    }
+                    self.in_shape.remove(&item.node);
+                    item.stay = Stay::Gone;
                 }
             }
             !is_there
         });
-        shapes.append(&mut self.shapes);
         self.shapes = shapes;
     }
 
-    fn write_unless_taken(&mut self, node: NodeId, channel: Channel, value: f32) {
-        if !self.is_held(node, channel) && self.driving(node, channel).is_none() {
-            self.batch.frame_mut(node, &self.poses, &self.declared).write(channel, value);
-        }
-    }
-
-    /// Puts what was in a box back as it is laid out.
-    fn rest_shape(&mut self, shape: &Shape) {
-        for item in &shape.items {
-            for (channel, rest) in MOVES.map(|channel| (channel, 0.0)).into_iter().chain(SCALES.map(|channel| (channel, 1.0))) {
-                if !self.is_held(item.node, channel) && self.driving(item.node, channel).is_none() {
-                    self.set_channel_immediate(item.node, channel, rest);
-                }
+    /// Writes the channels of `node` that no finger, no motion of its own and no link has.
+    fn write_kept(&mut self, node: NodeId, values: [f32; 4]) {
+        let alone = self.held.is_empty() && self.links.is_empty() && self.on_node(node).next().is_none();
+        for (channel, value) in KEPT.into_iter().zip(values) {
+            if alone || !(self.is_held(node, channel) || self.driving(node, channel).is_some() || self.is_linked(node, channel)) {
+                self.batch.frame_mut(node, &self.poses, &self.declared).write(channel, value);
             }
         }
     }
 
-    /// Forgets a node that is gone: the box, with everything in it put back, or something in one.
+    /// Forgets a node in a box, because it is gone or something else looks after it. What is in it is put back.
+    ///
+    /// A box that is gone needs nothing here: it is on its way no more, so the next step puts back what is left of it.
     pub(super) fn forget_shape(&mut self, node: NodeId) {
-        if let Some(index) = self.shapes.iter().position(|shape| shape.names(node)) {
-            self.shapes.swap_remove(index);
-        }
-        for shape in &mut self.shapes {
-            if let Some(index) = shape.items.iter().position(|item| item.node == node) {
-                // What was in it goes with it. Nothing else may point to another place in the list.
-                let mut gone = vec![false; shape.items.len()];
-                gone[index] = true;
-                for at in index + 1..shape.items.len() {
-                    gone[at] = shape.items[at].inside.is_some_and(|outer| gone[outer]);
-                }
-                let mut places = Vec::with_capacity(gone.len());
-                let mut kept = 0;
-                for &gone in &gone {
-                    places.push(kept);
-                    kept += usize::from(!gone);
-                }
-                let mut at = 0;
-                shape.items.retain_mut(|item| {
-                    item.inside = item.inside.map(|outer| places[outer]);
-                    at += 1;
-                    !gone[at - 1]
-                });
+        let Some((root, index)) = self.in_shape.remove(&node) else { return };
+        let Some(shape) = self.shapes.get_mut(&root) else { return };
+        shape.items[index].stay = Stay::Gone;
+        for at in index + 1..shape.items.len() {
+            let outer = shape.items[at].inside.map(|outer| shape.items[outer].stay);
+            if shape.items[at].stay == Stay::In && outer.is_some_and(|outer| outer != Stay::In) {
+                shape.items[at].stay = Stay::Out;
             }
+        }
+        if shape.items.iter().all(|item| item.stay == Stay::Gone) {
+            self.shapes.remove(&root);
         }
     }
 }
@@ -282,7 +370,10 @@ impl MotionEngine {
 mod tests {
     use super::*;
     use crate::id::node_id_from_i32_pair;
-    use crate::motion::{MotionTransform, SpringConfig, flip_delta_centered};
+    use crate::motion::{
+        Curve, Driver, MotionLink, MotionPriority, MotionTransform, ScrollStop, SpringConfig, Timing, flip_delta_centered,
+    };
+    use crate::mutation::MutationOp;
 
     fn node(n: i32) -> NodeId {
         node_id_from_i32_pair(0, n)
@@ -356,7 +447,7 @@ mod tests {
     fn text_keeps_its_size_and_a_picture_its_proportions_all_the_way() {
         let mut card = Card::new();
         card.grow();
-        card.engine.step(0.0);
+        let mut crop = card.engine.step(0.0).crops().iter().find(|(id, _)| *id == node(3)).and_then(|(_, crop)| *crop);
         let start = card.seen(2);
         assert!((start.x - 10.0).abs() < 0.05 && (start.y - 10.0).abs() < 0.05, "it sets out where it was: {start:?}");
         let label = card.seen(5);
@@ -370,10 +461,16 @@ mod tests {
             }
             let picture = card.seen(3);
             assert!((picture.width / picture.height - 2.0).abs() < 0.01, "{picture:?}");
-            card.engine.step(1.0 / 60.0);
+            // It fills its place and shows nothing beside it.
+            let [left, top, right, bottom] = crop.expect("while it is on its way");
+            let place = (picture.width * (1.0 - left - right), picture.height * (1.0 - top - bottom));
+            let (was, will) = (card.items[1].before, card.items[1].after);
+            assert!(place.0 >= was.width - 1.0 && place.0 <= will.width + 1.0, "{place:?}");
+            assert!(place.1 >= was.height - 1.0 && place.1 <= will.height + 1.0, "{place:?}");
+            crop = card.engine.step(1.0 / 60.0).crops().iter().find(|(id, _)| *id == node(3)).and_then(|(_, crop)| *crop);
             frames += 1;
         }
-        assert!(frames > 10);
+        assert!(frames > 10 && crop.is_none(), "it is whole at the end");
         for item in &card.items {
             let pose = card.engine.pose(item.node).unwrap().transform();
             assert_eq!(pose, MotionTransform::default(), "nothing is left of it");
@@ -407,9 +504,12 @@ mod tests {
         card.engine.step(1.0 / 60.0);
         card.engine.stop_node(node(4));
         card.engine.step(1.0 / 60.0);
-        assert_eq!(card.engine.shapes[0].items.len(), 2);
+        let left = card.engine.shapes[&node(1)].items.iter().filter(|item| item.stay == Stay::In).count();
+        assert_eq!(left, 2);
         card.engine.stop_node(node(1));
-        assert!(card.engine.shapes.is_empty());
+        card.engine.step(1.0 / 60.0);
+        assert!(card.engine.shapes.is_empty() && card.engine.in_shape.is_empty());
+        assert_eq!(card.engine.pose(node(2)).unwrap().transform(), MotionTransform::default(), "the box went and it stayed");
     }
 
     #[test]
@@ -420,5 +520,119 @@ mod tests {
         card.engine.keep_shapes(node(1), CARD[0], to, &card.items);
         card.engine.step(1.0 / 60.0);
         assert!(card.engine.pose(node(2)).is_none());
+    }
+
+    fn rest(engine: &mut MotionEngine) {
+        for _ in 0..600 {
+            engine.step(1.0 / 60.0);
+        }
+        assert!(engine.is_idle());
+    }
+
+    fn put(engine: &mut MotionEngine, n: i32, channel: Channel, to: f32) {
+        engine.start_scalar(node(n), channel, 0.0, 0.0, to, Driver::Timing(Timing::new(0.1, Curve::linear())), MotionPriority::Standard);
+        rest(engine);
+    }
+
+    fn declare(engine: &mut MotionEngine, n: i32, translate_x: f32, scale: f32) {
+        engine.reconcile(&mut [MutationOp::SetTransform {
+            id: node(n),
+            translate_x,
+            translate_y: 0.0,
+            scale_x: scale,
+            scale_y: scale,
+            rotation_rad: 0.0,
+            opacity: 1.0,
+        }]);
+    }
+
+    /// The thumb of a switch went back to "off" while the state said "on".
+    #[test]
+    fn what_rests_somewhere_in_a_box_that_grows_ends_where_it_was() {
+        let mut card = Card::new();
+        put(&mut card.engine, 2, Channel::TranslateX, 120.0);
+        declare(&mut card.engine, 4, 30.0, 0.5);
+        let look = |engine: &MotionEngine, n| engine.pose(node(n)).map(|pose| (pose.translate_x, pose.scale_x, pose.scale_y));
+        card.grow();
+        card.engine.step(0.0);
+        // It sets out where it was seen, 120 points beside its place in the small card.
+        assert!((card.seen(2).x - 130.0).abs() < 0.05, "{:?}", card.seen(2));
+        rest(&mut card.engine);
+        assert_eq!(look(&card.engine, 2), Some((120.0, 1.0, 1.0)));
+        assert_eq!(look(&card.engine, 4), Some((30.0, 0.5, 0.5)));
+    }
+
+    #[test]
+    fn what_is_moved_or_declared_anew_on_the_way_ends_there() {
+        let mut card = Card::new();
+        card.grow();
+        card.engine.step(1.0 / 60.0);
+        card.engine.start_scalar(node(2), Channel::TranslateX, 0.0, 0.0, 44.0, Driver::Timing(Timing::new(0.05, Curve::linear())), MotionPriority::Standard);
+        declare(&mut card.engine, 3, 7.0, 2.0);
+        card.engine.set_channel_immediate(node(4), Channel::TranslateY, -9.0);
+        rest(&mut card.engine);
+        assert_eq!(card.engine.pose(node(2)).unwrap().translate_x, 44.0);
+        let picture = card.engine.pose(node(3)).unwrap();
+        assert_eq!((picture.translate_x, picture.scale_x), (7.0, 2.0));
+        assert_eq!(card.engine.pose(node(4)).unwrap().translate_y, -9.0);
+    }
+
+    #[test]
+    fn what_follows_something_else_is_left_alone() {
+        let mut card = Card::new();
+        let stops = vec![ScrollStop::new(Channel::TranslateX, vec![0.0, 100.0], vec![0.0, 50.0])];
+        card.engine.link(MotionLink::new(node(3), Channel::TranslateX, node(2), stops));
+        put(&mut card.engine, 3, Channel::TranslateX, 100.0);
+        assert_eq!(card.engine.pose(node(2)).unwrap().translate_x, 50.0);
+        card.grow();
+        for _ in 0..600 {
+            card.engine.step(1.0 / 60.0);
+        }
+        let poses = [2, 3].map(|n| card.engine.pose(node(n)).unwrap().translate_x);
+        assert_eq!(poses, [50.0, 100.0]);
+    }
+
+    /// Whatever the list of the second change leaves out was drawn 1.6 times as wide from then on.
+    #[test]
+    fn what_is_no_longer_in_the_box_when_it_changes_again_is_put_back() {
+        for own_transition in [false, true] {
+            let mut card = Card::new();
+            declare(&mut card.engine, 2, 5.0, 1.0);
+            card.grow();
+            for _ in 0..4 {
+                card.engine.step(1.0 / 60.0);
+            }
+            if own_transition {
+                let to = Frame { x: 60.0, ..card.items[0].after };
+                let inverted = card.engine.flip_from_pose(node(2), rect(card.items[0].after), rect(to));
+                card.engine.start_flip(node(2), inverted, SpringConfig::snappy());
+            }
+            let back = card.engine.flip_from_pose(node(1), rect(CARD[1]), rect(CARD[0]));
+            card.engine.start_flip(node(1), back, SpringConfig::gentle());
+            // The title is hidden, and so is the box with the label.
+            card.engine.keep_shapes(node(1), CARD[1], CARD[0], &[ShapeItem { before: card.items[1].after, after: card.items[1].before, ..card.items[1] }]);
+            rest(&mut card.engine);
+            assert!(card.engine.in_shape.is_empty());
+            for n in [2, 4, 5] {
+                let pose = card.engine.pose(node(n)).unwrap();
+                let x = if n == 2 { 5.0 } else { 0.0 };
+                assert_eq!((pose.translate_x, pose.translate_y, pose.scale_x, pose.scale_y), (x, 0.0, 1.0, 1.0), "{n}, {own_transition}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_that_rests_larger_keeps_the_shape_of_what_is_in_it() {
+        let mut card = Card::new();
+        declare(&mut card.engine, 1, 0.0, 1.5);
+        let inverted = card.engine.flip_from_pose(node(1), rect(CARD[0]), rect(CARD[1]));
+        card.engine.start_flip(node(1), inverted, SpringConfig::gentle());
+        card.engine.keep_shapes(node(1), CARD[0], CARD[1], &card.items);
+        while !card.engine.is_idle() {
+            card.engine.step(1.0 / 60.0);
+            let (title, laid_out) = (card.seen(2), card.items[0].after);
+            assert!((title.width - 1.5 * laid_out.width).abs() < 0.1, "{title:?}");
+        }
+        assert_eq!(card.engine.pose(node(2)).unwrap().transform(), MotionTransform::default());
     }
 }

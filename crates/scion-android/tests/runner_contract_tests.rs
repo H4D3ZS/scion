@@ -179,6 +179,12 @@ fn java_defines_every_method_rust_calls_with_the_same_signature() {
         ),
         (&bridge, "()V", &activity, "public void postToMainThread()"),
         (
+            &bridge,
+            "(JZFFFF)V",
+            &mounter,
+            "public void cropPicture(long id, boolean cropped, float left, float top, float right, float bottom)",
+        ),
+        (
             &measure,
             "(Ljava/lang/String;FIFLjava/lang/String;)J",
             &mounter,
@@ -473,13 +479,23 @@ fn the_android_pan_recognizer_only_reports_samples() {
     // Rust decides which views are draggable or scroll-linked; Java only attaches what it is told.
     assert!(mounter.contains("void bindPanMotion(final long id, final int axis, final boolean lifted)"));
     assert!(mounter.contains("void bindScrollMotion(final long id)"));
-    assert!(mounter.contains("void bindZoomMotion(final long id, final boolean turns, final boolean doubleTap)"));
+    let flat = |source: &str| source.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat(&mounter).contains(
+        "void bindZoomMotion( final long id, final boolean turns, final boolean doubleTap, String closer, String further)"
+    ));
+    // A button in a row takes the touch before the row hears of it, so the row listens on the way there.
+    let row = section(&mounter, "private final class ScionFrameLayout", "private void destroyView(");
+    assert!(row.contains("lift != null && lift.intercept(this, e)"));
     // The other recognizer keeps to the same.
     let zoom = java("ScionZoom");
     assert!(zoom.contains("/ density") && zoom.contains("ScionVelocity"));
     for banned in ["Animator", "setTranslation", "setScale", "setRotation", "animate()", "Interpolator"] {
         assert!(!zoom.contains(banned), "it only says what the fingers did: {banned}");
     }
+    // One tap is told once: at once where nothing else can come, or when no second one has followed.
+    assert_eq!(zoom.matches("click();").count(), 2, "{zoom}");
+    assert!(zoom.contains("return !doubleTap && click();") && zoom.contains("at.hasOnClickListeners()"));
+    assert!(section(&mounter, "class AppliedAccessibility", "void release()").contains("zoom.act(action)"));
     // A destroyed view cannot keep reporting.
     assert!(mounter.contains("view.setOnTouchListener(null)"), "destroyView must drop the recognizer");
 

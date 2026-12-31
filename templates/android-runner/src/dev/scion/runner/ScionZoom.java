@@ -1,9 +1,12 @@
 package dev.scion.runner;
 
+import android.graphics.drawable.Drawable;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.ImageView;
 
 /**
  * Pure reporter for the fingers on a node with {@code .on_zoom_motion(..)}.
@@ -13,7 +16,8 @@ import android.view.ViewConfiguration;
  * in Rust, for iOS and Android alike. Points are measured from the middle of the place the view was
  * laid out in, in the space of its parent, so that they do not grow and turn with the view.
  *
- * <p>One finger belongs to the page as long as the view is not zoomed in.
+ * <p>One finger belongs to the page as long as the view is not zoomed in. A tap belongs to the view, or
+ * to the box around it that wants one, and comes once: not before no second one can follow.
  */
 final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements View.OnTouchListener {
     /** Where the reports go. Points are logical, speeds are logical points a second. */
@@ -27,6 +31,13 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
     private static final int ENDED = 2;
     private static final int CANCELLED = 3;
     private static final int DOUBLE_TAP = 4;
+    private static final int CLOSER = 5;
+    private static final int FURTHER = 6;
+    private static final int SHOWS = 7;
+
+    /** The numbers of our own actions. Android keeps those without a type in the highest byte for its own. */
+    private static final int ACTION_CLOSER = 0x7F0F5C01;
+    private static final int ACTION_FURTHER = 0x7F0F5C02;
 
     /** A view that is this much larger than laid out is zoomed in. */
     private static final float ZOOMED_IN = 1.01f;
@@ -36,8 +47,10 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
     private final float density;
     private final int slop;
     private final Reporter reporter;
-    /** Null without a double tap: the view then handles its taps itself. */
     private final GestureDetector taps;
+    private final boolean doubleTap;
+    private final String closer;
+    private final String further;
     private final ScionVelocity velocity = new ScionVelocity();
     private final float[] point = new float[2];
 
@@ -50,18 +63,25 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
     private float downX;
     private float downY;
 
-    ScionZoom(View view, boolean turns, boolean doubleTap, float density, Reporter reporter) {
+    ScionZoom(
+            View view, boolean turns, boolean doubleTap, String closer, String further, float density, Reporter reporter) {
         this.view = view;
         this.turns = turns;
         this.density = density;
         this.reporter = reporter;
         this.slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
-        this.taps = doubleTap ? new GestureDetector(view.getContext(), this) : null;
+        this.doubleTap = doubleTap;
+        this.closer = closer;
+        this.further = further;
+        this.taps = new GestureDetector(view.getContext(), this);
+        if (!doubleTap) {
+            taps.setOnDoubleTapListener(null);
+        }
     }
 
     @Override
     public boolean onTouch(View v, MotionEvent e) {
-        boolean tapped = taps != null && taps.onTouchEvent(e);
+        taps.onTouchEvent(e);
         int action = e.getActionMasked();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
@@ -74,7 +94,6 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
                 if (isZoomedIn()) {
                     keepFromPage(true);
                 }
-                passOn(e);
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
                 look(e, -1);
@@ -91,7 +110,6 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
                     if (!isZoomedIn() || Math.hypot(x - downX, y - downY) <= slop) {
                         x = wasX;
                         y = wasY;
-                        passOn(e);
                         return true;
                     }
                     begin(e);
@@ -110,8 +128,6 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
                     reporter.report(
                             ended ? ENDED : CANCELLED, x / density, y / density, 0f, 0f, 1f, 0f,
                             speed[0] / density, speed[1] / density);
-                } else if (!tapped) {
-                    passOn(e);
                 }
                 active = false;
                 keepFromPage(false);
@@ -124,13 +140,7 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
     private void begin(MotionEvent e) {
         active = true;
         keepFromPage(true);
-        if (taps == null) {
-            // Neither a tap nor a long press any more.
-            MotionEvent cancel = MotionEvent.obtain(e);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            view.onTouchEvent(cancel);
-            cancel.recycle();
-        }
+        tellWhatItShows();
         reporter.report(BEGAN, x / density, y / density, 0f, 0f, 1f, 0f, 0f, 0f);
     }
 
@@ -201,23 +211,65 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
         }
     }
 
-    /** Lets the view have its taps, where no double tap has to be told from one. */
-    private void passOn(MotionEvent e) {
-        if (taps == null) {
-            view.onTouchEvent(e);
+    /** A picture that is fitted into its view leaves bars beside it, and those are not to be dragged into sight. */
+    private void tellWhatItShows() {
+        float aspect = 0f;
+        if (view instanceof ImageView && ((ImageView) view).getScaleType() == ImageView.ScaleType.FIT_CENTER) {
+            Drawable picture = ((ImageView) view).getDrawable();
+            if (picture != null && picture.getIntrinsicWidth() > 0 && picture.getIntrinsicHeight() > 0) {
+                aspect = (float) picture.getIntrinsicWidth() / picture.getIntrinsicHeight();
+            }
         }
+        reporter.report(SHOWS, aspect, 0f, 0f, 0f, 1f, 0f, 0f, 0f);
+    }
+
+    /** The view, or the nearest box around it, that hears taps. */
+    private View wants() {
+        View at = view;
+        while (at != null && !at.hasOnClickListeners()) {
+            at = at.getParent() instanceof View ? (View) at.getParent() : null;
+        }
+        return at;
+    }
+
+    private boolean click() {
+        View at = wants();
+        return at != null && at.performClick();
+    }
+
+    /** Offers a screen reader what fingers do. */
+    void offer(AccessibilityNodeInfo info) {
+        info.addAction(new AccessibilityNodeInfo.AccessibilityAction(ACTION_CLOSER, closer));
+        info.addAction(new AccessibilityNodeInfo.AccessibilityAction(ACTION_FURTHER, further));
+    }
+
+    /** Whether the action was one of {@link #offer}. */
+    boolean act(int action) {
+        if (action != ACTION_CLOSER && action != ACTION_FURTHER) {
+            return false;
+        }
+        tellWhatItShows();
+        reporter.report(action == ACTION_CLOSER ? CLOSER : FURTHER, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f);
+        return true;
     }
 
     @Override
     public boolean onDoubleTap(MotionEvent e) {
         look(e, -1);
+        tellWhatItShows();
         reporter.report(DOUBLE_TAP, x / density, y / density, 0f, 0f, 1f, 0f, 0f, 0f);
         return true;
     }
 
     @Override
     public boolean onSingleTapConfirmed(MotionEvent e) {
-        return view.performClick();
+        return click();
+    }
+
+    @Override
+    public boolean onSingleTapUp(MotionEvent e) {
+        // With a double tap it is not known yet that this one is all.
+        return !doubleTap && click();
     }
 
     @Override

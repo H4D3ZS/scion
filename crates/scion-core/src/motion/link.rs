@@ -84,6 +84,11 @@ impl MotionEngine {
         }
     }
 
+    /// Whether a link writes `node`'s `channel`.
+    pub(super) fn is_linked(&self, node: NodeId, channel: Channel) -> bool {
+        self.links.iter().any(|live| live.link.target == node && live.link.maps.iter().any(|map| map.channel == channel))
+    }
+
     /// Whether a target waits for its first value.
     pub(super) fn links_waiting(&self) -> bool {
         self.links.iter().any(|live| live.waiting)

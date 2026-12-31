@@ -253,9 +253,18 @@ impl GuestRuntime {
         &mut self.motion
     }
 
-    /// Takes the gesture recognizers the host still has to attach.
+    /// Takes the gesture recognizers the browser still has to attach. One that starts with a long press is not among them: the
+    /// page has none, and a drag that began at once would take every attempt to scroll for one.
     pub fn take_motion_binds(&mut self) -> Vec<scion_core::GestureBind> {
-        self.motion.take_pending_binds()
+        let mut binds = self.motion.take_pending_binds();
+        binds.retain(|bind| match bind {
+            scion_core::GestureBind::Pan(node) => {
+                let start = self.motion.pan_config(*node).map(|config| config.start);
+                start != Some(scion_core::PanStart::LongPress)
+            }
+            _ => true,
+        });
+        binds
     }
 
     /// Registers the root builder to re-run when the app calls

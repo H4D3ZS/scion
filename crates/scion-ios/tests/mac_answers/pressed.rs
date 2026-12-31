@@ -19,8 +19,8 @@ const TABS: [&str; 4] = ["Day", "Night", "Closed", "Find"];
 const SEGMENTS: [&str; 3] = ["Small", "Large", "Sold out"];
 
 /// Puts this program into a bundle, opens it and waits for its word.
-pub fn start() {
-    let dir = std::env::temp_dir().join(format!("scion-mac-answers-{}", std::process::id()));
+pub fn start(what: &str) {
+    let dir = std::env::temp_dir().join(format!("scion-mac-answers-{what}-{}", std::process::id()));
     let contents = dir.join("Answers.app/Contents");
     let program = contents.join("MacOS/answers");
     std::fs::create_dir_all(contents.join("MacOS")).unwrap();
@@ -30,7 +30,7 @@ pub fn start() {
     let signed = Command::new("codesign").args(["--force", "--sign", "-"]).arg(dir.join("Answers.app")).output().unwrap();
     assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
     let mut app = Command::new(&program)
-        .env(INSIDE, "1")
+        .env(INSIDE, what)
         .env("SCION_MAC_BARS", "phone")
         .env("SCION_MAC_WINDOW", "393x852")
         .env("SCION_DEVTOOLS", "0")
@@ -55,7 +55,7 @@ pub fn start() {
     };
     let _ = std::fs::remove_dir_all(&dir);
     match ended {
-        Some(ended) if ended.success() => println!("test mac_answers ... ok"),
+        Some(ended) if ended.success() => println!("test mac_answers, {what} ... ok"),
         Some(ended) => panic!("the app ended with {ended}"),
         None => panic!("the app did not come to an end"),
     }
@@ -237,7 +237,7 @@ fn dialog() {
     });
 }
 
-fn later(ms: u64, then: impl FnOnce() + 'static) {
+pub fn later(ms: u64, then: impl FnOnce() + 'static) {
     let mtm = MainThreadMarker::new().expect("the main thread");
     let then = dispatch2::MainThreadBound::new(then, mtm);
     let when = DispatchTime::try_from(Duration::from_millis(ms)).unwrap();

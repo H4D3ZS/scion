@@ -11,7 +11,7 @@ use std::rc::Rc;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
-use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGVector};
+use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize, CGVector};
 use objc2_foundation::{NSArray, NSNumber, NSObject, NSObjectProtocol, NSString};
 use objc2_quartz_core::{
     CABasicAnimation, CACurrentMediaTime, CAMetalLayer, CAKeyframeAnimation,
@@ -899,7 +899,29 @@ impl IosMounter {
                 view.setBackgroundColor(Some(&uicolor_from_rgba(frame.color_rgba)));
             }
         }
+        for (node, crop) in batch.crops() {
+            if let Some(view) = self.views.get(node) {
+                self.crop(view, *crop);
+            }
+        }
         CATransaction::commit();
+    }
+
+    /// Shows only a part of a picture, or all of it again.
+    fn crop(&self, view: &UIView, crop: Option<scion_core::motion::Crop>) {
+        let Some([left, top, right, bottom]) = crop.map(|crop| crop.map(CGFloat::from)) else {
+            view.setMaskView(None);
+            return;
+        };
+        let size = view.bounds().size;
+        let mask = view.maskView().unwrap_or_else(|| {
+            let mask = UIView::new(self.mtm);
+            mask.setBackgroundColor(Some(&uicolor_from_rgba(0x0000_00FF)));
+            view.setMaskView(Some(&mask));
+            mask
+        });
+        let part = CGSize::new(size.width * (1.0 - left - right), size.height * (1.0 - top - bottom));
+        mask.setFrame(CGRect::new(CGPoint::new(size.width * left, size.height * top), part));
     }
 }
 

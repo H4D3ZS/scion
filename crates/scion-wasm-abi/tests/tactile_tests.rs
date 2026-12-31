@@ -460,6 +460,26 @@ fn host_actions_encode_as_the_json_the_loader_reads() {
     );
 }
 
+/// A page has no long press, and the drag began after a few pixels: every attempt to scroll a list whose rows can be dragged moved a
+/// row, and `touch-action: none` kept the page still.
+#[test]
+fn a_drag_that_waits_for_a_long_press_is_not_bound_in_a_browser() {
+    use scion_core::motion::{MotionRequest, PanMotionAxis, PanMotionConfig, request};
+    let mut guest = guest(|rt| {
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                for (tag, waits) in [("at once", false), ("waits", true)] {
+                    let config = PanMotionConfig::new(PanMotionAxis::Y);
+                    let node = cx.view(|_| {}).height(100.0).tag(tag).id();
+                    request(MotionRequest::PanMotion { node, config: if waits { config.after_long_press() } else { config } });
+                }
+            });
+        });
+    });
+    let _ = guest.take_host_actions();
+    assert_eq!(guest.take_motion_binds(), [scion_core::GestureBind::Pan(tagged(&guest, "at once"))]);
+}
+
 /// The guide offers `.on_pan(..)` on the strength of this. Both phones pass every sample on through
 /// the same `Runtime::dispatch_pan`, which `scion-web`'s `the_phones_tell_on_pan_of_every_sample` checks.
 #[test]

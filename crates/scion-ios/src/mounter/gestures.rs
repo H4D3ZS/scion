@@ -4,14 +4,14 @@
 
 use std::cell::{Cell, RefCell};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::CGPoint;
-use objc2_foundation::NSObjectProtocol;
+use objc2_foundation::{NSArray, NSObjectProtocol, NSString};
 use objc2_ui_kit::{
-    UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState, UILongPressGestureRecognizer, UIPanGestureRecognizer,
-    UIPinchGestureRecognizer, UIRotationGestureRecognizer, UITapGestureRecognizer, UIView,
+    NSObjectUIAccessibilityAction, UIAccessibilityCustomAction, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState, UILongPressGestureRecognizer, UIPanGestureRecognizer,
+    UIImageView, UIPinchGestureRecognizer, UIRotationGestureRecognizer, UITapGestureRecognizer, UIView, UIViewContentMode,
 };
 use scion_core::{HapticStyle, NodeId, PanPhase, ZoomInput, ZoomMotionConfig, ZoomSample, node_id_from_u64, node_id_to_u64};
 use scion_layout::motion::VelocityTracker;
@@ -30,6 +30,7 @@ struct Seen {
 
 pub struct ZoomIvars {
     node: u64,
+    view: Weak<UIView>,
     /// Which recognizers are at it: a bit each, as in [`bit`].
     active: Cell<u8>,
     seen: Cell<Seen>,
@@ -75,9 +76,14 @@ define_class!(
             Bool::new(is_ours && views.is_some_and(|(one, other)| std::ptr::eq(&raw const *one, &raw const *other)))
         }
 
-        /// A page that scrolls waits until this view has said that it is not zoomed in, which it does at once.
+        /// A page that scrolls waits until this view has said that it is not zoomed in, which it does at once. A single tap waits
+        /// until it is clear that no second one comes, whether the picture hears it or a box around it, and whichever of the two
+        /// got its recognizer first.
         #[unsafe(method(gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:))]
         fn goes_first(&self, one: &UIGestureRecognizer, other: &UIGestureRecognizer) -> Bool {
+            if one.downcast_ref::<UITapGestureRecognizer>().is_some() {
+                return Bool::new(other.downcast_ref::<UITapGestureRecognizer>().is_some_and(|tap| tap.numberOfTapsRequired() == 1));
+            }
             let is_page = other.downcast_ref::<UIPanGestureRecognizer>().is_some();
             let views = one.view().zip(other.view());
             Bool::new(is_page && bit(one) == PAN && views.is_some_and(|(one, other)| !std::ptr::eq(&raw const *one, &raw const *other)))
@@ -92,10 +98,25 @@ define_class!(
             }
         }
 
+        #[unsafe(method(goCloser:))]
+        fn go_closer(&self, _action: Option<&AnyObject>) -> Bool {
+            self.tell_what_it_shows();
+            push_zoom_input(ZoomInput::Step { node: self.node(), closer: true });
+            Bool::YES
+        }
+
+        #[unsafe(method(goBack:))]
+        fn go_back(&self, _action: Option<&AnyObject>) -> Bool {
+            self.tell_what_it_shows();
+            push_zoom_input(ZoomInput::Step { node: self.node(), closer: false });
+            Bool::YES
+        }
+
         #[unsafe(method(handleDoubleTap:))]
         fn handle_double_tap(&self, sender: Option<&AnyObject>) {
             let Some(tap) = sender.and_then(|sender| sender.downcast_ref::<UITapGestureRecognizer>()) else { return };
             if let Some(at) = tap.view().and_then(|view| from_the_middle(tap, &view)) {
+                self.tell_what_it_shows();
                 push_zoom_input(ZoomInput::DoubleTap { node: self.node(), x: at.x as f32, y: at.y as f32 });
             }
         }
@@ -115,8 +136,8 @@ fn from_the_middle(recognizer: &UIGestureRecognizer, view: &UIView) -> Option<CG
 }
 
 impl ScionZoomTarget {
-    fn new(node: NodeId, mtm: MainThreadMarker) -> Retained<Self> {
-        let ivars = ZoomIvars { node: node_id_to_u64(node), active: Cell::new(0), seen: Cell::new(Seen::default()) };
+    fn new(view: &UIView, node: NodeId, mtm: MainThreadMarker) -> Retained<Self> {
+        let ivars = ZoomIvars { node: node_id_to_u64(node), view: Weak::new(view), active: Cell::new(0), seen: Cell::new(Seen::default()) };
         let this = mtm.alloc::<Self>().set_ivars(ivars);
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
@@ -124,6 +145,16 @@ impl ScionZoomTarget {
 
     fn node(&self) -> NodeId {
         node_id_from_u64(self.ivars().node)
+    }
+
+    /// A picture that is fitted into its view leaves bars beside it, and those are not to be dragged into sight.
+    fn tell_what_it_shows(&self) {
+        let Some(view) = self.ivars().view.load() else { return };
+        let picture = view.downcast_ref::<UIImageView>().filter(|view| view.contentMode() == UIViewContentMode::ScaleAspectFit);
+        // SAFETY: a plain getter, on the main thread.
+        let size = picture.and_then(|view| view.image()).map(|image| unsafe { image.size() });
+        let aspect = size.filter(|size| size.width > 0.0 && size.height > 0.0).map_or(0.0, |size| (size.width / size.height) as f32);
+        push_zoom_input(ZoomInput::Shows { node: self.node(), aspect });
     }
 
     fn on_fingers(&self, recognizer: &UIGestureRecognizer) {
@@ -138,6 +169,7 @@ impl ScionZoomTarget {
         );
         if state == UIGestureRecognizerState::Began {
             if was == 0 {
+                self.tell_what_it_shows();
                 push_zoom_input(ZoomInput::Moved(ZoomSample::at(self.node(), PanPhase::Began, at.x as f32, at.y as f32)));
             }
             ivars.active.set(was | own);
@@ -203,14 +235,22 @@ pub(super) struct Zoom {
     pub(super) config: ZoomMotionConfig,
     /// Whether the tree that is on the screen asked for it, and not only the one before.
     is_asked_for: bool,
+    /// The view that offers the actions of a screen reader.
+    view: Retained<UIView>,
     _attached: Attached,
+}
+
+impl Drop for Zoom {
+    fn drop(&mut self) {
+        self.view.setAccessibilityCustomActions(None, self.view.mtm());
+    }
 }
 
 impl Zoom {
     /// Whether the recognizers there are the ones `config` needs.
     pub(super) fn hears_the_same(&self, config: &ZoomMotionConfig) -> bool {
         let needs = |config: &ZoomMotionConfig| (config.angles.is_empty(), config.double_tap.is_some());
-        needs(&self.config) == needs(config)
+        needs(&self.config) == needs(config) && self.config.actions == config.actions
     }
 
     pub(super) fn keep(&mut self, config: ZoomMotionConfig) {
@@ -228,7 +268,7 @@ impl Zoom {
 
 /// Lets `view` be zoomed as `config` says.
 pub(super) fn attach_zoom(view: &UIView, node: NodeId, config: ZoomMotionConfig, mtm: MainThreadMarker) -> Zoom {
-    let target = ScionZoomTarget::new(node, mtm);
+    let target = ScionZoomTarget::new(view, node, mtm);
     let object: &AnyObject = target.as_ref();
     let action = Some(sel!(handleZoom:));
     let mut recognizers: Vec<Retained<UIGestureRecognizer>> = Vec::new();
@@ -250,16 +290,18 @@ pub(super) fn attach_zoom(view: &UIView, node: NodeId, config: ZoomMotionConfig,
         let double =
             unsafe { UITapGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(object), Some(sel!(handleDoubleTap:))) };
         double.setNumberOfTapsRequired(2);
-        // A single tap waits until it is clear that no second one comes.
-        for single in view.gestureRecognizers().iter().flat_map(|known| known.to_vec()) {
-            if single.downcast_ref::<UITapGestureRecognizer>().is_some() {
-                single.requireGestureRecognizerToFail(&double);
-            }
-        }
+        double.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         recognizers.push(Retained::into_super(double));
     }
+    let action = |name: &str, does| {
+        // SAFETY: `target` implements both and is kept by what this returns, which takes the actions off first.
+        unsafe { UIAccessibilityCustomAction::initWithName_target_selector(mtm.alloc(), &NSString::from_str(name), Some(object), does) }
+    };
+    let (closer, further) = &config.actions;
+    let actions = NSArray::from_retained_slice(&[action(closer, sel!(goCloser:)), action(further, sel!(goBack:))]);
+    view.setAccessibilityCustomActions(Some(&actions), mtm);
     let attached = attach(view, recognizers, Retained::into_super(Retained::into_super(target)));
-    Zoom { config, is_asked_for: true, _attached: attached }
+    Zoom { config, is_asked_for: true, view: view.retain(), _attached: attached }
 }
 
 fn attach(view: &UIView, recognizers: Vec<Retained<UIGestureRecognizer>>, target: Retained<AnyObject>) -> Attached {

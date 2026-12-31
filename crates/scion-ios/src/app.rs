@@ -442,6 +442,7 @@ impl IosAppState {
     /// recorded while applying the flush start here too.
     fn drain_motion_requests(&mut self) {
         let newly = self.mounter.take_newly_created();
+        let mut write_now = false;
         for req in scion_core::drain_requests() {
             match req {
                 scion_core::MotionRequest::Enter { node, preset } => {
@@ -457,8 +458,14 @@ impl IosAppState {
                 scion_core::MotionRequest::LayoutTransition { node, spring } => {
                     self.mounter.register_layout_transition(node, spring);
                 }
-                scion_core::MotionRequest::NoLayoutTransition { node } => self.mounter.drop_layout_transition(node),
+                scion_core::MotionRequest::NoLayoutTransition { node } => {
+                    self.mounter.drop_layout_transition(node);
+                    // The view stands where it was already, for a glide that does not come now.
+                    self.motion_engine.land_flip(node);
+                    write_now = true;
+                }
                 scion_core::MotionRequest::Nudge { node, dx, dy } => self.motion_engine.nudge(node, dx, dy),
+                scion_core::MotionRequest::LetGo { node } => self.motion_engine.let_go(node),
                 // Attach the native pan recognizer / arm the scroll delegate.
                 scion_core::MotionRequest::PanMotion { node, config } => self.mounter.attach_pan_motion(node, config),
                 scion_core::MotionRequest::ZoomMotion { node, config } => self.mounter.attach_zoom_motion(node, config),
@@ -490,7 +497,6 @@ impl IosAppState {
             }
         }
         // Launch FLIP play-backs: spring every inverted channel back to identity.
-        let mut resized = false;
         for (node, inv, spring) in self.mounter.take_pending_flips() {
             self.motion_engine.start_flip(node, inv, spring);
             let Some(after) = self.runtime.get_node(node).and_then(|node| node.frame) else { continue };
@@ -498,11 +504,12 @@ impl IosAppState {
             if (before.width, before.height) != (after.width, after.height) {
                 let items = scion_core::shape_items(&self.runtime, node, |id| self.mounter.has_layout_transition(id));
                 self.motion_engine.keep_shapes(node, before, after, &items);
-                resized = true;
+                write_now = true;
             }
         }
-        if resized {
-            // The box shows its old size already, and what is in it has to go with that before anything is drawn.
+        if write_now {
+            // What the mounter wrote to a view for a transition is not what the engine says, or not for all of it: a box shows
+            // its old size, and what is in it has to go with that. So it is written before anything is drawn.
             let placed = self.motion_engine.step(0.0).clone();
             self.mounter.apply_motion_batch(&placed);
         }

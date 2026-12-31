@@ -380,6 +380,7 @@ impl MotionHost {
                     }
                 }
                 MotionRequest::Nudge { node, dx, dy } => self.engine.nudge(node, dx, dy),
+                MotionRequest::LetGo { node } => self.engine.let_go(node),
                 MotionRequest::PanMotion { node, config } => {
                     // The builder re-enqueues this every rebuild; only report a bind when the
                     // recognizer the host must attach actually changed.

@@ -986,7 +986,11 @@ pub struct MotionBatch {
     frames: Vec<MotionFrame>,
     /// Where in `frames` a node is.
     places: NodeMap<u32>,
+    crops: Vec<(NodeId, Option<Crop>)>,
 }
+
+/// What is cut off a picture on each side, left, top, right and bottom, as parts of the size it was laid out in.
+pub type Crop = [f32; 4];
 
 impl MotionBatch {
     /// The per-node frames changed this step.
@@ -995,10 +999,17 @@ impl MotionBatch {
         &self.frames
     }
 
+    /// The pictures whose visible part changed this step: in a box that changes its proportions a picture keeps its own, so it is
+    /// larger than its place until the box has arrived. `None`: nothing is cut off any more.
+    #[must_use]
+    pub fn crops(&self) -> &[(NodeId, Option<Crop>)] {
+        &self.crops
+    }
+
     /// Whether nothing changed this step.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.frames.is_empty()
+        self.frames.is_empty() && self.crops.is_empty()
     }
 
     /// Number of nodes mutated this step.
@@ -1010,6 +1021,7 @@ impl MotionBatch {
     fn clear(&mut self) {
         self.frames.clear();
         self.places.clear();
+        self.crops.clear();
     }
 
     /// What this step changed about `node`.
@@ -1203,7 +1215,13 @@ pub struct MotionEngine {
     /// What moves because something else does, in the order it was asked for.
     links: Vec<link::Live>,
     /// The boxes on their way to another size, whose content keeps its shape.
-    shapes: Vec<shape::Shape>,
+    shapes: NodeMap<shape::Shape>,
+    /// The views that are looked after in one of them.
+    in_shape: NodeMap<shape::Place>,
+    /// The views taken from the finger that is still on them. What it does no longer counts until it comes down again.
+    let_go: NodeMap<()>,
+    /// The views that fingers zoomed.
+    zoomed: NodeMap<zoom::Zoomed>,
 }
 
 /// How a track ended.
@@ -1244,7 +1262,10 @@ impl MotionEngine {
             declared: NodeMap::default(),
             lent: NodeMap::default(),
             links: Vec::new(),
-            shapes: Vec::new(),
+            shapes: NodeMap::default(),
+            in_shape: NodeMap::default(),
+            let_go: NodeMap::default(),
+            zoomed: NodeMap::default(),
         }
     }
 
@@ -1271,6 +1292,9 @@ impl MotionEngine {
         self.lent.clear();
         self.links.clear();
         self.shapes.clear();
+        self.in_shape.clear();
+        self.let_go.clear();
+        self.zoomed.clear();
         self.batch.clear();
     }
 
@@ -1661,6 +1685,9 @@ impl MotionEngine {
         // The new tree asks for its own, and what left keeps only the exit it plays.
         self.links.clear();
         self.shapes.clear();
+        self.in_shape.clear();
+        self.let_go.clear();
+        self.zoomed.clear();
         self.immediates.retain_mut(|(node, _, _)| {
             let renamed = rename(*node);
             *node = renamed.unwrap_or(*node);
@@ -1734,6 +1761,8 @@ impl MotionEngine {
         self.lent.remove(&node);
         self.links.retain(|live| !live.names(node));
         self.forget_shape(node);
+        self.let_go.remove(&node);
+        self.zoomed.remove(&node);
         stopped
     }
 
@@ -1789,7 +1818,9 @@ impl MotionEngine {
                 driver => lands_at(driver, track.from, track.to),
             });
         }
-        self.pose(node).or_else(|| owner::look(&self.declared, node)).map(|pose| pose.value(channel))
+        // In a box that changes size the pose is what keeps its shape, and not where it belongs.
+        self.rest_in_shape(node, channel)
+            .or_else(|| self.pose(node).or_else(|| owner::look(&self.declared, node)).map(|pose| pose.value(channel)))
     }
 
     /// Springs `node` from the `inverted` transform of a layout move back to where it rests: at
@@ -1810,6 +1841,10 @@ impl MotionEngine {
             let to = self.resting(node, channel).unwrap_or(identity);
             let live = self.take_channel(node, channel);
             if live.is_none() && from == to {
+                // It is where it belongs, and the last thing written to it may still be another place.
+                if self.shown(node, channel).is_some_and(|shown| shown != to) {
+                    self.set_channel_immediate(node, channel, to);
+                }
                 continue;
             }
             // A transition caught in flight keeps its speed. A scale is relative to the laid out
@@ -1836,17 +1871,37 @@ impl MotionEngine {
                 MotionPriority::HighImpact,
             );
         }
+        // It has a way of its own now, and its box leaves it alone.
+        self.forget_shape(node);
     }
 
-    /// Puts a view that is on its way to a new place there, on the next step. What a finger holds stays in the hand.
-    pub(crate) fn land_flip(&mut self, node: NodeId) {
+    /// Has a view that was on its way to a new place, or was about to set out, written where it rests on the next step,
+    /// whatever was written to it before. What a finger holds stays in the hand, and what a play moves goes on with that.
+    pub fn land_flip(&mut self, node: NodeId) {
         for (channel, identity) in
             [(Channel::TranslateX, 0.0), (Channel::TranslateY, 0.0), (Channel::ScaleX, 1.0), (Channel::ScaleY, 1.0)]
         {
-            if !self.is_held(node, channel) && self.driving(node, channel).is_some() {
+            let plays = self.driving(node, channel).is_some_and(|track| track.play.is_some());
+            if !self.is_held(node, channel) && !plays {
                 let to = self.resting(node, channel).unwrap_or(identity);
                 self.set_channel_immediate(node, channel, to);
             }
+        }
+    }
+
+    /// Takes `node` out of the hand of whoever drags it: it springs back to its place, and what the finger still does no
+    /// longer moves it. For what the finger held is gone, and the view shows something else.
+    pub fn let_go(&mut self, node: NodeId) {
+        let held: Vec<Channel> = self.held.iter().filter(|held| held.node == node).map(|held| held.channel).collect();
+        if held.is_empty() {
+            return;
+        }
+        self.held.retain(|held| held.node != node);
+        self.let_go.insert(node, ());
+        for channel in held {
+            let to = self.declared(node).value(channel);
+            let from = self.shown(node, channel).unwrap_or(to);
+            self.start_scalar(node, channel, from, 0.0, to, Driver::Spring(SpringConfig::snappy()), MotionPriority::HighImpact);
         }
     }
 
@@ -1885,6 +1940,10 @@ impl MotionEngine {
             if t.value != before || !t.written || dt == 0.0 {
                 t.written = true;
                 self.batch.frame_mut(t.node, &self.poses, &self.declared).write_lane(&t.lane, t.value);
+                if let Lane::Channel(channel) = t.lane {
+                    let (node, value) = (t.node, t.value);
+                    self.note_rest(node, channel, value);
+                }
             }
             if settled {
                 self.free_slot(i, Over::Done);
@@ -1895,9 +1954,12 @@ impl MotionEngine {
         }
         // One-shot immediate values (live drag offsets) are written last, so a drag overrides any
         // track still settling on the same channel this frame. Drained each step.
-        for (node, channel, value) in self.immediates.drain(..) {
+        let mut immediates = std::mem::take(&mut self.immediates);
+        for (node, channel, value) in immediates.drain(..) {
             self.batch.frame_mut(node, &self.poses, &self.declared).write(channel, value);
+            self.note_rest(node, channel, value);
         }
+        self.immediates = immediates;
         // After everything that moves by itself, so what follows is not a frame behind.
         self.move_links();
         self.move_shapes();
@@ -2603,6 +2665,15 @@ impl MotionEngine {
     /// recognizer samples and call this, so rubber-banding, snap selection and release behaviour
     /// cannot drift between platforms.
     pub fn apply_pan_sample(&mut self, sample: PanSample, config: &PanMotionConfig) {
+        if !self.let_go.is_empty() {
+            match sample.phase {
+                PanPhase::Began => {
+                    self.let_go.remove(&sample.node);
+                }
+                _ if self.let_go.contains_key(&sample.node) => return,
+                _ => {}
+            }
+        }
         if config.axis.has_x() {
             self.apply_pan_axis(
                 sample.node,
@@ -2700,6 +2771,11 @@ pub enum MotionRequest {
         dx: f32,
         /// Points down.
         dy: f32,
+    },
+    /// Take a node out of the hand that drags it. See [`MotionEngine::let_go`].
+    LetGo {
+        /// The node in the hand.
+        node: NodeId,
     },
     /// Attach a velocity-preserving pan driver to `node` (the host wires the gesture recognizer).
     PanMotion {

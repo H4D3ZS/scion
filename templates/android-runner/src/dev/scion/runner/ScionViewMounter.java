@@ -364,6 +364,8 @@ public final class ScionViewMounter {
         /** {@code A11yState::flags}: checked, selected and expanded, two bits each. */
         int state;
         String value;
+        /** What zooms the view, if fingers do. */
+        ScionZoom zoom;
         /** {@code A11yTree::code}: auto, group, modal or hidden. */
         int tree = A11Y_TREE_AUTO;
 
@@ -389,6 +391,9 @@ public final class ScionViewMounter {
             String className = accessibilityClass(roleCode);
             if (className != null) {
                 info.setClassName(className);
+            }
+            if (zoom != null) {
+                zoom.offer(info);
             }
             if (disabled) {
                 info.setEnabled(false);
@@ -436,6 +441,9 @@ public final class ScionViewMounter {
                             || action == AccessibilityNodeInfo.ACTION_COLLAPSE;
             if (toggles && said(4) != 0) {
                 return host.performClick();
+            }
+            if (zoom != null && zoom.act(action)) {
+                return true;
             }
             return super.performAccessibilityAction(host, action, arguments);
         }
@@ -2823,6 +2831,8 @@ public final class ScionViewMounter {
     /** Container that can host a native swipe-row gesture. */
     private final class ScionFrameLayout extends FrameLayout {
         SwipeTracker swipe;
+        /** What drags this view once a finger has rested on it, also on a button in it. */
+        MotionPanTracker lift;
         /** Touch-ripple shader fed every touch-down (observed here; never consumed). */
         ShaderDrawable ripple;
         /** Overlay scrim: its tap only dismisses when the touch-down landed on the backdrop. */
@@ -2905,6 +2915,9 @@ public final class ScionViewMounter {
                 if (ripple != null) {
                     ripple.touch(e.getX(), e.getY());
                 }
+            }
+            if (lift != null && lift.intercept(this, e)) {
+                return true;
             }
             return (swipe != null && swipe.intercept(this, e)) || super.onInterceptTouchEvent(e);
         }
@@ -3173,7 +3186,11 @@ public final class ScionViewMounter {
         if (view == null) {
             return;
         }
-        view.setOnTouchListener(new MotionPanTracker(id, axis, lifted));
+        MotionPanTracker tracker = new MotionPanTracker(id, axis, lifted);
+        view.setOnTouchListener(tracker);
+        if (view instanceof ScionFrameLayout) {
+            ((ScionFrameLayout) view).lift = lifted ? tracker : null;
+        }
     }
 
     /** Draws {@code view} over the views beside it, also on its way back over them. */
@@ -3188,16 +3205,19 @@ public final class ScionViewMounter {
     }
 
     /** Attaches the recognizer of a node with {@code .on_zoom_motion(..)}. */
-    void bindZoomMotion(final long id, final boolean turns, final boolean doubleTap) {
+    void bindZoomMotion(
+            final long id, final boolean turns, final boolean doubleTap, String closer, String further) {
         View view = views.get(id);
         if (view == null) {
             return;
         }
-        view.setOnTouchListener(new ScionZoom(view, turns, doubleTap, density,
+        ScionZoom zoom = new ScionZoom(view, turns, doubleTap, closer, further, density,
                 (phase, x, y, dx, dy, scaleBy, turnBy, vx, vy) -> {
                     pace(view, 250);
                     activity.dispatchZoomMotion(id, phase, x, y, dx, dy, scaleBy, turnBy, vx, vy);
-                }));
+                });
+        view.setOnTouchListener(zoom);
+        accessibilityOf(id, view).zoom = zoom;
     }
 
     /**
@@ -3257,6 +3277,53 @@ public final class ScionViewMounter {
             report(0, 0f, 0f, 0f, 0f);
         }
 
+        /**
+         * Hears a finger on something in the view that wants its touches, a button in a row: the view itself
+         * is told nothing of it. Resting there lifts the view all the same, and what is in it is let go of.
+         */
+        boolean intercept(View v, MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    watch(v, e);
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (!dragging && Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > slop) {
+                        dropLift(v);
+                    }
+                    return dragging;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragging) {
+                        // Taking it here ends the touch for the button, and nothing more comes to the view.
+                        onTouch(v, e);
+                        return true;
+                    }
+                    dropLift(v);
+                    return false;
+                default:
+                    return dragging;
+            }
+        }
+
+        /** Notes where a finger came down, and lifts the view if it rests there. */
+        private void watch(View v, MotionEvent e) {
+            downX = e.getRawX();
+            downY = e.getRawY();
+            dropLift(v);
+            if (lifted) {
+                lift = () -> {
+                    lift = null;
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    raise(v);
+                    take(v);
+                };
+                v.postDelayed(lift, ViewConfiguration.getLongPressTimeout());
+            }
+            dragging = false;
+            velocity.reset();
+            velocity.addMovement(e, false);
+        }
+
         private void dropLift(View v) {
             if (lift != null) {
                 v.removeCallbacks(lift);
@@ -3268,21 +3335,7 @@ public final class ScionViewMounter {
         public boolean onTouch(View v, MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    downX = e.getRawX();
-                    downY = e.getRawY();
-                    dropLift(v);
-                    if (lifted) {
-                        lift = () -> {
-                            lift = null;
-                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                            raise(v);
-                            take(v);
-                        };
-                        v.postDelayed(lift, ViewConfiguration.getLongPressTimeout());
-                    }
-                    dragging = false;
-                    velocity.reset();
-                    velocity.addMovement(e, false);
+                    watch(v, e);
                     // Claim the touch so ACTION_MOVE still arrives; the gesture only becomes a
                     // drag once it clears slop.
                     v.onTouchEvent(e);
@@ -4210,6 +4263,25 @@ public final class ScionViewMounter {
             view.setClipBounds(new Rect(0, 0, wPx, hPx));
         } else {
             view.setClipBounds(null);
+        }
+    }
+
+    /**
+     * Shows a picture without these parts of its sides, while the box around it changes its proportions
+     * and the picture keeps its own; or all of it again.
+     */
+    public void cropPicture(long id, boolean cropped, float left, float top, float right, float bottom) {
+        View view = views.get(id);
+        if (!(view instanceof ImageView)) {
+            return;
+        }
+        int w = view.getWidth();
+        int h = view.getHeight();
+        if (cropped) {
+            view.setClipBounds(new Rect(
+                    Math.round(w * left), Math.round(h * top), Math.round(w * (1f - right)), Math.round(h * (1f - bottom))));
+        } else {
+            keepImageInsideItsFrame((ImageView) view, w, h);
         }
     }
 
