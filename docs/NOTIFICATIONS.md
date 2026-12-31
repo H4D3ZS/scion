@@ -1,5 +1,9 @@
 # Notifications, work in the background, widgets
 
+> **For development only, 31 December 2026.** An independent reading found that on Android another app on the phone can press the buttons
+> of your notifications, that a button ends a repeating reminder for good, and that a typed answer or a push can be lost. On both phones
+> what waits for one account reaches the next one after a sign-out. It is being corrected, and this note goes when a second reader has said yes.
+
 What an app does with notifications is `scion::sdk::push`, on both phones. `examples/notifications` is an app that uses
 all of it. What was seen to work, and where, is in [the record](evidence/framework-10/push-background-extensions.md).
 

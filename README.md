@@ -47,7 +47,7 @@ pub fn build_app(rt: &mut Runtime) {
 | --- | --- | --- |
 | Setting up a Mac | [SETUP](docs/SETUP.md) | on a Mac with Apple silicon |
 | State, data from a server, changes made offline, and screens that are there again after the system ended the app | [STATE](docs/STATE.md) | in tests and the iOS Simulator; Android's half on a JVM |
-| Notifications, work in the background, widgets, Live Activities, the share sheet, Siri | [NOTIFICATIONS](docs/NOTIFICATIONS.md) | in the iOS Simulator; Firebase and Android's half on a JVM |
+| Notifications, work in the background, widgets, Live Activities, the share sheet, Siri | [NOTIFICATIONS](docs/NOTIFICATIONS.md) | in the iOS Simulator; Firebase and Android's half on a JVM. **For development only** |
 | Purchases and subscriptions | [COMMERCE](docs/COMMERCE.md) | with a fake store, and with Apple's own StoreKit code on a Mac. **Not ready to sell** |
 | Native libraries in Swift, Objective-C, Java or Kotlin | [NATIVE_PLUGINS](docs/NATIVE_PLUGINS.md) | on a Mac and in the Simulator. **Maven and Kotlin for development only** |
 | Tests, and the audits of every screen | [TESTING](docs/TESTING.md) | headless, and in UIKit on a Mac |
