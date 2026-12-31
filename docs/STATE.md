@@ -1,8 +1,9 @@
 # State: where it lives and what survives
 
-> **For development only, 31 December 2026.** An independent reading found that a passcode can be written down with the state of the screens
-> when the phone goes dark or the size of the text changes, that what one account typed can reach the next one after a sign-out, and that a step
-> of `migrate` which rebuilds a table deletes the rows that point to it. It is being corrected, and this note goes when a second reader has said yes.
+> **For development only, 1 January 2027.** What a first reading found is corrected and tested. **A second reading has since proved more, and worse:**
+> a passcode shown in clear in another field after the phone goes dark, `.private()` that does not cover a field built inside the box later, a payment
+> that comes back with an account nobody chose, what one person left writing into the next one's field, a document lost while `save` answered `Ok`,
+> and a correction dropped or paid twice in the queue. None of it is corrected yet. Keep nothing in an app that you would not lose or show.
 
 One reactive runtime, plain structs, no macros. Pick the row, use the call.
 
