@@ -1,5 +1,5 @@
 //! What a frame may ask for, in units that are the same on every machine: texts the platform has to measure, bytes for the
-//! wire and bytes from the heap. Each budget keeps something that was once many times as much
+//! wire, bytes from the heap and how often it is asked. Each budget keeps something that was once many times as much
 //! (docs/evidence/framework-10/motion-performance.md).
 //!
 //! Here because a counting allocator needs `unsafe`, which only the platform crates may use (SCION006).
@@ -23,10 +23,12 @@ struct Counting;
 
 thread_local! {
     static BYTES: Cell<usize> = const { Cell::new(0) };
+    static TIMES: Cell<usize> = const { Cell::new(0) };
 }
 
 fn count(bytes: usize) {
     let _ = BYTES.try_with(|total| total.set(total.get() + bytes));
+    let _ = TIMES.try_with(|total| total.set(total.get() + 1));
 }
 
 // SAFETY: every call is forwarded unchanged to `System`; the counter itself never allocates.
@@ -86,6 +88,7 @@ struct Asked {
     measured: usize,
     wire: usize,
     heap: usize,
+    allocations: usize,
 }
 
 const ROW: f32 = 60.0;
@@ -113,7 +116,7 @@ impl Host {
     }
 
     fn frame(&mut self) -> Asked {
-        let (measured, heap) = (self.platform.0, BYTES.get());
+        let (measured, heap, allocations) = (self.platform.0, BYTES.get(), TIMES.get());
         let batch = flush_frame_batch_with_motion(
             &mut self.rt,
             &mut self.layout,
@@ -127,7 +130,12 @@ impl Host {
             let ids = self.strings.encode_batch(&batch);
             scion_android::wire::encode_frame(&batch, &ids, &mut wire);
         }
-        Asked { measured: self.platform.0 - measured, wire: wire.len(), heap: BYTES.get() - heap }
+        Asked {
+            measured: self.platform.0 - measured,
+            wire: wire.len(),
+            heap: BYTES.get() - heap,
+            allocations: TIMES.get() - allocations,
+        }
     }
 
     /// Scrolls to `row`, so that rows beyond it are bound to cells that left.
@@ -151,6 +159,8 @@ fn a_row_that_comes_into_a_list_has_its_text_measured_once() {
     for row in 10..40 {
         let asked = host.scroll_to(row);
         assert_eq!(asked.measured, 1, "one row came in, and its button is known: {asked:?}");
+        // It was 201, of which three for each of the 37 views, whose children were copied to be compared.
+        assert!(asked.allocations < 110, "{asked:?}");
     }
 }
 

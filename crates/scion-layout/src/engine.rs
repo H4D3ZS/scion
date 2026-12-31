@@ -1,11 +1,11 @@
 //! 1:1 `TaffyTree<NodeId>` synchronization, layout computation, DPI snapping, and hit-testing.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use scion_core::component::Extent;
 use scion_core::{Dimension, Frame, Insets, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
 use taffy::prelude::{AvailableSpace, Layout, Size as TaffySize, TaffyTree};
-use taffy::{LayoutInput, LayoutOutput, RunMode};
+use taffy::{LayoutInput, LayoutOutput, RunMode, TraversePartialTree};
 
 use crate::give_way::{Fits, Given, Pressed, breaks_a_word, most_room, rows_over};
 use crate::hit::hit_test_frame;
@@ -166,12 +166,8 @@ impl LayoutEngine {
         }
 
         // Collect live node IDs in deterministic order.
-        let live_ids: Vec<NodeId> = runtime
-            .nodes()
-            .map(|(id, _)| id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let mut live_ids: Vec<NodeId> = runtime.nodes().map(|(id, _)| id).collect();
+        live_ids.sort_unstable();
 
         // 2. Insert new nodes and update styles on all live nodes.
         for &scion_id in &live_ids {
@@ -214,19 +210,14 @@ impl LayoutEngine {
             let Some(&parent_taffy_id) = self.scion_to_taffy.get(&scion_id) else {
                 continue;
             };
-            let desired_children: Vec<taffy::NodeId> = node
-                .children
-                .iter()
-                .filter_map(|child_id| self.scion_to_taffy.get(child_id).copied())
-                .collect();
+            // Compared one by one: a list step asks this of every node, and changes the children of none.
+            let desired = || node.children.iter().filter_map(|child_id| self.scion_to_taffy.get(child_id).copied());
+            let existing = self.taffy.child_count(parent_taffy_id);
+            let is_same = desired().count() == existing
+                && desired().enumerate().all(|(at, child)| self.taffy.child_at_index(parent_taffy_id, at) == Ok(child));
 
-            let needs_update = self
-                .taffy
-                .children(parent_taffy_id)
-                .map(|existing| existing != desired_children)
-                .unwrap_or(true);
-
-            if needs_update {
+            if !is_same {
+                let desired_children: Vec<taffy::NodeId> = desired().collect();
                 let _ = self.taffy.set_children(parent_taffy_id, &desired_children);
                 changed.push(scion_id);
             }
@@ -716,8 +707,7 @@ impl LayoutEngine {
             }
         }
 
-        let children = node.children.clone();
-        for child_id in children {
+        for &child_id in &node.children {
             self.collect_layout_results(
                 runtime,
                 viewport,
