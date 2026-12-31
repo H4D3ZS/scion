@@ -66,6 +66,7 @@ pub fn profile(cx: &mut UiContext<'_>, app: App) {
                         .mount(cx, move || router.present(Route::PinManagement));
                     if let Some(sensor) = security::recognises_by().filter(|_| locked) {
                         let by_face = cx.create_signal(store.profile().recognise);
+                        cx.never_restores(by_face);
                         cx.use_effect(move || {
                             let wanted = by_face.get();
                             if store.profile().recognise != wanted {

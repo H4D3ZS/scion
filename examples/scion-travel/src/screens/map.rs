@@ -265,6 +265,7 @@ fn cards(cx: &mut UiContext<'_>, app: App, sights: Vec<Attraction>, chosen: Sign
     let width = fit.room().min(420.0);
     // The one that was chosen when the application was ended is chosen still.
     let page = cx.create_signal(chosen.get_untracked().unwrap_or(0));
+    cx.never_restores(page);
     let (count, margin) = (sights.len(), fit.margin());
     // A card that is turned to is the one that is chosen. The first one is not, until somebody moves the cards.
     cx.use_effect(move || {

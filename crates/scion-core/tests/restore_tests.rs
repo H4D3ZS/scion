@@ -509,3 +509,32 @@ fn text_from_another_build_or_from_nowhere_is_left_alone() {
         assert_eq!(form(&mut rt).name.get_untracked(), "Ada", "{key}={value}");
     }
 }
+
+#[test]
+fn what_was_chosen_over_a_suggestion_outlives_the_suggestion() {
+    let app = |rt: &mut Runtime, today: u32| {
+        rt.build(|cx| {
+            let (day, note) = (cx.use_state(today), cx.use_state(String::new()));
+            cx.restores_over(day, today);
+            cx.text_input(note);
+            (day, note)
+        })
+    };
+    let evening = |day: Option<u32>| {
+        let mut rt = Runtime::new();
+        let (picked, note) = app(&mut rt, 12);
+        note.set("lunch".into());
+        if let Some(day) = day {
+            picked.set(day);
+        }
+        // The phone goes dark in between, and the tree is built over what was chosen.
+        rt.set_viewport(Viewport { dark_mode: true, ..rt.viewport() });
+        let mut rt = rt.successor();
+        app(&mut rt, 12);
+        let mut rt = killed(rt);
+        let (day, note) = app(&mut rt, 13);
+        (day.get_untracked(), note.get_untracked())
+    };
+    assert_eq!(evening(None), (13, "lunch".into()), "nobody chose a day, so it is today's");
+    assert_eq!(evening(Some(3)), (3, "lunch".into()));
+}

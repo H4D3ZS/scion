@@ -36,8 +36,8 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
   changed since, a choice whose option is gone, another build of the app. `cx.started_afresh()` tells you, so that you can say it.
 - A value has the line of your code that made its signal for a name. So **rows need `cx.keyed`**: a signal made in a `for` has the same line for
   each row, nobody can say which row of today it belongs to, and the screen starts afresh. A helper that makes signals needs `#[track_caller]`.
-- What starts from the clock or from another signal starts from something else the next time. Say what it is until somebody chooses:
-  `restores_as` with a text for "today", or an `Option` that begins as `None`.
+- What starts from a suggestion that moves, such as today, starts from something else the next time: `cx.restores_over(date, today)`. A signal that
+  starts from another restored one is worked out from it again: `cx.never_restores(page)`.
 - A choice of `select_picker`, `radio_group` and the segmented control comes back as what was chosen, not as its number.
 - **A setting that you store when its switch is turned** is right where you stored it: `cx.never_restores(signal)`.
 - A route comes back through `Route::from_route_id`. One it does not know is not written, nor is what was opened from it. `Route::comes_back` can

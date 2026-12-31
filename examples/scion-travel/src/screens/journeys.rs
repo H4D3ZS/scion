@@ -507,8 +507,9 @@ pub fn add_stop(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize)
     let picked = Field::new(cx, "", vec![Rule::required("Choose somewhere to go")]);
     // It begins at the first time that is free for as long as the place takes, until somebody says another one.
     let length = move || chosen.get().map_or(60, |(kind, id)| store.length_of(PlaceRef::new(kind, id)));
-    let offered = cx.create_signal(time_at(store.first_free(journey_id, index, 60)));
+    let offered = cx.create_signal(time_at(store.first_free(journey_id, index, length())));
     let time = cx.create_signal(offered.get_untracked());
+    cx.restores_over(time, offered.get_untracked());
     cx.use_effect(move || {
         let free = time_at(store.first_free(journey_id, index, length()));
         if time.get_untracked() == offered.get_untracked() {
@@ -647,6 +648,9 @@ pub fn journey_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let going = existing.as_ref().map_or(2, |j| j.travellers.clamp(fewest, most));
     let travellers = cx.create_signal(going as u8);
     let when = cx.create_signal(calendar(start));
+    if existing.is_none() {
+        cx.restores_over(when, calendar(start));
+    }
     let has_gone = move || !can_start_on(day_of(when.get()), today, already);
     let title = if id.is_some() { "Edit journey" } else { "New journey" };
     let editing = id;

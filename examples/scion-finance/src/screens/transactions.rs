@@ -664,10 +664,10 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let kind = cx.create_signal(usize::from(existing.as_ref().is_some_and(|t| t.amount > 0)));
     let seed_date = CalendarDate { year: seed_date.year, month: seed_date.month as u8, day: seed_date.day as u8 };
     let date = cx.create_signal(seed_date);
-    // Until somebody picks one it is no date but "today", also when the form comes back after midnight.
-    cx.restores_as(date, move |date| Some(*date).filter(|date| *date != seed_date).save(), |saved| {
-        <Option<CalendarDate>>::restore(saved)?
-    });
+    if existing.is_none() {
+        // The form of yesterday evening is as good after midnight.
+        cx.restores_over(date, seed_date);
+    }
     let cleared = cx.create_signal(existing.as_ref().is_none_or(|t| t.cleared));
     let repeats = cx.create_signal(existing.as_ref().is_some_and(|t| t.recurring));
     let title = if id.is_some() { "Edit transaction" } else { "New transaction" };

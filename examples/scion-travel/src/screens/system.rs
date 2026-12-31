@@ -197,6 +197,10 @@ pub fn settings(cx: &mut UiContext<'_>, app: App) {
     let appearance = cx.create_signal(Appearance::ALL.iter().position(|a| *a == me.appearance).unwrap_or(0));
     let units = cx.create_signal(Units::ALL.iter().position(|u| *u == me.units).unwrap_or(0));
     let currency = cx.create_signal(CURRENCIES.iter().position(|c| *c == me.currency).unwrap_or(0));
+    // Stored as soon as they are chosen, so what is stored is right.
+    for setting in [appearance, units, currency] {
+        cx.never_restores(setting);
+    }
     let confirming = cx.create_signal(false);
     cx.use_effect(move || {
         let look = Appearance::ALL[appearance.get().min(Appearance::ALL.len() - 1)];

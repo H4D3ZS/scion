@@ -2967,6 +2967,17 @@ impl<'a> UiContext<'a> {
         drop(replaced);
     }
 
+    /// [`Self::restores`] for a signal that starts from a suggestion which moves by itself, such as the date of today or
+    /// the next free hour. What somebody chose comes back though the suggestion is another one by then; when nobody chose
+    /// anything, today's suggestion stands. Give it the suggestion itself, not what the signal holds: a tree that is built
+    /// again has the choice in it already.
+    ///
+    /// Not for a field that shows a stored record: that one is only right over the same record.
+    pub fn restores_over<T: Restore + PartialEq + 'static>(&self, signal: Signal<T>, suggestion: T) {
+        let save = move |value: &T| if *value == suggestion { None::<String>.save() } else { Some(value.save()).save() };
+        self.restores_as(signal, save, |saved| T::restore(&<Option<String>>::restore(saved)??));
+    }
+
     /// Keeps `signal` out of what comes back with the screen, also when a control is bound to it. For what the app stores
     /// itself, such as a setting that is written when its switch is turned: another device or a background task may have
     /// changed it since, and what is stored is right. Call it right after the hook that made the signal.
