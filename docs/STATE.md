@@ -1,5 +1,9 @@
 # State: where it lives and what survives
 
+> **For development only, 31 December 2026.** An independent reading found that a passcode can be written down with the state of the screens
+> when the phone goes dark or the size of the text changes, that what one account typed can reach the next one after a sign-out, and that a step
+> of `migrate` which rebuilds a table deletes the rows that point to it. It is being corrected, and this note goes when a second reader has said yes.
+
 One reactive runtime, plain structs, no macros. Pick the row, use the call.
 
 | State | Use | It ends |
@@ -29,7 +33,7 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
 - Call `restores` **right after the hook**: the saved value is there when it returns, so what you compute next is right.
 - What `cx.dynamic` and `cx.keyed` are keyed on has to come back too, or what is under the key is not found. A revision counter needs `restores`.
 - A route comes back through `Route::from_route_id`. One it does not know is left out, with what was opened from it.
-- **Secrets are never saved**: a masked field, a `content_type` of `Password`, `NewPassword` or `OneTimeCode`, and a field marked `.private()`.
+- **Secrets are left out**, though not yet in every case (see the note above): a masked field, a `content_type` of `Password`, `NewPassword` or `OneTimeCode`, and a field marked `.private()`.
   A keypad of your own is not bound to a field, so it is not saved either, unless you ask for it with `restores`. Do not.
 - Another build of the app starts its screens fresh. So does a field whose record has changed since, and a value behind a list that has another length.
 - Alerts, menus, toasts, the keyboard and the focus do not come back.

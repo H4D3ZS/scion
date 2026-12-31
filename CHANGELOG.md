@@ -9,7 +9,8 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   offsets come back by themselves. iOS keeps them with the scene, Android in the activity's bundle, and both drop them when the user
   closes the app. `Route::from_route_id` has to know the ids that `route_id` gives.
 - `cx.restores(signal)` and `cx.restores_as` do the same for state of your own, `cx.persist_store` for a store.
-- A field that masks its text, or asks for a password or a code, is never saved; `.private()` marks another one. The boxes for a passcode
+- A field that masks its text, or asks for a password or a code, is left out, though not yet in every case (the note in `docs/STATE.md`);
+  `.private()` marks another one. The boxes for a passcode
   no longer show their digits in DevTools and `scion mcp`.
 - **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
   `StorageError::Snapshot` are gone. Nothing takes their place, because nobody has to call anything. `Runtime::snapshot_state` takes a

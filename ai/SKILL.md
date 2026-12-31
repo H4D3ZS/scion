@@ -597,7 +597,8 @@ rt.build(|cx| {
 });
 ```
 
-A field that masks its text, or asks for a password or a code, is never saved. Mark another secret with `.private()`.
+A field that masks its text, or asks for a password or a code, is left out, though not yet in every case: read the note in
+`docs/STATE.md`. Mark another secret with `.private()`.
 
 ### 8. Theme tokens and dark mode
 
