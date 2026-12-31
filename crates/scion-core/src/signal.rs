@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 use slotmap::SlotMap;
 
 use crate::id::{NodeId, NodeMap, SignalId};
+use crate::account::Part;
 use crate::restore::{Kept, SavedValue};
 use crate::scope::{HookKind, Scope};
 
@@ -173,6 +174,10 @@ pub(crate) struct SignalStore {
     scopes: Vec<Scope>,
     /// What is created outside every scope. It never ends; it only knows the hooks that ran.
     root: Scope,
+    /// What the app keeps for a person outside of all this, and how it is cleared.
+    pub(crate) parts: Vec<Part>,
+    /// The person signed out: nothing in here is written down or handed on any more.
+    pub(crate) is_forgotten: bool,
     /// Started with [`spawn`], taken by the next flush.
     spawned: Vec<Spawned>,
     /// Set by [`dismiss_keyboard`], taken by the next flush.
@@ -295,6 +300,15 @@ pub fn dismiss_keyboard() {
 /// never left reading a screen that has gone.
 pub fn announce_screen(node: NodeId) {
     with_active_store(|store| store.borrow_mut().screen_announced = Some(node));
+}
+
+/// Marks the active store as one that belongs to nobody any more, and answers with the parts that were named in it.
+/// `None` when there is no runtime on this thread.
+pub(crate) fn forget_active() -> Option<Vec<Part>> {
+    let store = active_store().as_ref().and_then(Weak::upgrade)?;
+    let mut store = store.borrow_mut();
+    store.is_forgotten = true;
+    Some(store.parts.clone())
 }
 
 pub(crate) fn install_default_store(store: &Rc<RefCell<SignalStore>>) {

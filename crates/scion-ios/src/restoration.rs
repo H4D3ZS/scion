@@ -7,11 +7,12 @@
 
 use std::cell::RefCell;
 
-use objc2::AnyThread;
+use objc2::{AnyThread, MainThreadMarker};
 use objc2::rc::Retained;
 use objc2_foundation::{NSData, NSDictionary, NSString, NSUserActivity};
-use objc2_ui_kit::UISceneSession;
-use scion_core::{Runtime, StateSnapshot};
+use objc2_ui_kit::{UIApplication, UISceneSession};
+use scion_core::{Failure, Runtime, StateSnapshot};
+use scion_platform::storage::person::Person;
 
 const ACTIVITY: &str = "dev.scion.restoration";
 const STATE: &str = "state";
@@ -21,9 +22,27 @@ thread_local! {
     static LEFT: RefCell<Option<StateSnapshot>> = const { RefCell::new(None) };
 }
 
+/// Has a sign-out make what UIKit keeps worthless ([`scion_core::signed_out`]), and asks UIKit to drop it. Before the
+/// app is built.
+pub(crate) fn install() {
+    Person::of_this_app().install();
+    scion_core::forgets("the scenes of iOS", || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Err(Failure::NotExecuted("a sign-out belongs on the main thread".to_owned()));
+        };
+        for session in UIApplication::sharedApplication(mtm).openSessions().to_vec() {
+            session.setStateRestorationActivity(None);
+        }
+        Ok(())
+    });
+}
+
 /// The activity that UIKit keeps for the scene, or `None` when there is no app to ask.
 pub(crate) fn activity() -> Option<Retained<NSUserActivity>> {
-    let state = crate::app::saved_state()?;
+    let mut state = crate::app::saved_state()?;
+    if !Person::of_this_app().mark(&mut state) {
+        return None;
+    }
     let data = NSData::with_bytes(&state.to_bytes());
     let info = NSDictionary::from_slices(&[&*NSString::from_str(STATE)], &[&*data]);
     let activity = NSUserActivity::initWithActivityType(NSUserActivity::alloc(), &NSString::from_str(ACTIVITY));
@@ -44,6 +63,11 @@ pub(crate) fn take(session: &UISceneSession) -> Option<Retained<NSUserActivity>>
     let data = activity.userInfo()?.objectForKey(&NSString::from_str(STATE))?.downcast::<NSData>().ok()?;
     // Cut short or from another version of the framework, it is no state.
     let state = StateSnapshot::from_bytes(&data.to_vec()).ok()?;
+    // Somebody signed out since, and the app was ended before it left the screen again.
+    if !Person::of_this_app().left(&state) {
+        session.setStateRestorationActivity(None);
+        return None;
+    }
     LEFT.with(|left| left.replace(Some(state)));
     session.setStateRestorationActivity(None);
     Some(activity)

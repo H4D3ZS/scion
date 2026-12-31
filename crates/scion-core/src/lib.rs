@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod account;
 pub mod background;
 mod clock;
 mod exec;
@@ -55,6 +56,7 @@ mod text_traits;
 mod timer;
 mod viewport;
 
+pub use crate::account::{SignedOut, StillThere, forgets, signed_out};
 pub use crate::clock::VirtualClock;
 pub use crate::exit::ExitPool;
 pub use crate::embed::{
@@ -63,6 +65,8 @@ pub use crate::embed::{
 };
 pub use crate::focus::{FocusManager, KEYBOARD_AVOIDANCE_MARGIN, keyboard_avoidance_offset};
 pub use crate::lifecycle::{Arrivals, LaunchReason, LifecycleEvent, SnapshotError, StateSnapshot};
+#[doc(hidden)]
+pub use crate::lifecycle::{rebuild_requested, request_rebuild, take_rebuild_request};
 pub use crate::locale::{
     LocaleStore, current_locale, register_translations, set_locale, tr_lookup, with_active_locale,
 };

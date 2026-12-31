@@ -1231,7 +1231,10 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             }
             arrivals.first().cloned().unwrap_or_default()
         }));
-        if let Some(left) = LEFT.with(RefCell::take) {
+        // A sign-out makes what Android keeps of the screens worthless.
+        let person = scion_platform::storage::person::Person::of_this_app();
+        person.install();
+        if let Some(left) = LEFT.with(RefCell::take).filter(|left| person.left(left)) {
             runtime.restore_state(&left);
         }
         // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
@@ -1903,8 +1906,11 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeSaveState<'caller>(
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JByteArray<'caller>> {
         scion_core::crash::guard_mut("nativeSaveState", || Ok(JByteArray::null()), || {
             let state = if shows(env, &host) == Some(true) {
-                APP_STATE.with(|cell| cell.read(|state| state.saved(env))).ok().flatten().transpose()?
+                let saved = APP_STATE.with(|cell| cell.read(|state| state.saved(env))).ok().flatten().transpose()?;
+                let person = scion_platform::storage::person::Person::of_this_app();
+                saved.and_then(|mut state| person.mark(&mut state).then_some(state))
             } else {
+                // With the mark it came with: it may be somebody else's.
                 LEFT.with(|left| left.borrow().clone())
             };
             match state {

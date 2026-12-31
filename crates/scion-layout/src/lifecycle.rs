@@ -5,28 +5,7 @@
 //! "reset demo" button. Any state the app wants to keep across the rebuild lives outside the
 //! runtime (e.g. a `thread_local!` the builder reads).
 
-use std::cell::Cell;
-
-thread_local! {
-    static REBUILD: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Requests a full UI rebuild on the next frame.
-pub fn request_rebuild() {
-    REBUILD.with(|r| r.set(true));
-}
-
-/// Takes (and clears) a pending rebuild request. Called by platform shells once per frame.
-#[must_use]
-pub fn take_rebuild_request() -> bool {
-    REBUILD.with(|r| r.replace(false))
-}
-
-/// Whether a rebuild waits for the next frame. A platform shell keeps asking for frames while it does.
-#[must_use]
-pub fn rebuild_requested() -> bool {
-    REBUILD.with(Cell::get)
-}
+pub use scion_core::{rebuild_requested, request_rebuild, take_rebuild_request};
 
 #[cfg(test)]
 mod tests {

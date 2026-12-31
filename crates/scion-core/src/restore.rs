@@ -30,6 +30,9 @@ pub(crate) const SCREENS: &str = "scion:screens";
 /// The key of the build that wrote it.
 pub(crate) const BUILD: &str = "scion:build";
 
+/// The key of the mark a host puts in, of the person who used the app. See [`crate::account`].
+pub(crate) const PERSON: &str = "scion:person";
+
 /// How much the screens may come to. Android passes the state of an app through a buffer of one megabyte that all of
 /// its processes share, and ends an app that sends more.
 const MOST_BYTES: usize = 200 * 1024;

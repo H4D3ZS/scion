@@ -1614,6 +1614,7 @@ fn boot_state(
     // Before any app or OTA guest code can start a request or read a secret.
     crate::net::install();
     crate::secure_storage::KeychainStorage::install();
+    crate::restoration::install();
     crate::embed::plugins::install();
     scion_core::crash::install_panic_hook();
     #[cfg(any(

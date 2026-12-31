@@ -14,6 +14,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub mod disk;
+#[doc(hidden)]
+pub mod person;
 mod save_file;
 pub mod sync;
 

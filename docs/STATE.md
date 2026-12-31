@@ -41,6 +41,23 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
 Try it: `rt.snapshot_state(|_| None)`, a new `Runtime`, `restore_state(&saved)`, your builder. `examples/scion-finance/tests/restoration.rs`
 ends the app after each of 24 steps.
 
+## Somebody signs out
+
+```rust
+vault.forget("session")?;          // first what is yours: the token, the documents of the account
+for left in signed_out().left {    // then this, on the UI thread, in the one place where the app does it
+    say(format!("{} is still on this phone: {}", left.what, left.why.message()));
+}
+```
+
+- **The app starts over**: the runtime ends with every signal, store, stack, waiting link, query and running task in it, and your builder runs again
+  in an empty one. So tell your server before, and wait for its answer: a request that is out ends here.
+- What iOS and Android still hold of the screens is not used any more, also when the app ends in the next second.
+- What you keep outside the runtime for a person you name once, with how it goes: `cx.forgets("the draft", || ..)`, or `forgets(..)` for a part of
+  the process. Notifications, shared items and transfers name theirs.
+- Never ignore `left`. It names what is still there and why.
+- `request_rebuild()` starts over too, and is **no** sign-out: what the system holds stays good.
+
 ## A request ends in one of six ways
 
 `Result<T, Failure>`: passed, `Failed`, `Unsupported`, `NotExecuted`, `Blocked`, `Inconclusive`. **An inconclusive request is never sent again by the

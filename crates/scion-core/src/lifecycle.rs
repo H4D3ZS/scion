@@ -1,6 +1,7 @@
 //! Application lifecycle events, why the app was opened, and the state snapshot persisted when the
 //! app is backgrounded.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
@@ -157,6 +158,29 @@ fn keep<T>(queue: &mut VecDeque<T>, item: T) {
         queue.pop_front();
     }
     queue.push_back(item);
+}
+
+thread_local! {
+    static REBUILD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Asks the platform host to run the app's root builder again on the next frame, in an empty runtime: a live
+/// preset switch, a locale change, or a "reset demo" button. State the app wants to keep lives outside the
+/// runtime.
+pub fn request_rebuild() {
+    REBUILD.with(|r| r.set(true));
+}
+
+/// Takes (and clears) a pending rebuild request. Called by platform hosts once per frame.
+#[must_use]
+pub fn take_rebuild_request() -> bool {
+    REBUILD.with(|r| r.replace(false))
+}
+
+/// Whether a rebuild waits for the next frame. A platform host keeps asking for frames while it does.
+#[must_use]
+pub fn rebuild_requested() -> bool {
+    REBUILD.with(Cell::get)
 }
 
 const MAGIC: [u8; 4] = *b"SCSS";

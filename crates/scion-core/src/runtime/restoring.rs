@@ -59,6 +59,10 @@ impl Runtime {
     #[must_use]
     pub fn snapshot_state(&self, scrolled: impl Fn(NodeId) -> Option<(f32, f32)>) -> StateSnapshot {
         let mut snapshot = StateSnapshot::new();
+        // Somebody signed out, and the app has not started over yet.
+        if self.signals.borrow().is_forgotten {
+            return snapshot;
+        }
         // What no screen or store has asked for yet is as good as it was.
         for (key, saved) in &*self.saved_stores.borrow() {
             snapshot.insert(key.clone(), saved.clone());
@@ -92,6 +96,8 @@ impl Runtime {
         let mut saved: BTreeMap<String, String> =
             snapshot.entries().map(|(key, value)| (key.to_owned(), value.to_owned())).collect();
         let (screens, build) = (saved.remove(restore::SCREENS), saved.remove(restore::BUILD));
+        // For the host, which has compared it.
+        saved.remove(restore::PERSON);
         for entry in &*self.persisted_stores.borrow() {
             if let Some(raw) = saved.remove(&entry.key) {
                 self.enter(|| (entry.restore)(&raw));

@@ -306,14 +306,17 @@ impl Runtime {
     #[must_use]
     pub fn successor(&mut self) -> Self {
         let viewport = self.host_viewport();
-        let mut next = if std::mem::take(&mut self.needs_restyle) {
+        let is_forgotten = self.signals.borrow().is_forgotten;
+        // Also when the phone went dark in the same moment: that would hand over what a person left.
+        let mut next = if std::mem::take(&mut self.needs_restyle) && !is_forgotten {
             self.hand_over(viewport)
         } else {
             Self::with_viewport(viewport)
         };
         // The app goes on, so the platform does not say these again.
         next.lifecycle_state = self.lifecycle_state;
-        next.launch = self.launch.clone();
+        // A notification somebody tapped is theirs.
+        next.launch = if is_forgotten { LaunchReason::User } else { self.launch.clone() };
         next
     }
 
@@ -341,6 +344,10 @@ impl Runtime {
         next.saved_stores = std::mem::take(&mut self.saved_stores);
         next.scroll_backs = std::mem::take(&mut self.scroll_backs);
         next
+    }
+
+    pub(crate) fn signals(&self) -> &Rc<RefCell<SignalStore>> {
+        &self.signals
     }
 
     /// Runs `f` with this runtime's signal and store registries bound as the active thread-local
@@ -2321,6 +2328,10 @@ impl Runtime {
         if self.nodes.len() != old.nodes.len() || self.root != old.root {
             return false;
         }
+        // A native field keeps what was typed for its undo, and a scroller where it was.
+        if old.signals.borrow().is_forgotten {
+            return false;
+        }
         let mut geometry_same = true;
         for (id, n) in &self.nodes {
             let Some(o) = old.nodes.get(id) else { return false };
@@ -2734,6 +2745,10 @@ pub struct UiContext<'a> {
 }
 
 impl<'a> UiContext<'a> {
+    pub(crate) fn runtime(&self) -> &Runtime {
+        self.runtime
+    }
+
     /// The [`Viewport`] while this is built. It is read once: a size or padding computed from it stays
     /// when the window changes. What has to follow the keyboard or a rotation reads
     /// [`NodePatch::viewport`] in a `.reactive(..)` closure, or uses `.on_compact(..)` and the fluid
