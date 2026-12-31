@@ -130,6 +130,13 @@ back one bit off and taken for somebody else's by the new check: Travel's own te
 | simulator | The app ends itself three seconds after it came back: the next start is a fresh one | passed |
 | simulator | It ends itself while it is built: the next start is given the same state, does not use it, and is up | failed, corrected, then passed |
 | simulator | The native tab bar and its third tab, after the system ended the app | passed |
-| | One planted fault for each correction, 33 | not executed yet |
+| simulator | Finance as it ships | not executed: the app of these runs was put together by hand from the root of the repository, so nothing of its `scion.toml` was in it: another name, no Face ID |
+| headless | One planted fault for each correction, 34 | 32 found, 2 not found; the tests corrected, then those 2 found as well |
 | | The lints of the hosts with each optional feature and for an iPhone, the tests of the CLI | not executed |
 | emulator, phone | Anything of part two | not executed |
+
+**Two tests that showed nothing.** The 1,500 random lives made all their secrets on one line. That is a loop, a loop is never written down, and so
+the test passed whatever became of the secrets. The planted fault said so: a tree that is built again and forgets its secrets was not found. With
+a line for each it is found, and without the fault no life writes a secret down. A private field that is filled before it is shown had no test.
+`scripts/restoration-point-android.sh` said "as it was" when the screen could not be read after the start: the dump fails with exit 0 and the one
+from before was read again. Shown with a stand-in for `adb`, and corrected; on an emulator it has not run.
