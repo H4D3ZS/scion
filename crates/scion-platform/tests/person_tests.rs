@@ -80,8 +80,10 @@ fn a_state_is_used_once_until_the_app_has_left_the_screen_again() {
     let mut left = StateSnapshot::new();
     left.insert("cart", "3");
     assert!(person().mark(&mut left));
-    assert_eq!(person().take(left.clone()), Some(left.clone()));
+    assert!(person().is_theirs(&left) && person().is_theirs(&left));
+    assert_eq!(person().take(left.clone()), Some(left.clone()), "asking whose it is does not use it up");
     assert_eq!(person().take(left.clone()), None, "the start before this one had it and is gone");
+    assert!(person().is_theirs(&left), "used, and theirs all the same");
     assert_eq!(person().take(left.clone()), None);
 
     // It starts afresh, is left at the same place and ended by the system: this one is good.
