@@ -1,8 +1,13 @@
 # What a command loads, and what holds it
 
-**The promise.** Nothing that Scion loads gets into an app, or runs while one is built, unless it is held to a checksum that
-somebody has committed to a repository. The first table is what keeps it. The second is what does not, so that nobody
-takes the first for more than it is.
+**The promise.** What Scion fetches for a build is held to a checksum that somebody has committed to a repository: crates, Swift packages,
+Maven libraries, Gradle and its plugins, the Android platforms and build tools. The first table says how. **What you install yourself is not
+held:** Rust, the NDK, Xcode, the JDK, and Scion itself while an app takes it from a folder. The second table names it.
+
+**It does not cover a stranger's pull request.** Whoever may change the files of an app can have a build run their code: that is what a build
+script is. A third independent reading, on 31 December 2026, found ways that are easy to miss in a diff, and they are being closed: a
+`rust-toolchain.toml` that names a toolchain in the repository, `paths` or another source in `.cargo/config.toml`, an alias for `cargo audit`,
+a committed `target/` or `.scion/ios/`. Until then read these like code. And make releases with an account that never built such a request.
 
 "The app" is your repository. A test reads both tables and the code (`crates/scion-cli/tests/supply_chain.rs`): a download that
 is in one and not in the other fails it, and so does a Cargo that could change a lockfile.
