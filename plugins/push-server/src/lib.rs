@@ -33,6 +33,9 @@ pub mod fcm;
 pub const LINK: &str = "link";
 /// The key of a payload that names the message, for the receipt an app sends.
 pub const MESSAGE: &str = "nid";
+/// The key of a payload that names the person it is for, as the app knows them (`push::signed_in`). A phone changes hands, and
+/// the app drops what is for somebody else.
+pub const WHOM: &str = "scion_for";
 /// The most bytes that either service takes in a payload.
 pub const MOST_BYTES: usize = 4096;
 
@@ -133,6 +136,21 @@ fn one_line_each(headers: Vec<(&'static str, String)>) -> Result<Vec<(&'static s
         return Err(Refused::Wrong(format!("the header `{name}` is empty, or has a character that no header has")));
     }
     Ok(headers)
+}
+
+/// Writes into `data` whom the message is for, if somebody is named.
+fn name_whom(data: &mut serde_json::Map<String, Value>, whom: Option<&str>) -> Result<(), Refused> {
+    if data.contains_key(WHOM) {
+        return Err(Refused::Wrong(format!("`{WHOM}` is whom the message is for: say it with `only_for`")));
+    }
+    match whom {
+        Some("") => Err(Refused::Wrong("`only_for` names nobody".to_owned())),
+        Some(name) => {
+            data.insert(WHOM.to_owned(), Value::from(name));
+            Ok(())
+        }
+        None => Ok(()),
+    }
 }
 
 fn within_limit(body: String) -> Result<String, Refused> {

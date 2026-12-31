@@ -24,7 +24,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{LINK, MESSAGE, Next, Refused, Request, one_line_each, pkcs8, renewed, signed, unsigned, within_limit};
+use crate::{LINK, MESSAGE, Next, Refused, Request, name_whom, one_line_each, pkcs8, renewed, signed, unsigned, within_limit};
 
 /// Which of Apple's two services a token is from. The app says it with the token (`DeviceToken::service`);
 /// never find out by trying, because Apple disconnects who sends to the wrong one often.
@@ -253,11 +253,12 @@ pub struct Push {
     priority: u8,
     expires: Option<u64>,
     collapse: Option<String>,
+    whom: Option<String>,
 }
 
 impl Push {
     fn new(bundle_id: &str, environment: Environment, kind: Kind, priority: u8) -> Self {
-        Self { bundle_id: bundle_id.to_owned(), environment, kind, priority, expires: None, collapse: None }
+        Self { bundle_id: bundle_id.to_owned(), environment, kind, priority, expires: None, collapse: None, whom: None }
     }
 
     /// Something the user sees, at once.
@@ -308,6 +309,14 @@ impl Push {
         self
     }
 
+    /// Names whom it is for, by an id that the app knows as `push::signed_in`, and no address: it is in the payload. The app drops
+    /// it when somebody else has the phone by then. A Live Activity has no room for it, and its token is of one activity.
+    #[must_use]
+    pub fn only_for(mut self, person: &str) -> Self {
+        self.whom = Some(person.to_owned());
+        self
+    }
+
     /// The request for one phone. `id` is a UUID of this message to this phone, and stays when it is sent again.
     /// `bearer` is [`Key::bearer`]'s.
     ///
@@ -351,10 +360,14 @@ impl Push {
                 return Err(Refused::Wrong("`aps` is Apple's: a value of the app goes under another name".to_owned()));
             }
             let mut payload = data.clone();
+            name_whom(&mut payload, self.whom.as_deref())?;
             payload.insert(MESSAGE.to_owned(), json!(id));
             payload.insert("aps".to_owned(), aps);
             Ok(Value::Object(payload))
         };
+        if self.whom.is_some() && matches!(self.kind, Kind::Widgets | Kind::Activity { .. }) {
+            return Err(Refused::Wrong("the payload of a widget or a Live Activity names nobody".to_owned()));
+        }
         match &self.kind {
             Kind::Alert(alert) => {
                 if alert.title.is_empty() && alert.body.is_empty() {
@@ -523,6 +536,10 @@ mod tests {
             assert!(fine.to("0f", id, "j").is_err() && fine.to("0f", "i", id).is_err(), "{id:?} would be a header");
             assert!(fine.clone().collapse(id).to("0f", "i", "j").is_err(), "{id:?} would be a header");
         }
+        assert_eq!(body(&fine.clone().only_for("user-7"))["scion_for"], "user-7");
+        assert!(body(&fine).get("scion_for").is_none());
+        assert!(fine.clone().only_for("").to("0f", "i", "j").is_err() && push(Alert::new("a", "b").data("scion_for", "x")).to("0f", "i", "j").is_err());
+        assert!(Push::widgets("com.example.shop", Environment::Production).only_for("user-7").to("0f", "i", "j").is_err());
         assert!(push(Alert::new("", "")).to("0f", "i", "j").is_err());
         assert!(push(Alert::new("a", "b").data("aps", 1)).to("0f", "i", "j").is_err());
         assert!(matches!(push(Alert::new("a", "b".repeat(5000))).to("0f", "i", "j"), Err(Refused::TooLong(_))));

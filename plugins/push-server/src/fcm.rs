@@ -20,7 +20,7 @@ use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{LINK, MESSAGE, Next, Refused, Request, one_line_each, pkcs8, renewed, signed, unsigned};
+use crate::{LINK, MESSAGE, Next, Refused, Request, name_whom, one_line_each, pkcs8, renewed, signed, unsigned};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -149,6 +149,7 @@ pub struct Message {
     ttl_secs: Option<u64>,
     can_wait: bool,
     data: Map<String, Value>,
+    whom: Option<String>,
 }
 
 impl Message {
@@ -216,6 +217,14 @@ impl Message {
         self
     }
 
+    /// Names whom it is for, by an id that the app knows as `push::signed_in`, and no address: it is in the payload. The app drops
+    /// it when somebody else has the phone by then.
+    #[must_use]
+    pub fn only_for(mut self, person: &str) -> Self {
+        self.whom = Some(person.to_owned());
+        self
+    }
+
     /// The request for `address`. `id` names this message, for the receipt.
     ///
     /// # Errors
@@ -229,6 +238,7 @@ impl Message {
             return Err(Refused::Wrong(format!("`{key}` is a name that Google keeps for itself")));
         }
         let mut data = self.data.clone();
+        name_whom(&mut data, self.whom.as_deref())?;
         data.insert(MESSAGE.to_owned(), json!(id));
         // It is measured without the rest of the request.
         let bytes = data.iter().map(|(key, value)| key.len() + value.as_str().map_or(0, str::len)).sum::<usize>()
@@ -388,5 +398,15 @@ mod tests {
         assert_eq!(read(429, "", Some(120)), Next::Retry { after_secs: 120 });
         assert_eq!(of(503, "UNAVAILABLE"), Next::Retry { after_secs: 10 });
         assert!(matches!(read(404, "<html>", None), Next::Fix(_)), "a wrong address is not a phone that is gone");
+    }
+
+    #[test]
+    fn a_message_names_whom_it_is_for() {
+        let Some(account) = account() else { return };
+        let to = |message: Message| message.to(&account, &Address::Installation("fid".into()), "n-1", "ya29");
+        let sent = to(Message::alert("a", "b").only_for("user-7")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&sent.body).unwrap()["message"]["data"]["scion_for"], "user-7");
+        assert!(to(Message::alert("a", "b").only_for("")).is_err() && to(Message::alert("a", "b").data("scion_for", "x")).is_err());
+        assert!(!to(Message::alert("a", "b")).unwrap().body.contains("scion_for"));
     }
 }
