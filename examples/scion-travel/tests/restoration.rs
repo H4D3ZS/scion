@@ -73,8 +73,9 @@ fn go(h: &mut Harness, app: App, route: Route) {
 }
 
 fn settle(h: &mut Harness) {
+    let mut motion = scion::scion_core::MotionHost::new();
     for _ in 0..40 {
-        h.rt.advance_clock(250);
+        motion.advance(&mut h.rt, 250);
         h.relayout();
     }
 }
