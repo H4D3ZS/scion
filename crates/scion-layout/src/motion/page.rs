@@ -175,11 +175,11 @@ impl PageFlight {
 }
 
 /// How much is seen of a page and of the card under it, `part` of the way into the card. The page has the card's shape and
-/// picture by then, but not its words, so they change over at the end, and never let what is behind both shine through.
+/// picture by then, but not its words, so they change over at the very end, where both have nearly one size, and never let what is behind both shine through.
 #[must_use]
 pub fn hand_over(part: f32) -> (f32, f32) {
     let ramp = |from: f32, to: f32| ((part - from) / (to - from)).clamp(0.0, 1.0);
-    (1.0 - ramp(0.8, 0.99), ramp(0.6, 0.8))
+    (1.0 - ramp(0.93, 0.995), ramp(0.8, 0.93))
 }
 
 #[cfg(test)]

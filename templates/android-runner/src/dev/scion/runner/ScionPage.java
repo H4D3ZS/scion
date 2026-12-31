@@ -102,11 +102,18 @@ final class ScionPage {
         /** How much is seen of the page, and of the card under it, {@code part} of the way into the card. */
         static float[] handOver(float part) {
             return new float[] {
-                1f - Math.max(0f, Math.min(1f, (part - 0.8f) / 0.19f)),
-                Math.max(0f, Math.min(1f, (part - 0.6f) / 0.2f))
+                1f - Math.max(0f, Math.min(1f, (part - 0.93f) / 0.065f)),
+                Math.max(0f, Math.min(1f, (part - 0.8f) / 0.13f))
             };
         }
     }
+
+    /** At the far end of a flight is the card: page and card change over there. */
+    private static final int CARD = 0;
+    /** There is where a finger left the page, which is seen all the way. */
+    private static final int HAND = 1;
+    /** There is nothing, as the card is not to be seen, and the page fades. */
+    private static final int NOTHING = 2;
 
     private final ScionViewMounter mounter;
     private final View page;
@@ -154,18 +161,18 @@ final class ScionPage {
         float[] open = Pose.open(page.getWidth(), page.getHeight());
         float[] area = cardArea();
         pose = onCard(area, open);
-        fly(open, response, damping, false, area != null);
+        fly(open, response, damping, false, area != null ? CARD : NOTHING);
     }
 
     /** Lets the page go back into its card, from wherever it is and as fast as it is. */
     void close(float response, float damping) {
         float[] area = cardArea();
-        fly(onCard(area, pose), response, damping, true, area != null);
+        fly(onCard(area, pose), response, damping, true, area != null ? CARD : NOTHING);
     }
 
     /** Has the page go back to its place from where the finger left it. */
     void settle(float response, float damping) {
-        fly(Pose.open(page.getWidth(), page.getHeight()), response, damping, false, true);
+        fly(Pose.open(page.getWidth(), page.getHeight()), response, damping, false, HAND);
     }
 
     /** A finger takes the page. The point is one of the window. */
@@ -331,8 +338,8 @@ final class ScionPage {
         page.setClipToOutline(true);
     }
 
-    /** {@code carded}: at the far end is the card, and page and card change over there. */
-    private void fly(final float[] to, final float response, final float damping, final boolean leaves, final boolean carded) {
+    /** {@code far}: what is at the end that is not the page's own place. */
+    private void fly(final float[] to, final float response, final float damping, final boolean leaves, final int far) {
         stop();
         held = null;
         hideCard();
@@ -354,7 +361,10 @@ final class ScionPage {
             speedX = -spring[1] * wayX;
             speedY = -spring[1] * wayY;
             float near = leaves ? gone : 1f - gone;
-            float[] seen = carded ? Pose.handOver(near) : new float[] {Math.max(0f, Math.min(1f, 1f - near)), 1f};
+            float[] seen =
+                    far == CARD
+                            ? Pose.handOver(near)
+                            : far == HAND ? new float[] {1f, 0f} : new float[] {Math.max(0f, Math.min(1f, 1f - near)), 1f};
             page.setAlpha(seen[0]);
             card.setAlpha(alpha * seen[1]);
             show(Pose.toward(from, to, gone));

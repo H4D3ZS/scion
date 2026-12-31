@@ -656,7 +656,7 @@ fn a_page_is_drawn_in_java_as_it_is_in_rust() {
     let held = open.dragged(size, (30.0, 900.0), (200.0, 40.0));
     let flight = PageFlight::new(held, on_card, PAGE_SPRING, (900.0, 1200.0), true);
     let ([left, top, width, height], radius) = held.mask(size);
-    let (seen, under) = hand_over(0.9);
+    let (seen, under) = hand_over(0.95);
     let size_and = |rest: &str| format!("{}, {rest}", list(&[size.0, size.1]));
     let array = |values: &[f32]| format!("new float[] {{{}}}", list(values));
 
@@ -689,7 +689,7 @@ fn a_page_is_drawn_in_java_as_it_is_in_rust() {
             format!("new float[] {{ScionPage.Pose.launch({}, {}, 900f, 1200f)}}", array(&numbers(held)), array(&numbers(on_card))),
             vec![flight.launch],
         ),
-        ("hand over", "ScionPage.Pose.handOver(0.9f)".to_owned(), vec![seen, under]),
+        ("hand over", "ScionPage.Pose.handOver(0.95f)".to_owned(), vec![seen, under]),
     ];
     let checks: String = cases
         .iter()

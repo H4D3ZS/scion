@@ -24,6 +24,17 @@ use super::motion::keyframes;
 /// How many keyframes a second of flight has. The render server fills in what is between them.
 const KEYFRAMES_A_SECOND: f32 = 60.0;
 
+/// What is at the end of a flight that is not the page's own place.
+#[derive(Clone, Copy)]
+enum Far {
+    /// The card. Page and card change over there.
+    Card,
+    /// Where a finger left the page, which is seen all the way.
+    Hand,
+    /// Nothing: the card is not to be seen, and the page fades.
+    Nothing,
+}
+
 /// The way between a page and its card.
 pub(super) struct Way {
     card: Retained<UIView>,
@@ -91,14 +102,14 @@ impl Way {
         (on_screen && card[2] >= 1.0 && card[3] >= 1.0).then_some(card)
     }
 
-    /// The pose of the page on its card, and whether there is one. Without, the page fades near where it is.
-    fn on_card(&self, page: &UIView, now: PagePose) -> (PagePose, bool) {
+    /// The pose of the page on its card, or without one near where it is, and what is seen of the page there.
+    fn on_card(&self, page: &UIView, now: PagePose) -> (PagePose, Far) {
         let size = size_of(page);
         let Some(card) = self.card_area(page) else {
-            return (now.away(size), false);
+            return (now.away(size), Far::Nothing);
         };
         let picture = self.picture.as_ref().map(|picture| area(picture.convertRect_toView(picture.bounds(), Some(page))));
-        (PagePose::on_card(size, picture, card, self.card.layer().cornerRadius() as f32), true)
+        (PagePose::on_card(size, picture, card, self.card.layer().cornerRadius() as f32), Far::Card)
     }
 
     /// Where the page is now, and how fast what is seen of it moves.
@@ -115,15 +126,15 @@ impl Way {
     /// Lets the page grow out of its card.
     pub(super) fn open_out(self: &Rc<Self>, page: &UIView, mtm: MainThreadMarker) {
         let open = PagePose::open(size_of(page));
-        let (from, carded) = self.on_card(page, open);
-        self.fly(page, PageFlight::new(from, open, self.spring.get(), (0.0, 0.0), false), carded, mtm);
+        let (from, far) = self.on_card(page, open);
+        self.fly(page, PageFlight::new(from, open, self.spring.get(), (0.0, 0.0), false), far, mtm);
     }
 
     /// Lets the page go back into its card, from wherever it is.
     pub(super) fn close(self: &Rc<Self>, page: &UIView, spring: Spring, mtm: MainThreadMarker) {
         let (from, speed) = self.now();
-        let (to, carded) = self.on_card(page, from);
-        self.fly(page, PageFlight::new(from, to, spring, speed, true), carded, mtm);
+        let (to, far) = self.on_card(page, from);
+        self.fly(page, PageFlight::new(from, to, spring, speed, true), far, mtm);
     }
 
     /// Whether a finger holds the page.
@@ -163,7 +174,7 @@ impl Way {
     pub(super) fn settle(self: &Rc<Self>, page: &UIView, mtm: MainThreadMarker) {
         let (from, speed) = self.now();
         let open = PagePose::open(size_of(page));
-        self.fly(page, PageFlight::new(from, open, self.spring.get(), speed, false), true, mtm);
+        self.fly(page, PageFlight::new(from, open, self.spring.get(), speed, false), Far::Hand, mtm);
     }
 
     /// Ends whatever the page does, and leaves it in its place with its card back: something else moves it from here.
@@ -239,8 +250,8 @@ impl Way {
         mask.layer().setCornerRadius(radius.into());
     }
 
-    /// Plays a flight. `carded`: at its far end is the card, and page and card change over there.
-    fn fly(self: &Rc<Self>, page: &UIView, flight: PageFlight, carded: bool, mtm: MainThreadMarker) {
+    /// Plays a flight, whose end away from the page's own place is `far`.
+    fn fly(self: &Rc<Self>, page: &UIView, flight: PageFlight, far: Far, mtm: MainThreadMarker) {
         self.stop();
         let turn = self.turn.get();
         let size = size_of(page);
@@ -264,7 +275,11 @@ impl Way {
             let ([left, top, width, height], radius) = pose.mask(size);
             // How near the card it is, from whichever end.
             let near = if flight.leaves { gone } else { 1.0 - gone };
-            let (page, card) = if carded { hand_over(near) } else { ((1.0 - near).clamp(0.0, 1.0), 1.0) };
+            let (page, card) = match far {
+                Far::Card => hand_over(near),
+                Far::Hand => (1.0, 0.0),
+                Far::Nothing => ((1.0 - near).clamp(0.0, 1.0), 1.0),
+            };
             times.push(f64::from(part));
             let row = [
                 pose.scale, pose.x, pose.y, page,

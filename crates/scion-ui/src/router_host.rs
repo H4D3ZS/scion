@@ -927,7 +927,11 @@ fn handle_back_gesture_event<R: Route>(
             let mut h = host_ref.borrow_mut();
             let was_active = h.dragging || h.drag_beneath.is_some();
             h.dragging = false;
-            h.drag_beneath = None;
+            // It is seen until the page over it is back in its place, and not only while the finger is down.
+            if let Some(beneath) = h.drag_beneath.take() {
+                let after = if h.out_of_cards.contains_key(&entry_id) { page_settles_ms() } else { EXIT_SETTLE_MS };
+                schedule_uncovered(&mut h, beneath, after, tick, Rc::clone(host_ref));
+            }
             drop(h);
             if was_active {
                 tick.update(|n| *n = n.wrapping_add(1));
@@ -1138,6 +1142,12 @@ mod tests {
         assert_eq!(state.borrow().drag_beneath, Some(entries[0]));
         let shown = MotionKind::Animate { to: MotionTransform::IDENTITY, spring: Spring::INSTANT };
         assert!(motion::drain().iter().any(|c| c.node == home && c.kind == shown));
+        // Given up, it stays until the page is back over it.
+        rt.enter(|| {
+            let ended = EventPayload::Pan(PanEvent::Ended { vx: 0.0, vy: 0.0 });
+            handle_back_gesture_event(router, entries[1], ended, TransitionStyle::Material, &state, tick);
+        });
+        assert_eq!((state.borrow().drag_beneath, state.borrow().uncovered), (None, Some(entries[0])));
         motion::set_played(false);
     }
 

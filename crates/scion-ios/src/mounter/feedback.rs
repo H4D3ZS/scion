@@ -29,7 +29,7 @@ use objc2_quartz_core::{
 };
 use objc2_ui_kit::{
     UIControl, UIEvent, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
-    UINavigationController, UIPanGestureRecognizer, UIRectEdge, UIScreenEdgePanGestureRecognizer, UIScrollView,
+    UIPanGestureRecognizer, UIScrollView,
     UISpringTimingParameters, UITouch, UIView, UIViewAnimating, UIViewPropertyAnimator,
 };
 use scion_core::{EventPayload, HandlerId, NodeId, PanEvent, SwipeDirection};
@@ -405,12 +405,16 @@ impl ScionRubberBandController {
     }
 }
 
+/// How far from the edge a finger may come down to take the screen back, in points. An ordinary pan with this rule, and not
+/// UIKit's screen edge recognizer: on iOS 26.3 that one heard nothing of a swipe that a test or an assistive tool makes.
+const EDGE: CGFloat = 20.0;
+
 /// Predictive-back state.
 pub(super) struct BackIvars {
     handler: Cell<Option<HandlerId>>,
     /// Pose of the screen before the gesture, during one.
     resting: Cell<Option<Pose>>,
-    edge: RefCell<Option<Retained<UIScreenEdgePanGestureRecognizer>>>,
+    edge: RefCell<Option<Retained<UIPanGestureRecognizer>>>,
     /// Whether the screen is the top of a stack, and the screen it would go back to.
     stacked: Cell<bool>,
     beneath: RefCell<Option<Retained<UIView>>>,
@@ -433,20 +437,35 @@ define_class!(
     unsafe impl NSObjectProtocol for ScionPredictiveBackController {}
 
     unsafe impl UIGestureRecognizerDelegate for ScionPredictiveBackController {
-        /// A navigation controller around Scion, which in an embedded app is the host's, has a back
-        /// gesture at the same edge. While there is a screen of Scion's to go back to, it waits for this
-        /// one: otherwise one swipe could leave the app's screen instead of the router's. At the root this
-        /// recognizer is off, and the host's goes ahead.
+        /// Only a finger that comes down at the edge the screen came from. Every other one is not even looked at, so that
+        /// nothing on the page waits for this.
+        #[unsafe(method(gestureRecognizer:shouldReceiveTouch:))]
+        fn starts_at_the_edge(&self, edge: &UIGestureRecognizer, touch: &UITouch) -> Bool {
+            let Some(window) = edge.view().and_then(|view| view.window()) else { return Bool::NO };
+            let (x, width) = (touch.locationInView(Some(&window)).x, window.bounds().size.width);
+            Bool::new(if self.ivars().side > 0.0 { x <= EDGE } else { x >= width - EDGE })
+        }
+
+        /// And only if it goes inwards. One that goes up or down scrolls the page.
+        #[unsafe(method(gestureRecognizerShouldBegin:))]
+        fn goes_inwards(&self, edge: &UIGestureRecognizer) -> Bool {
+            let Some(pan) = edge.downcast_ref::<UIPanGestureRecognizer>() else { return Bool::YES };
+            let speed = pan.velocityInView(pan.view().as_deref());
+            Bool::new(self.ivars().side * speed.x > speed.y.abs())
+        }
+
+        /// What else a finger drags waits for this one: the page that scrolls, and the back gesture of a navigation controller
+        /// around Scion, which in an embedded app is the host's. Otherwise one swipe could leave the app's screen instead of the
+        /// router's. At the root this recognizer is off, and the host's goes ahead.
         #[unsafe(method(gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:))]
         fn goes_first(&self, _edge: &UIGestureRecognizer, other: &UIGestureRecognizer) -> Bool {
-            let around = other.view().and_then(|view| view.nextResponder());
-            Bool::new(around.is_some_and(|around| around.downcast_ref::<UINavigationController>().is_some()))
+            Bool::new(other.downcast_ref::<UIPanGestureRecognizer>().is_some())
         }
     }
 
     impl ScionPredictiveBackController {
         #[unsafe(method(handleEdge:))]
-        fn handle_edge(&self, pan: &UIScreenEdgePanGestureRecognizer) {
+        fn handle_edge(&self, pan: &UIPanGestureRecognizer) {
             let Some(view) = pan.view() else {
                 return;
             };
@@ -524,13 +543,13 @@ impl ScionPredictiveBackController {
         let controller: Retained<Self> = unsafe { msg_send![super(this), init] };
         // SAFETY: `controller` implements `handleEdge:` and is retained by the mounter.
         let edge = unsafe {
-            UIScreenEdgePanGestureRecognizer::initWithTarget_action(
+            UIPanGestureRecognizer::initWithTarget_action(
                 mtm.alloc(),
                 Some(controller.as_ref()),
                 Some(sel!(handleEdge:)),
             )
         };
-        edge.setEdges(if rtl { UIRectEdge::Right } else { UIRectEdge::Left });
+        edge.setMaximumNumberOfTouches(1);
         edge.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
         view.setUserInteractionEnabled(true);
         view.addGestureRecognizer(&edge);
@@ -598,7 +617,7 @@ impl ScionPredictiveBackController {
     /// The gesture on a page that grew out of a card: the page goes where the finger goes, smaller the further it is, over the
     /// screen it came from. What the handler does at the end sends it into the card; if it does nothing, it goes back to its
     /// place.
-    fn carry(&self, pan: &UIScreenEdgePanGestureRecognizer, view: &UIView, way: &Rc<super::page::Way>) {
+    fn carry(&self, pan: &UIPanGestureRecognizer, view: &UIView, way: &Rc<super::page::Way>) {
         let mtm = MainThreadMarker::from(self);
         let around = view.superview();
         let moved = pan.translationInView(around.as_deref());
@@ -640,7 +659,7 @@ impl ScionPredictiveBackController {
     /// The gesture on the top screen of a stack. The handler shows the screen beneath when the
     /// gesture starts, and what it does at the end moves both on; if it does nothing (the app
     /// stayed, or the gesture was given up) they spring back.
-    fn slide(&self, pan: &UIScreenEdgePanGestureRecognizer, view: &UIView) {
+    fn slide(&self, pan: &UIPanGestureRecognizer, view: &UIView) {
         let ivars = self.ivars();
         let width = view.bounds().size.width.max(1.0) as f32;
         let side = ivars.side;
