@@ -27,9 +27,14 @@ SCION = os.environ.get("SCION_BIN", str(REPO / "target/debug/scion"))
 UNKNOWN_API = {"E0405", "E0412", "E0422", "E0423", "E0425", "E0432", "E0433", "E0559", "E0560", "E0599", "E0609"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
-# Rules of `scion verify` that are younger than the tasks. The tasks and their solutions are frozen, so they are held to the
-# rules they were written under, as a frozen run is. Every other rule counts. Take a kind out when tasks are frozen anew.
-YOUNGER_RULES = {"word_broken"}  # blocks since 30 December 2026
+# Rules of `scion verify` that are younger than a frozen solution of `selftest`, for the solutions that break them. Nobody may
+# change those, so they are held to the rules they were written under. Every other rule counts for them, and for every other
+# app, also one that `score` judges, all of them do. Take a line out when tasks are frozen anew.
+YOUNGER_RULES = {
+    # Blocks since 30 December 2026. "Basil" and "Remove" do not fit in one line at 3.1 times the type, and the row says that it
+    # is 104 points high, where two lines do not fit either.
+    "plant-shelf/good/recycled-list": {"word_broken"},
+}
 
 # The frozen graders import this file from the checkout they grade against. This copy is not the frozen one.
 if __name__ != "__main__" and os.environ.get("SCION_BENCH_UNFROZEN") != "1":
@@ -95,8 +100,8 @@ def prepare(task, run_dir):
     print(f"prompt: {run_dir}/PROMPT.md\nworking directory: {run_dir}/app\nrun the agent with PATH={run_dir}/bin:{Path(SCION).parent}:$PATH")
 
 
-def refused_by_younger_rules_alone(out):
-    """Whether `scion verify` refused an app for nothing but [`YOUNGER_RULES`]."""
+def refused_by_younger_rules_alone(out, younger):
+    """Whether `scion verify` refused an app for nothing but the kinds in `younger`."""
     try:
         report = json.loads(out)
     except ValueError:
@@ -104,11 +109,11 @@ def refused_by_younger_rules_alone(out):
     blocking = [v["kind"] for v in report["violations"] if v["tier"] == "floor" or (v["tier"] == "reflex" and not v["justified"])]
     seen = len(report["routes"]["observed"]) == len(report["routes"]["requested"])
     rest = seen and all(report[part]["passed"] for part in ("parity", "interaction", "perf"))
-    return rest and 0 < len(blocking) == report["total_violations"] and set(blocking) <= YOUNGER_RULES
+    return rest and 0 < len(blocking) == report["total_violations"] and set(blocking) <= set(younger)
 
 
-def judge(task, app, stop_early=False):
-    """Runs the gates in order; `failed_at` is the first that failed, or None."""
+def judge(task, app, stop_early=False, younger=()):
+    """Runs the gates in order; `failed_at` is the first that failed, or None. `younger`: see [`YOUNGER_RULES`]."""
     accept = (TASKS / task / "accept.rs").read_text()
     # Written last, so an agent's own file of that name cannot stand in for it.
     (app / "tests").mkdir(exist_ok=True)
@@ -133,8 +138,8 @@ def judge(task, app, stop_early=False):
                 # Every test in accept.rs has to have run: a manifest could switch test targets off.
                 ran = sum(int(n) for n in re.findall(r"test result: ok\. (\d+) passed", out))
                 gate["passed"] = gate["passed"] and ran == accept.count("#[test]")
-            if name == "verify" and not gate["passed"] and refused_by_younger_rules_alone(out):
-                gate.update(passed=True, not_counted=sorted(YOUNGER_RULES))
+            if name == "verify" and not gate["passed"] and refused_by_younger_rules_alone(out, younger):
+                gate.update(passed=True, not_counted=sorted(younger))
             if not gate["passed"]:
                 failed_at = failed_at or name
                 gate["output"] = (out + err)[-3000:]
@@ -212,7 +217,7 @@ def selftest(names, work):
             for path in app.glob("**/*.rs"):
                 if "target" not in path.relative_to(app).parts:
                     path.touch()
-            got = judge(task, app, stop_early=True)
+            got = judge(task, app, stop_early=True, younger=YOUNGER_RULES.get(f"{task}/{label}", ()))
             good = got["failed_at"] == want
             ok &= good
             younger = got["gates"].get("verify", {}).get("not_counted")

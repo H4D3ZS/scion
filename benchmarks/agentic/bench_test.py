@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench
 
 BROKEN = ("word_broken", "reflex", False)
+KINDS = {"word_broken"}
 
 
 def report(*found, perf=True, observed=1):
@@ -19,8 +20,8 @@ def report(*found, perf=True, observed=1):
 
 class YoungerRules(unittest.TestCase):
     def test_a_younger_rule_alone_is_not_counted(self):
-        self.assertTrue(bench.refused_by_younger_rules_alone(report(BROKEN)))
-        self.assertTrue(bench.refused_by_younger_rules_alone(report(BROKEN, ("text_contrast", "reflex", True), ("alignment", "finish", False))))
+        self.assertTrue(bench.refused_by_younger_rules_alone(report(BROKEN), KINDS))
+        self.assertTrue(bench.refused_by_younger_rules_alone(report(BROKEN, ("text_contrast", "reflex", True), ("alignment", "finish", False)), KINDS))
 
     def test_everything_else_is(self):
         for name, out in {
@@ -31,7 +32,15 @@ class YoungerRules(unittest.TestCase):
             "no report": "error: could not compile",
         }.items():
             with self.subTest(name):
-                self.assertFalse(bench.refused_by_younger_rules_alone(out))
+                self.assertFalse(bench.refused_by_younger_rules_alone(out, KINDS))
+
+    def test_without_one_it_is_counted(self):
+        self.assertFalse(bench.refused_by_younger_rules_alone(report(BROKEN), ()))
+
+    def test_each_names_a_solution_there_is(self):
+        for case in bench.YOUNGER_RULES:
+            task, solution = case.split("/", 1)
+            self.assertTrue((bench.TASKS / task / solution).is_dir(), case)
 
 
 if __name__ == "__main__":
