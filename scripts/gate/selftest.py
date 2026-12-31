@@ -7,6 +7,7 @@
 3. run.sh, storage.sh and the Cargo shim run against a disk that is full before the start, or in the middle of a suite:
    that is exit 75 and says so, and is not a failed test. The shim also finds the real Cargo behind a test's stand-in.
 4. Jobs that wait for the lock run in the order they came, and one that waits for somebody while it holds it is ended.
+5. The parts of the gate are the whole of it, and in-parts.sh passes when each of them did, and not when one did not.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -67,11 +68,11 @@ def env(h, **more):
             "GIT_CONFIG_GLOBAL": f"{h}/gitconfig", **more}
 
 
-def gate(fail="", nth=0):
+def gate(fail="", nth=0, *options, script="full-gate.sh"):
     h = home(True)
     try:
         # By its path, as run.sh starts it: `bash` in front would hide that it is not executable.
-        done = subprocess.run([str(h / "checkout/scripts/gate/full-gate.sh")], cwd=h, env=env(h, FAIL=fail, NTH=str(nth)),
+        done = subprocess.run([str(h / "checkout/scripts/gate" / script), *options], cwd=h, env=env(h, FAIL=fail, NTH=str(nth)),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120)
         ran = h / "ran"
         return done.returncode, ran.read_text().splitlines() if ran.exists() else [], done.stdout
@@ -212,6 +213,21 @@ def main():
     out = gate("cargo audit", 1)[2]  # It is read through a pipe.
     judge(out.startswith("WARNING: the output is a pipe") and out.rstrip().split("\n")[-1].startswith("full-gate: FAILED, 1 step"),
           "into a pipe: it warns, and its last line says FAILED", "a pipe hides the result\n" + out[-600:])
+
+    count = len(re.findall("^part ", (HERE / "full-gate.sh").read_text(), re.M))
+    # `rustup which` is asked in every part and is no step.
+    steps = lambda commands: [command for command in commands if command != "rustup which cargo"]
+    with ThreadPoolExecutor(count + 3) as pool:
+        parts = [pool.submit(gate, "", 0, "--part", str(n)) for n in range(1, count + 2)]
+        good, bad = (pool.submit(gate, fail, 1, "t", script="in-parts.sh") for fail in ("", "cargo audit"))
+    parts = [one.result() for one in parts]
+    together = [command for one in parts[:count] for command in steps(one[1])]
+    judge(count > 3 and together == steps(ran) and all(one[0] == 0 for one in parts[:count]) and parts[count][0] == 2,
+          f"the {count} parts of the gate are the whole of it, and there is no part {count + 1}",
+          f"the {count} parts ran {len(together)} commands and the gate {len(steps(ran))}; exits {[one[0] for one in parts]}")
+    ends = [(one.result()[0], one.result()[2].rstrip().split("\n")[-1][:18]) for one in (good, bad)]
+    judge(ends == [(0, "full-gate: passed"), (1, "full-gate: FAILED;")], "one part after the other: it passes when all did, and fails when a step of one failed",
+          f"one part after the other: {ends}\n{good.result()[2][-900:]}")
 
     order = "".join(in_turn())
     judge(order == "acdefg", "jobs run in the order they came, not without their caller, and not never", f"jobs that came as a to g, b without its caller, ran as {order}")

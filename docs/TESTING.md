@@ -144,7 +144,8 @@ checkout must be clean.
 
 | Script in `scripts/gate/` | What it is for |
 | --- | --- |
-| `full-gate.sh` | the steps |
+| `full-gate.sh` | the steps, in six parts; `--part <n>` runs one |
+| `in-parts.sh` | the whole gate, giving the lock back after each part so that one other job runs in between. Not for the rounds of a candidate |
 | `run.sh`, `bin/cargo`, `storage.sh` | one heavy job at a time, in the order they came, under the storage guard, with its log and exit status kept |
 | `idle.py` | ends a job that did nothing for ten minutes (exit 124) and says what it waited for, such as a window that nobody closes |
 | `env.sh` | finds the JDK, the Android SDK and the NDK of this machine; a JDK has to make a key to be taken |

@@ -15,6 +15,8 @@
 # Until 30 December 2026 a copy on the machine was run and compared with this one; the lock, the storage guard and the
 # Cargo shim were the machine's own. Now there is nothing but the checkout, and `setup.sh` prepares a machine for it.
 # Its first step, selftest.py, proves that a failure in each step reaches the exit status.
+#
+# `--part <n>` runs one part of it, between two lines that begin with `part`. in-parts.sh runs all of them, one after the other.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); cd "$here/../.." || exit 2
 . "$here/env.sh"; . "$here/storage.sh"
 export PATH=$here/bin:$PATH  # Cargo under the storage guard
@@ -25,14 +27,19 @@ export SCION_REQUIRE_JVM=1 SCION_REQUIRE_IOS=1 SCION_REQUIRE_XCODE=1 PYTHONDONTW
 export CARGO_INCREMENTAL=0
 [ -p /dev/stdout ] && echo "WARNING: the output is a pipe. The exit status you will see is that of its last command, not of this gate."
 rc=0; failed=0  # Every step's exit code is kept.
+only=; [ "${1:-}" = --part ] && only=${2:-}; now=0; ran=0
+part(){ now=$((now + 1)); }
+mine(){ [ -z "$only" ] || [ "$only" = $now ]; }
 [ -n "${SCION_STORAGE_MARK:-}" ] || { export SCION_STORAGE_MARK=$(mktemp -u); trap 'rm -f "$SCION_STORAGE_MARK"' EXIT; }
 step(){
-  echo "=== $*"; local at=$SECONDS; "$@"; c=$?
+  mine || return 0
+  ran=$((ran + 1)); echo "=== $*"; local at=$SECONDS; "$@"; c=$?
   storage_hit $c && { echo "=== exit $c"; storage_note; echo "full-gate: STOPPED, storage exhausted; $failed step(s) had failed before; not a result"; exit 75; }
   echo "=== exit $c after $((SECONDS - at)) s"; [ $c = 0 ] || { rc=1; failed=$((failed + 1)); }
 }
 S="cargo run -q -p scion-cli --bin scion --"
-echo "HEAD $(git rev-parse HEAD)"; df -k / | tail -1; du -sk target ~/.cargo/targets 2>/dev/null
+echo "HEAD $(git rev-parse HEAD)"; df -k / | tail -1; [ -n "$only" ] || du -sk target ~/.cargo/targets 2>/dev/null
+part  # The scripts themselves, and every lint.
 step python3 scripts/gate/selftest.py
 step python3 scripts/gate/test_watch.py
 step python3 scripts/recovery/test_backup.py
@@ -63,6 +70,7 @@ step cargo clippy -p scion-android --target aarch64-linux-android --all-targets 
 # `sdk-*` features are still only compiled together.
 for f in ota hot-reload devtools motion-acceptance voice; do step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps --features $f -- -D warnings -A clippy::missing_const_for_thread_local; done
 step cargo clippy -p scion-core -p scion-layout -p scion-wasm-abi -p scion-web -p hello-lippie-wasm -p scion-gallery-wasm -p scion-commerce-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings
+part  # The tests of the workspace.
 step python3 scripts/run-tests.py --min 1000 -- --workspace --no-fail-fast
 step python3 scripts/test_run_tests.py
 step python3 scripts/run-tests.py --min 1 -- -p scion-android --test motion_alloc_tests
@@ -71,7 +79,7 @@ step python3 scripts/run-tests.py --min 10 -- -p motion-acceptance --features ac
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test build_lock_tests
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --lib storage
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test intelligence_tests
-# The slow tests that are ignored by default.
+part  # The slow tests that are ignored by default.
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test cli_tests -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test hot_release_audit -- --ignored
 # Added 2026-12-29 for candidate C3: both were ignored by default and in no step, so no gate had ever run them.
@@ -91,6 +99,7 @@ step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_answer
 # Added 2026-12-30 with the native halves of the plugins: Scion's own commands compile their Swift, Java and Kotlin, and an
 # app on this Mac gets answers from them. Gradle and the two Java tests below load pinned libraries from Google and Maven.
 step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib xcode::adapters -- --ignored
+part  # The vendors' tools and libraries.
 step python3 scripts/run-tests.py --min 4 -- -p scion-cli --lib gradle -- --ignored --test-threads 2
 # Purchases against Apple's own StoreKit code and the real classes of Play Billing. No account, and no money moves.
 step python3 scripts/run-tests.py --min 2 -- -p scion-plugin-storekit2 --test apple_storekit -- --ignored
@@ -98,6 +107,7 @@ step python3 scripts/run-tests.py --min 1 -- -p store-paywall --test catalyst --
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-play-billing --test jvm -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-fcm --test jvm -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-revenuecat --test compiles -- --ignored
+part  # What a release costs, upstream Cargo, the benchmarks and the advisories.
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture
 # Added 2026-12-30: what each kind of motion costs. Only a release build is held to the frame budget.
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-cli --lib motion_cost -- --nocapture
@@ -108,7 +118,7 @@ step env CARGO_TARGET_DIR=$UPT PATH=$(dirname $UP):$PATH $UP test -p scion-core 
 step env CARGO_TARGET_DIR=$UPT PATH=$(dirname $UP):$PATH $UP check -p scion-cli
 rm -rf $UPT
 # Documented exception (docs/TESTING.md): recorded, not a gate.
-echo "=== cargo fmt --all --check (documented exception)"; F=$(cargo fmt --all --check 2>/dev/null | grep -c '^Diff in'); echo "=== $F differences"
+mine && { echo "=== cargo fmt --all --check (documented exception)"; F=$(cargo fmt --all --check 2>/dev/null | grep -c '^Diff in'); echo "=== $F differences"; }
 step python3 benchmarks/agentic/bench_test.py
 step python3 benchmarks/agentic/bench.py selftest
 step python3 benchmarks/devenv/test_devenv.py
@@ -121,7 +131,8 @@ step python3 scripts/check-codesign-upstream.py --online
 step cargo audit
 step cargo deny check
 step python3 scripts/run-tests.py --min 1 -- -p native-input --features acceptance
-rm -f target/aarch64-apple-ios/release/*.dylib
+part  # A release for a phone, and every screen of every app.
+mine && rm -f target/aarch64-apple-ios/release/*.dylib
 # Twice: the units of the dependencies are shared by every checkout on this machine. When another build replaces one
 # between these two, Cargo has to link the first binary again before it is evidence (SCION016). Fresh, a build takes 0.4 s.
 for again in 1 2; do
@@ -143,6 +154,7 @@ step $S knowledge validate
 step $S docs --write
 step git status --short
 step test -z "$(git status --porcelain)"
-df -k / | tail -1; du -sk target ~/.cargo/targets 2>/dev/null
-[ $rc = 0 ] && echo "full-gate: passed" || echo "full-gate: FAILED, $failed step(s); look for '=== exit' lines that are not 0"
+df -k / | tail -1; [ -n "$only" ] || du -sk target ~/.cargo/targets 2>/dev/null
+[ $ran = 0 ] && { echo "full-gate: FAILED, there is no part $only"; exit 2; }
+[ $rc = 0 ] && echo "full-gate: ${only:+part $only }passed" || echo "full-gate: ${only:+part $only }FAILED, $failed step(s); look for '=== exit' lines that are not 0"
 exit $rc
