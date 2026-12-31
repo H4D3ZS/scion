@@ -17,6 +17,9 @@ use crate::style::{KeepsWords, keeps_words, taffy_style};
 /// and applied as padding on Android.
 const TEXT_AREA_INSET: f32 = 8.0;
 
+/// The narrowest a button gets for the sake of another one's word: what Apple asks for, and `scion verify`.
+const FINGER: f32 = 44.0;
+
 /// Engine-internal maps keyed by arena / taffy ids, hashed with [`KeyHasher`]: the keys are
 /// generational indices, so SipHash buys nothing, and it is a large share of an OTA guest's
 /// first-frame fuel.
@@ -441,6 +444,10 @@ impl LayoutEngine {
                     let breaks = word > most;
                     if breaks {
                         word = if keeps == KeepsWords::InWrappingRow { most.max(0.0) } else { 0.0 };
+                    }
+                    // Room for one word must not come from a neighbour that a finger has to hit.
+                    if keeps == KeepsWords::InGivenRow && node.kind == WidgetKind::Button {
+                        word = word.max(FINGER - pad_h);
                     }
                     max_width = Some(word);
                     if !rows_over(runtime, scion_id, viewport).is_empty() {

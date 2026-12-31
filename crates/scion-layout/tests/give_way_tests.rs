@@ -143,6 +143,29 @@ fn equal_columns_stay_equal_until_a_word_needs_more() {
     assert!(narrow[2].1 > 0.0 && narrow[2].2 == 200.0, "{narrow:?}");
 }
 
+/// Four seats beside each other, and two of them say that they are taken. The room for that must not come from the others until
+/// no finger can hit them: the row wraps before that.
+#[test]
+fn a_button_that_makes_room_for_a_word_can_still_be_hit() {
+    let mut wrapped = 0;
+    for width in 180..400 {
+        let seats = laid_out(window(width as f32, 1.0), |cx, ids| {
+            cx.hstack(|cx| {
+                for label in ["B1", "Taken", "Taken", "B4"] {
+                    let button = cx.button(label).font_size(16.0).padding(Insets::symmetric(4.0, 4.0));
+                    ids.push(button.flex_grow(1.0).min_width(Dimension::Px(0.0)).id());
+                }
+            })
+            .gap(8.0)
+            .width(Dimension::Percent(100.0));
+        });
+        assert!(seats.iter().all(|seat| seat.2 >= 43.9), "{width}: {seats:?}");
+        assert!(seats[1].2 >= 55.9 && seats[2].2 >= 55.9, "{width}: {seats:?}");
+        wrapped += usize::from(seats[3].1 > 0.0);
+    }
+    assert!(wrapped > 0 && wrapped < 100, "{wrapped}");
+}
+
 /// A symbol and its label, in a row with a button: the button goes below, and the symbol stays where it is.
 #[test]
 fn a_symbol_is_not_parted_from_its_label_while_another_row_can_give_way() {
