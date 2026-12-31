@@ -115,6 +115,8 @@ violation_kinds! {
     OffScreen = "off_screen", Floor;
     /// `--native`: a touch in the middle of a control reaches something else.
     ControlCovered = "control_covered", Floor;
+    /// `--native`: the icon of a system control lies on its label.
+    IconOnLabel = "icon_on_label", Floor;
     /// `--native`: a picture is not the stored one.
     PictureChanged = "picture_changed", Floor;
     /// A release binary with an interpreter in it.

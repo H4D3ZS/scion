@@ -243,6 +243,7 @@ const NOT_FROM_A_SCENE: &[(ViolationKind, &str)] = &[
     (ViolationKind::NativeFrameDiffers, "read from UIKit's views, not from an arena: `native_verify.rs`"),
     (ViolationKind::OffScreen, "the same: `native_verify.rs`"),
     (ViolationKind::ControlCovered, "the same: `native_verify.rs`"),
+    (ViolationKind::IconOnLabel, "the same: `native_verify.rs`"),
     (ViolationKind::PictureChanged, "compares pictures: the tests in `verify/native/baseline.rs`"),
 ];
 

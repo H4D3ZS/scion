@@ -91,7 +91,7 @@ step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test a8_separation -
 step python3 scripts/run-tests.py --min 3 -- -p scion-cli --test release_tests -- --ignored
 # Added 2026-12-30: what only UIKit can say, in a window on this Mac, so somebody has to be logged in. Faults planted in
 # an app are found there, its bars and sheet are there on the first frame, and a release build has nothing of all this.
-step python3 scripts/run-tests.py --min 5 -- -p scion-cli --test native_verify -- --ignored
+step python3 scripts/run-tests.py --min 6 -- -p scion-cli --test native_verify -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --lib verify::native -- --ignored
 step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit
 step cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push

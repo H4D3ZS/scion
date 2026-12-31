@@ -134,9 +134,11 @@ impl Walk<'_> {
             self.out.push_str(",\"hidden\":true");
         }
         self.spoken(view);
-        if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
-            let (at, content) = (scroll.contentOffset(), scroll.contentSize());
-            self.rect("content", CGRect::new(at, content));
+        if let Some(scroll) = view.downcast_ref::<UIScrollView>().filter(|scroll| scroll.isScrollEnabled()) {
+            // In points of the window, as the frame is.
+            let (at, content, by) = (scroll.contentOffset(), scroll.contentSize(), Self::shrunk(view));
+            let at = CGPoint::new(at.x * by, at.y * by);
+            self.rect("content", CGRect::new(at, CGSize::new(content.width * by, content.height * by)));
         }
         // SAFETY: reading a plain property on the main thread.
         let t = view.transform();
@@ -311,6 +313,18 @@ impl Walk<'_> {
         if traits.max_lines > 0 {
             let _ = write!(self.out, ",\"max_lines\":{}", traits.max_lines);
         }
+        let fit = self.state.mounter.text_fit(id, self.mtm);
+        let shown = traits.effective_font_scale(viewport.font_scale) * fit.as_ref().map_or(1.0, |fit| fit.smaller);
+        if shown < viewport.font_scale - 0.005 {
+            self.pair("type", (shown, viewport.font_scale));
+        }
+        if let Some(fit) = &fit {
+            let shrunk = Self::shrunk(view) as f32;
+            self.pair("needs", (fit.needs.0 * shrunk, fit.needs.1 * shrunk));
+            if fit.cut {
+                self.out.push_str(",\"cut\":true");
+            }
+        }
         if traits.rich {
             self.out.push_str(",\"rich\":true");
             let plain: String = scion_layout::rich::decode(&text).iter().map(|span| span.text.as_str()).collect();
@@ -332,13 +346,8 @@ impl Walk<'_> {
         // One line's width, and the height in the width there is.
         self.pair("apple", apple);
         self.pair("mock", mock);
-        if let Some(fit) = self.state.mounter.text_fit(id, self.mtm) {
-            let shrunk = Self::shrunk(view) as f32;
-            self.pair("needs", (fit.needs.0 * shrunk, fit.needs.1 * shrunk));
+        if let Some(fit) = fit {
             let _ = write!(self.out, ",\"lines\":{}", fit.lines);
-            if fit.cut {
-                self.out.push_str(",\"cut\":true");
-            }
             self.text("broken", fit.broken);
         }
     }

@@ -43,18 +43,22 @@ writes `<screen>/<look>.png` and `.json`, and all of them on one page, `index.ht
 | `touch_target_too_small` | a finger reaches the control on less than 44 points, asked of the window with a hit test |
 | `control_covered` | a touch in the middle of the control reaches something else, and neither scrolling nor a swipe frees it |
 | `missing_a11y_label` | VoiceOver has nothing to say for the control |
-| `off_screen` | a text or control reaches out of the window, and nothing there scrolls |
+| `off_screen` | a text or control reaches out of the window, and no scrolling leads there: a list leads down and not sideways |
+| `icon_on_label` | the icon of a system control, such as a tab, lies on its label |
 | `native_frame_differs` | UIKit has the view elsewhere than Rust put it |
 | `picture_changed` | the picture is not the one in `--baseline` |
 
 `measuring` in the report compares the mock that the headless audit measures text with, and Apple, for every text shown.
+`held_back` lists every text that is drawn smaller than the user asked for, by a limit of its own or because its button has
+no room, with how large it is and how large it was to be. That is no finding: whether it is right is for a person to say.
 
 - **Pictures to compare with** are written only when asked for: `--baseline <dir> --write-baseline`. Then `--baseline
   <dir>` compares, passes over smoothed edges, and writes `<look>.diff.png`. A screen without a stored picture fails, and
   is named. They belong to one version of macOS; keep them out of Git, or few.
 - **It is repeatable.** The clock of the app is stepped a fixed number of frames, motion has ended, the cursor is not
-  drawn, and a picture counts when two in a row are equal. A screen that never holds still is `inconclusive`. The date is
-  the real one: an app that shows today has to fix it for itself.
+  drawn, and a picture counts when two in a row are equal. A screen that never holds still is `inconclusive`, and so is one
+  that still waits for a request, a picture or a task after three seconds: what it shows is that it loads. The date is the
+  real one: an app that shows today has to fix it for itself.
 - **A screen that ends the app** is reported as failed, and the others are still shown.
 - **What a picture shows:** all that UIKit draws in the window, Liquid Glass, bars and blur included. A sheet is in a
   window of its own on a Mac, with a picture of its own, `<look>.sheet.png`; how high it stands says nothing about a phone.
@@ -84,7 +88,7 @@ name and reason of each ignored test.
 | `every_profile_builds_and_passes_its_own_tests` | scaffolds the `standard`, `enterprise` and `fullstack` profiles, runs each one's tests and lints it | `cargo test -p scion-cli --test c4_architecture_profiles -- --ignored` |
 | `a_server_is_tested_without_the_app_and_its_contract_without_either` | builds a server with the app deleted | `cargo test -p scion-cli --test a8_separation -- --ignored` |
 | `xcode_builds_the_app_extension`, `xcode_links_what_a_crate_needs_and_an_adapter`, `xcode_archives_the_gallery` | have Xcode read the generated project and build the extension, link a plugin's Swift and make an archive, unsigned, for a device | `cargo test -p scion-cli --test release_tests -- --ignored` |
-| `a_release_build_has_nothing_of_it`, `planted_faults_are_found_in_uikit`, `what_uikit_draws_is_there_on_the_first_frame`, `an_app_in_a_window_is_built_for_the_size_and_insets_of_the_phone`, `a_plugin_of_the_app_has_its_native_half` | build apps for this Mac and show them in its UIKit; they need the target `aarch64-apple-ios-macabi` and a logged-in Mac | `cargo test -p scion-cli --test native_verify -- --ignored` |
+| `a_release_build_has_nothing_of_it`, `planted_faults_are_found_in_uikit`, `what_uikit_draws_is_there_on_the_first_frame`, `a_title_without_spaces_stands_on_two_lines_in_uikit`, `an_app_in_a_window_is_built_for_the_size_and_insets_of_the_phone`, `a_plugin_of_the_app_has_its_native_half` | build apps for this Mac and show them in its UIKit; they need the target `aarch64-apple-ios-macabi` and a logged-in Mac | `cargo test -p scion-cli --test native_verify -- --ignored` |
 | `the_program_empties_no_home_but_the_one_made_for_it` | builds the program of the native audit and opens it as a person would | `cargo test -p scion-cli --lib verify::native -- --ignored` |
 | `mac_exit` | needs UIKit on the main thread, so it has no harness and is not run by default | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit` |
 | `mac_push` | the same, and it hands the delegate what Apple's push service would | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push` |

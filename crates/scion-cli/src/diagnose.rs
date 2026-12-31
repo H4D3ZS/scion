@@ -2189,6 +2189,7 @@ fn from_report(doc: &Value) -> Vec<Diagnosis> {
             Some(
                 ViolationKind::HorizontalOverflow
                 | ViolationKind::ControlCovered
+                | ViolationKind::IconOnLabel
                 | ViolationKind::InteractiveOverlap
                 | ViolationKind::NativeFrameDiffers
                 | ViolationKind::OffScreen
@@ -2278,6 +2279,9 @@ fn verify_fix(kind: ViolationKind) -> &'static str {
         }
         ViolationKind::ControlCovered => {
             "Look at what the message says the touch reaches: a bar, an overlay or a sheet lies over the control. Give the content room below it, or close what covers it."
+        }
+        ViolationKind::IconOnLabel => {
+            "UIKit had less room for the control than its icon and label need. Give the bar the height the system gives it, or fewer or shorter tabs; if it has both, it is a fault of the host."
         }
         ViolationKind::PictureChanged => {
             "Look at the picture of the difference. If the change is meant, write new pictures with `scion verify --native --baseline <dir> --write-baseline`."

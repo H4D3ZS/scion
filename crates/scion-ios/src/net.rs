@@ -49,6 +49,12 @@ fn pending<R>(f: impl FnOnce(&mut HashMap<usize, Pending>) -> R) -> R {
         .get_or_insert_default())
 }
 
+/// Whether a request still waits for its answer. A stream has none to wait for: it brings something as long as it is open.
+#[cfg(scion_capture)]
+pub(crate) fn is_waiting() -> bool {
+    pending(|p| p.values().any(|request| request.chunk.is_none()))
+}
+
 /// Sockets whose opening is still to be reported, by `taskIdentifier`.
 static OPENING: Mutex<Option<HashMap<usize, SharedSink>>> = Mutex::new(None);
 

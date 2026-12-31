@@ -35,10 +35,14 @@ pub enum Page {
     SheetsInARow,
     /// Cards that are narrower than the window, one page each, and buttons whose titles need two lines.
     Cards,
+    /// As many tabs as a phone has room for.
+    FiveTabs,
+    /// Labels of scripts that are written without spaces, and a text with a limit to its growth.
+    Scripts,
 }
 
 impl Page {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 24] = [
         Self::BarsPhoto,
         Self::BarsWhite,
         Self::BarsBlack,
@@ -61,6 +65,8 @@ impl Page {
         Self::Toolbar,
         Self::SheetsInARow,
         Self::Cards,
+        Self::FiveTabs,
+        Self::Scripts,
     ];
 }
 
@@ -97,6 +103,9 @@ pub fn build_app(rt: &mut Runtime) {
         RouterHost::new(router).mount(cx, screen);
     });
 }
+
+/// The settings for notifications and privacy, in Japanese, Chinese and Thai. Each is wider than the button it is in.
+const WITHOUT_SPACES: [&str; 3] = ["通知とプライバシーの設定を変更する", "更改通知和隐私设置以及提醒时间安排", "การตั้งค่าการแจ้งเตือนและความเป็นส่วนตัว"];
 
 const BARS: [(&str, &str); 4] = [("house", "Home"), ("magnifyingglass", "Search"), ("heart", "Saved"), ("person", "You")];
 
@@ -150,6 +159,18 @@ fn open_sheet(rt: &mut Runtime) {
 
 /// What is in the sheet. It has no colour of its own.
 fn sheet(cx: &mut UiContext<'_>, theme: Theme) {
+    // At the largest type it is higher than the sheet.
+    cx.vstack(move |cx| {
+        cx.scroll_view(ScrollAxis::Vertical, move |cx| sheet_text(cx, theme))
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0));
+    })
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Percent(100.0))
+    .sheet_content();
+}
+
+fn sheet_text(cx: &mut UiContext<'_>, theme: Theme) {
     cx.vstack(move |cx| {
         cx.text("A sheet at half height").font_size(22.0).font_weight(700).text_color(theme.ink);
         cx.text("Nothing here has a background: what is behind this text is the material of the sheet.")
@@ -160,8 +181,7 @@ fn sheet(cx: &mut UiContext<'_>, theme: Theme) {
     })
     .gap(16.0)
     .padding(Theme::inset(24.0))
-    .width(Dimension::Percent(100.0))
-    .sheet_content();
+    .width(Dimension::Percent(100.0));
 }
 
 fn paper(cx: &mut UiContext<'_>, theme: Theme, content: impl FnOnce(&mut UiContext<'_>)) {
@@ -512,6 +532,22 @@ fn screen(cx: &mut UiContext<'_>, page: &Page) {
         }
         Page::SheetsInARow => two_sheets(cx, theme),
         Page::Cards => cards(cx, theme),
+        Page::FiveTabs => {
+            cx.zstack(move |cx| {
+                plain(cx, 0xFFFFFFFF);
+                let tabs = [("safari", "Discover"), ("bookmark", "Saved"), ("airplane", "Journeys"), ("person", "You"), ("magnifyingglass", "Search")];
+                native_tab_bar(cx, &tabs, theme, |i| i == 0, |_| {}).align_self(Align::End);
+            })
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0));
+        }
+        Page::Scripts => paper(cx, theme, move |cx| {
+            for title in WITHOUT_SPACES {
+                cx.button(title).width(200.0).font_size(17.0).background(theme.surface_elevated).tag("title").on_tap(|| {});
+                list_row(cx, "bell", title, theme);
+            }
+            styled_text(cx, "No larger than this", TextStyle::body(theme).max_scale(1.35));
+        }),
         Page::Alert => paper(cx, theme, move |cx| {
             let open = cx.create_signal(true);
             alert(cx, open, theme, || {});

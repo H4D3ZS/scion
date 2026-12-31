@@ -98,6 +98,47 @@ fn what_no_scrolling_leads_to_is_off_the_screen() {
     assert_eq!(kinds(&[scroller]), NONE);
 }
 
+/// A list scrolls up and down. Nobody gets to what lies beside it.
+#[test]
+fn a_list_leads_down_and_not_sideways() {
+    let scroller = |content: Value, child: &Value| json!({ "class": "UIScrollView", "frame": [0, 0, 393, 852], "content": content, "children": [child] });
+    let mut wide = text("Balance", json!({}));
+    wide["frame"] = json!([350, 100, 100, 20]);
+    assert_eq!(kinds(&[scroller(json!([0, 0, 393, 2000]), &wide)]), ["off_screen"]);
+    assert_eq!(kinds(&[scroller(json!([0, 0, 700, 852]), &wide)]), NONE, "a carousel leads there");
+    assert_eq!(kinds(&[scroller(json!([0, 0, 420, 852]), &wide)]), ["off_screen"], "and only as far as it goes");
+    assert_eq!(kinds(&[scroller(json!([100, 0, 520, 852]), &wide)]), ["off_screen"], "from where it stands");
+
+    // A carousel in a page: sideways in the one, down in the other.
+    let mut far = wide.clone();
+    far["frame"] = json!([350, 1400, 100, 20]);
+    let row = json!({ "class": "UIScrollView", "frame": [0, 1380, 393, 60], "content": [0, 0, 900, 60], "children": [far] });
+    assert_eq!(kinds(&[scroller(json!([0, 0, 393, 2000]), &row)]), NONE);
+    assert_eq!(kinds(&[row]), ["off_screen"], "without the page nothing leads down");
+
+    // A control that the side of a list cuts does not come out by scrolling down.
+    let mut half = button(80.0, json!({ "touch_reaches": "View ``" }));
+    half["frame"] = json!([353, 100, 80, 44]);
+    half["seen"] = json!([353, 100, 40, 44]);
+    assert_eq!(kinds(&[scroller(json!([0, 0, 393, 2000]), &half)]), ["off_screen", "control_covered"]);
+}
+
+#[test]
+fn what_is_passed_over_is_counted() {
+    let all = window(&[
+        text("A long name of a shop", json!({ "cut": true, "max_lines": 1 })),
+        text("Paid by card", json!({ "rich": true })),
+        text("Balance", json!({ "type": [1.35, 3.1] })),
+        text("Total", json!({})),
+    ]);
+    let read = read("home on phone-largest", Some("home"), &all);
+    assert!(read.violations.is_empty(), "{:?}", read.violations);
+    assert_eq!((read.shortened, read.rich), (1, 1));
+    let held: Vec<_> = read.held_back.iter().map(|held| (held.text.as_str(), held.shown, held.asked)).collect();
+    assert_eq!(held, [("Balance", 1.35, 3.1)]);
+    assert_eq!(kinds(&[text("Paid by card", json!({ "rich": true, "needs": [90, 41] }))]), ["text_truncation"], "it has to fit like any other");
+}
+
 #[test]
 fn a_view_that_uikit_put_elsewhere_is_found() {
     let at = |native: Value, moved: bool| text("Balance", json!({ "rust": [20, 100, 100, 20], "native": native, "moved": moved }));
@@ -120,6 +161,22 @@ fn the_route_has_to_be_there_and_hidden_views_are_nobodys_business() {
 fn a_tab_whose_title_uikit_cuts_is_found() {
     let title = json!({ "class": "UITabBarButtonLabel", "frame": [0, 800, 50, 14], "text": "Transactions", "needs": [72, 14], "cut": true });
     assert_eq!(kinds(&[title]), ["text_truncation"]);
+}
+
+/// A bar that was given less room than its tabs need stood in 803 pictures, and the audit had nothing to say.
+#[test]
+fn an_icon_on_its_label_is_found() {
+    let tab = |icon: Value, label: Value| {
+        json!({ "class": "_UITabButton", "frame": [14, 780, 86, 54], "children": [
+            { "class": "UIImageView", "frame": icon },
+            { "class": "UITabBarButtonLabel", "frame": label, "text": "Discover", "needs": [46, 13] },
+        ] })
+    };
+    assert_eq!(kinds(&[tab(json!([43, 786, 28, 28]), json!([34, 814, 46, 13]))]), NONE, "below it");
+    assert_eq!(kinds(&[tab(json!([20, 792, 20, 20]), json!([48, 795, 46, 15]))]), NONE, "beside it");
+    assert_eq!(kinds(&[tab(json!([43, 786, 28, 28]), json!([34, 800, 46, 13]))]), ["icon_on_label"]);
+    assert_eq!(kinds(&[tab(json!([43, 786, 28, 28]), json!([48, 795, 20, 13]))]), ["icon_on_label"], "a short one, wholly under it");
+    assert_eq!(kinds(&[tab(json!([14, 780, 86, 54]), json!([34, 800, 46, 13]))]), NONE, "a background");
 }
 
 /// Whether this computer can show an iOS app. Where it cannot, nothing below is executed, and the gate, which sets
@@ -166,7 +223,7 @@ fn a_release_build_has_nothing_of_it() {
 }
 
 /// An app with one screen: a fault of each kind when `faulty`, and the same things done right when not.
-fn planted(dir: &Path, faulty: bool) {
+fn planted(dir: &Path, faulty: bool, port: u16) {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
@@ -198,6 +255,8 @@ pub fn build_app(rt: &mut Runtime) {{
                     if !FAULTY {{ over.hidden(true); }}
                 }});
             }}).gap(16.0);
+            // A request that nobody answers.
+            if FAULTY {{ cx.spawn(async {{ let _ = scion::net::fetch(scion::net::Request::get("http://127.0.0.1:{port}/")).await; }}); }}
         }});
     }});
 }}
@@ -225,13 +284,15 @@ fn planted_faults_are_found_in_uikit() {
         ..NativeOptions::default()
     };
 
-    planted(&dir, false);
+    planted(&dir, false, 0);
     let right = verify_native(&dir, &look(true)).unwrap();
     assert!(right.passed, "{:#?}", right.violations);
     let again = verify_native(&dir, &look(false)).unwrap();
     assert_eq!(again.baseline.as_ref().map(|b| b.same), Some(1), "two runs give the same picture: {:?}", again.baseline);
 
-    planted(&dir, true);
+    // It takes the connection, and says nothing.
+    let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    planted(&dir, true, silent.local_addr().unwrap().port());
     let wrong = verify_native(&dir, &look(false)).unwrap();
     let found = |kind: ViolationKind| -> Vec<&str> {
         wrong.violations.iter().filter(|v| v.kind == kind).filter_map(|v| v.tag.as_deref()).collect()
@@ -241,6 +302,7 @@ fn planted_faults_are_found_in_uikit() {
     assert_eq!(found(ViolationKind::TouchTargetTooSmall), ["tiny"]);
     assert_eq!(found(ViolationKind::ControlCovered), ["below"]);
     assert_eq!(wrong.kinds.get("picture_changed"), Some(&1));
+    assert!(wrong.scenarios[0].reason.as_ref().is_some_and(|why| why.contains("still waited")), "{:?}", wrong.scenarios[0]);
     assert!(!wrong.passed);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -270,9 +332,11 @@ fn what_uikit_draws_is_there_on_the_first_frame() {
     let out = std::env::temp_dir().join(format!("scion-native-rows-{}", std::process::id()));
     let rows = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-rows");
     let options = NativeOptions { looks: vec!["phone-light".to_string()], out: Some(out.clone()), ..NativeOptions::default() };
-    verify_native(&rows, &options).unwrap();
+    let report = verify_native(&rows, &options).unwrap();
     let tree = |page: &str| -> Value {
-        serde_json::from_slice(&std::fs::read(out.join(page).join("phone-light.json")).unwrap()).unwrap()
+        let file = std::fs::read(out.join(page).join("phone-light.json"));
+        let lost = || report.scenarios.iter().find(|scenario| scenario.route == page).and_then(|scenario| scenario.reason.clone());
+        serde_json::from_slice(&file.unwrap_or_else(|e| panic!("{page}: {e}: {:?}", lost()))).unwrap()
     };
 
     let bars = tree("BarsWhite");
@@ -281,6 +345,14 @@ fn what_uikit_draws_is_there_on_the_first_frame() {
         views(&bars["tree"], &|view| view["class"] == class, &mut found);
         assert_eq!(found.len(), 1, "{class}");
     }
+
+    // In a window that is wide for the system a bar has its icons beside its labels, and a phone's width is no room for that.
+    let five = tree("FiveTabs");
+    let mut tabs = Vec::new();
+    views(&five["tree"], &|view| view["class"] == "_UITabButton", &mut tabs);
+    assert!(tabs.len() >= 5, "UIKit's own: {}", tabs.len());
+    assert!(tabs.iter().all(|tab| tab["frame"][3].as_f64().unwrap() > 50.0), "each icon stands over its label: {tabs:#?}");
+    assert_eq!(report.kinds.get("icon_on_label"), None);
 
     let dark = tree("DarkApp");
     let mut switches = Vec::new();
@@ -298,6 +370,32 @@ fn what_uikit_draws_is_there_on_the_first_frame() {
     let mut done = Vec::new();
     views(&task["tree"], &|view| view["label"].as_str().is_some_and(|text| text.starts_with("The task is done")), &mut done);
     assert_eq!(done.len(), 1, "the result of a task shows by itself");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// A title in Japanese, Chinese or Thai is one word to whoever looks for spaces. It was cut in its middle, over room for two lines.
+#[test]
+#[ignore = "slow: builds an app for this Mac and shows it"]
+fn a_title_without_spaces_stands_on_two_lines_in_uikit() {
+    use scion_cli::verify::native::{NativeOptions, verify_native};
+    if !can_run() {
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("scion-native-scripts-{}", std::process::id()));
+    let rows = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-rows");
+    let looks = ["phone-light", "phone-light-largest"].map(str::to_string);
+    let options = NativeOptions { screen: Some("Scripts".to_string()), looks: looks.to_vec(), out: Some(out.clone()), ..NativeOptions::default() };
+    let report = verify_native(&rows, &options).unwrap();
+    assert!(report.passed, "{:#?}", report.violations);
+    for look in &looks {
+        let tree: Value = serde_json::from_slice(&std::fs::read(out.join(format!("Scripts/{look}.json"))).unwrap()).unwrap();
+        let mut titles = Vec::new();
+        views(&tree["tree"], &|view| view["node"]["tag"] == "title", &mut titles);
+        let lines: Vec<_> = titles.iter().map(|view| view["node"]["lines"].as_u64().unwrap()).collect();
+        assert!(lines.len() == 3 && lines.iter().all(|lines| *lines > 1), "{look}: {lines:?}");
+    }
+    let held: Vec<_> = report.held_back.iter().map(|held| (held.text.as_str(), held.shown, held.pictures)).collect();
+    assert_eq!(held, [("No larger than this", 1.35, 1)]);
     let _ = std::fs::remove_dir_all(&out);
 }
 

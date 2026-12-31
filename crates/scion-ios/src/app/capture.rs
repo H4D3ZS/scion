@@ -106,6 +106,8 @@ struct Run {
     /// The time the app is told.
     clock_s: f64,
     waiting_since: Option<Instant>,
+    /// Whether the screen still waited when [`PATIENCE`] was over.
+    gave_up: bool,
     before: Option<Vec<u8>>,
 }
 
@@ -133,6 +135,7 @@ pub fn run(looks: Vec<Look>, screens: Vec<Screen>, out: PathBuf, skip: usize) ->
         phase: Phase::Show,
         clock_s: 1000.0,
         waiting_since: None,
+        gave_up: false,
         before: None,
     };
     RUN.with(|cell| *cell.borrow_mut() = Some(run));
@@ -231,7 +234,7 @@ impl Run {
                     json::string(&look.name)
                 ));
                 self.show(screen, look, mtm);
-                (self.phase, self.waiting_since, self.before) = (Phase::Step(0), None, None);
+                (self.phase, self.waiting_since, self.gave_up, self.before) = (Phase::Step(0), None, false, None);
                 soon
             }
             Phase::Step(done) => {
@@ -248,6 +251,7 @@ impl Run {
                     self.phase = Phase::Step(FRAMES - FRAMES_A_TURN);
                     return Duration::from_millis(20);
                 } else {
+                    self.gave_up = is_waiting();
                     self.phase = Phase::Look(0);
                 }
                 soon
@@ -338,11 +342,12 @@ impl Run {
             .and_then(|()| std::fs::write(dir.join(format!("{}.json", look.name)), tree));
         let error = written.err().map_or("null".to_string(), |e| json::string(&e.to_string()));
         say(&format!(
-            "{{\"end\":{},\"screen\":{},\"look\":{},\"still\":{still},\"waited\":{},\"error\":{error}}}",
+            "{{\"end\":{},\"screen\":{},\"look\":{},\"still\":{still},\"waited\":{},\"tasks\":{},\"error\":{error}}}",
             self.at,
             json::string(screen),
             json::string(&look.name),
-            is_waiting()
+            self.gave_up || is_waiting(),
+            APP_STATE.with(|cell| cell.read(|state| state.runtime.live_tasks())).ok().flatten().unwrap_or(0)
         ));
     }
 }
@@ -388,6 +393,7 @@ fn is_waiting() -> bool {
         || APP_STATE.with(HostCell::pending)
         || scion_core::pending_requests() > 0
         || crate::images::is_loading()
+        || crate::net::is_waiting()
 }
 
 /// A picture of `window` as it is on the screen, bars and materials included.

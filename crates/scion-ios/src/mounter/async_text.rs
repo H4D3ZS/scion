@@ -338,8 +338,10 @@ fn render_title(job: &Job) -> Option<Retained<UIImage>> {
 pub(crate) struct Fit {
     /// Width of the widest line and height of all that are shown, padding included.
     pub needs: (f32, f32),
-    /// Lines the whole text takes in this width.
+    /// Lines the whole text takes in this width. None for rich text, whose lines are UIKit's own.
     pub lines: usize,
+    /// How large it is drawn, as a part of the size it was given.
+    pub smaller: f32,
     /// Whether less than the whole text is shown.
     pub cut: bool,
     /// The first word that two lines share.
@@ -652,10 +654,21 @@ impl TextViews {
     /// for the layout.
     #[cfg(scion_capture)]
     pub(crate) fn fit(&self, id: NodeId, mtm: MainThreadMarker) -> Option<Fit> {
-        let entry = self.entries.get(&id).filter(|entry| entry.rich_label.is_none())?;
-        let font = &entry.font.as_ref()?.0;
+        let entry = self.entries.get(&id)?;
         let has = entry.view.bounds().size;
         let (across, down) = (entry.insets.left + entry.insets.right, entry.insets.top + entry.insets.bottom);
+        if let Some(label) = &entry.rich_label {
+            let ruler = UILabel::new(mtm);
+            ruler.setAttributedText(label.attributedText().as_deref());
+            let of = |lines| {
+                ruler.setNumberOfLines(lines);
+                ruler.sizeThatFits(CGSize::new(label.bounds().size.width, CGFloat::MAX))
+            };
+            let (shown, whole) = (of(label.numberOfLines()), of(0));
+            let needs = (shown.width as f32 + across, shown.height as f32 + down);
+            return Some(Fit { needs, lines: 0, smaller: 1.0, cut: whole.height > shown.height + 0.5, broken: None });
+        }
+        let font = &entry.font.as_ref()?.0;
         let string = text_layout::attributed(&entry.text, font, None, &entry.setting);
         let free = Setting { max_lines: 0, ..entry.setting };
         if entry.title {
@@ -664,13 +677,15 @@ impl TextViews {
                 && let Some((block, side)) = wrapped_title(&entry.text, font, None, &entry.setting, has)
             {
                 let needs = ((block.width + 2.0 * side) as f32, block.height as f32);
-                return Some(Fit { needs, lines: block.lines.len(), cut: false, broken: None });
+                return Some(Fit { needs, lines: block.lines.len(), smaller: 1.0, cut: false, broken: None });
             }
-            if title_font(font, line.width.ceil(), has.width).is_some() {
-                return Some(Fit { needs: (has.width as f32, line.height as f32), lines: 1, cut: false, broken: None });
+            if let Some(smaller) = title_font(font, line.width.ceil(), has.width) {
+                // SAFETY: reading the sizes of valid fonts.
+                let smaller = unsafe { smaller.pointSize() / font.pointSize() } as f32;
+                return Some(Fit { needs: (has.width as f32, line.height as f32), lines: 1, smaller, cut: false, broken: None });
             }
             let needs = (line.width.ceil() as f32 + across, line.height as f32 + down);
-            return Some(Fit { needs, lines: 1, cut: line.width.ceil() > has.width, broken: None });
+            return Some(Fit { needs, lines: 1, smaller: 1.0, cut: line.width.ceil() > has.width, broken: None });
         }
         let scale = self.scale.max(1.0);
         let width = ((has.width - CGFloat::from(across)) * scale - 0.001).ceil() / scale;
@@ -692,6 +707,7 @@ impl TextViews {
         Some(Fit {
             needs: (lines.width as f32 + across, height as f32 + down),
             lines: lines.lines.len(),
+            smaller: 1.0,
             cut: shown < lines.lines.len(),
             broken,
         })

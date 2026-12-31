@@ -224,6 +224,8 @@ pub struct NativeReport {
     pub scenarios: Vec<NativeScenario>,
     /// Every finding.
     pub violations: Vec<AuditViolation>,
+    /// Every text that is drawn smaller than the user asked for, and how far.
+    pub held_back: Vec<findings::HeldBack>,
     /// Where the mock that the headless audit measures with, and Apple, disagree.
     pub measuring: findings::Measuring,
     /// The comparison with stored pictures.
@@ -233,14 +235,36 @@ pub struct NativeReport {
     pub not_judged: Vec<String>,
 }
 
+/// How a picture was taken.
+#[derive(Clone, Copy)]
+struct Ended {
+    /// Two in a row were equal.
+    still: bool,
+    /// The app still waited for something when the patience of the program ended.
+    waited: bool,
+    /// Tasks of the app that had not ended.
+    tasks: u64,
+}
+
+impl Ended {
+    /// Why nobody can say from it how the screen is.
+    fn doubt(self) -> Option<String> {
+        if self.waited {
+            Some("it still waited for a request, a picture or a task after three seconds, so this shows it loading".to_string())
+        } else {
+            (!self.still).then(|| "it never held still, so its picture is one of many".to_string())
+        }
+    }
+}
+
 /// What a line of the generated program says.
 #[derive(Default)]
 struct Told {
     /// Name, route id and directory of each declared screen.
     declared: Vec<(String, Option<String>, String)>,
     unsupported: BTreeMap<String, String>,
-    /// The pictures that were taken, and whether each held still.
-    ended: BTreeMap<usize, bool>,
+    /// The pictures that were taken, and what each may not show.
+    ended: BTreeMap<usize, Ended>,
     /// The one that was begun last.
     begun: Option<usize>,
     /// Those the program did not survive, and how it ended.
@@ -491,7 +515,7 @@ impl Told {
         } else if let Some(at) = number("begin") {
             self.begun = Some(at);
         } else if let Some(at) = number("end") {
-            self.ended.insert(at, line["still"] == true);
+            self.ended.insert(at, Ended { still: line["still"] == true, waited: line["waited"] == true, tasks: line["tasks"].as_u64().unwrap_or(0) });
             if let Some(error) = line["error"].as_str() {
                 self.lost.insert(at, error.to_string());
             }
@@ -506,7 +530,9 @@ fn judge(app: &str, looks: &[Look], told: &Told, out: &Path, options: &NativeOpt
     let mut violations: Vec<AuditViolation> = Vec::new();
     let mut scenarios = Vec::new();
     let mut measuring = findings::Measuring::default();
-    let (mut unreached, mut sheets) = (0, 0);
+    let (mut unreached, mut sheets, mut shortened, mut rich) = (0, 0, 0, 0);
+    let mut held_back = Vec::new();
+    let working = told.ended.values().filter(|ended| ended.tasks > 0 && !ended.waited).count();
     let mut pictures = Vec::new();
     for (at, (name, id, dir)) in told.declared.iter().enumerate() {
         for (look_at, look) in looks.iter().enumerate() {
@@ -520,14 +546,17 @@ fn judge(app: &str, looks: &[Look], told: &Told, out: &Path, options: &NativeOpt
                 (Some(why), ..) => Some(why.clone()),
                 (None, None, _) => Some("no picture was taken".to_string()),
                 (None, Some(_), None) => Some("its tree of views cannot be read".to_string()),
-                (None, Some(still), Some(tree)) => {
+                (None, Some(ended), Some(tree)) => {
                     let read = findings::read(&scenario, id.as_deref(), tree);
                     found = read.violations;
                     unreached += read.unreached;
                     sheets += read.sheets;
+                    shortened += read.shortened;
+                    rich += read.rich;
+                    held_back.extend(read.held_back.into_iter().map(|held| findings::HeldBack { route: name.clone(), ..held }));
                     measuring.add(read.measured);
                     pictures.push((scenario.clone(), name.clone(), picture.clone()));
-                    (!still).then(|| "it never held still, so its picture is one of many".to_string())
+                    ended.doubt()
                 }
             };
             for violation in &mut found {
@@ -590,6 +619,23 @@ fn judge(app: &str, looks: &[Look], told: &Told, out: &Path, options: &NativeOpt
              likes; what is in it was judged, and its picture ends in .sheet.png"
         ));
     }
+    if shortened > 0 {
+        not_judged.push(format!(
+            "whether {shortened} texts over all scenarios may lose their end: they are names and the like, they have a limit of \
+             lines of their own, and they end in an ellipsis"
+        ));
+    }
+    if working > 0 {
+        not_judged.push(format!(
+            "whether {working} pictures show all there will be: a task that the app spawned had not ended, and nothing tells one \
+             that still brings something from one that watches as long as the screen is open"
+        ));
+    }
+    if rich > 0 {
+        not_judged.push(format!(
+            "where words break in {rich} texts of several styles over all scenarios; whether they fit was judged"
+        ));
+    }
     let total_violations = violations.iter().filter(|v| v.blocks()).count();
     let baseline_holds = comparison.as_ref().is_none_or(baseline::Comparison::holds);
     NativeReport {
@@ -606,6 +652,7 @@ fn judge(app: &str, looks: &[Look], told: &Told, out: &Path, options: &NativeOpt
         kinds,
         scenarios,
         violations,
+        held_back: findings::held_back(held_back),
         measuring,
         baseline: comparison,
         not_judged,
@@ -652,6 +699,39 @@ mod tests {
         let bundle = bundle.clone();
         drop(host);
         assert!(!bundle.exists(), "nothing is left that somebody could open");
+    }
+
+    /// What was asked of a server that never answers shows its spinner. That was passed, as the screen.
+    #[test]
+    fn a_picture_of_a_screen_that_still_waits_says_nothing_about_it() {
+        let out = crate::ship::TempDirGuard::new("native_judge").unwrap();
+        let looks = ["done", "waits", "moves"].map(|name| look(name, 0, false, 1.0, false));
+        let mut told = Told::default();
+        for line in [
+            r#"{"declared":"home","id":"home","dir":"home"}"#,
+            r#"{"end":0,"still":true,"waited":false,"error":null}"#,
+            r#"{"end":1,"still":true,"waited":true,"error":null}"#,
+            r#"{"end":2,"still":false,"waited":false,"error":null}"#,
+            r#"{"done":true}"#,
+        ] {
+            told.hear(line);
+        }
+        fs::create_dir_all(out.path().join("home")).unwrap();
+        let text = r#"{"class":"UILabel","frame":[0,0,90,20],"node":{"id":2,"kind":"Text","text":"Total","type":[1.35,3.1]}}"#;
+        let tree = format!(
+            r#"{{"window":[393,852],"tree":{{"class":"UIView","frame":[0,0,393,852],"node":{{"id":1,"kind":"View","tag":"scion:route:home"}},"children":[{text}]}}}}"#
+        );
+        for look in &looks {
+            fs::write(out.path().join("home").join(format!("{}.json", look.name)), &tree).unwrap();
+        }
+        let report = judge("app", &looks, &told, out.path(), &NativeOptions::default());
+        let outcomes: Vec<_> = report.scenarios.iter().map(|scenario| scenario.outcome).collect();
+        assert_eq!(outcomes, [VerifyOutcome::Passed, VerifyOutcome::Inconclusive, VerifyOutcome::Inconclusive]);
+        assert!(report.scenarios[1].reason.as_ref().unwrap().contains("still waited"));
+        assert!(!report.passed);
+        // One text of one route is one entry, however many pictures it is in.
+        let held: Vec<_> = report.held_back.iter().map(|held| (held.route.as_str(), held.text.as_str(), held.pictures)).collect();
+        assert_eq!(held, [("home", "Total", 3)]);
     }
 
     /// It had the id of the app itself: it replaced the developer's copy on the Simulator, and emptied what that had saved.

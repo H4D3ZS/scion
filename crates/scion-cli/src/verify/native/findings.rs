@@ -21,6 +21,53 @@ pub struct Read {
     pub sheets: usize,
     /// Each text as Apple and as the mock measured it.
     pub measured: Vec<Measured>,
+    /// Each text that is drawn smaller than the user asked for.
+    pub held_back: Vec<HeldBack>,
+    /// Texts, other than amounts and titles of buttons, whose own limit of lines leaves out their end.
+    pub shortened: usize,
+    /// Texts of several styles. Where their words break is not looked at.
+    pub rich: usize,
+}
+
+/// A text that does not grow as far as the user's text size asks: it has a limit of its own, or no room.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeldBack {
+    /// The route it is on.
+    pub route: String,
+    /// The picture in which it is held back most.
+    pub scenario: String,
+    /// The text.
+    pub text: String,
+    /// Its test id, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// How much larger than usual it is drawn there.
+    pub shown: f64,
+    /// How much larger than usual the user wants text.
+    pub asked: f64,
+    /// The pictures of this route in which it is held back.
+    pub pictures: usize,
+}
+
+/// `all` as one entry for each text of a route, those that are held back most first.
+pub(super) fn held_back(all: Vec<HeldBack>) -> Vec<HeldBack> {
+    let mut kept: Vec<HeldBack> = Vec::new();
+    let share = |held: &HeldBack| held.shown / held.asked.max(0.01);
+    for held in all {
+        let same = |one: &&mut HeldBack| (&one.route, &one.text, &one.tag) == (&held.route, &held.text, &held.tag);
+        match kept.iter_mut().find(same) {
+            Some(one) => {
+                let pictures = one.pictures + held.pictures;
+                if share(&held) < share(one) {
+                    *one = held;
+                }
+                one.pictures = pictures;
+            }
+            None => kept.push(held),
+        }
+    }
+    kept.sort_by(|a, b| share(a).total_cmp(&share(b)));
+    kept
 }
 
 /// One text, measured twice.
@@ -106,12 +153,34 @@ struct Audit<'a> {
 }
 
 /// What the views above one say about it.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Above {
-    /// Something above scrolls, up and down or sideways: what is outside can be reached.
-    scrolls: bool,
+    /// Whether something above scrolls sideways, and whether up and down.
+    scrolls: [bool; 2],
+    /// Where a person can get to by scrolling: from left to right, and from top to bottom.
+    reach: [[f64; 2]; 2],
     /// Something above takes its touches and its label for it.
     grouped: bool,
+}
+
+impl Above {
+    /// Nothing scrolls yet: what is in the window.
+    fn window([width, height]: [f64; 2]) -> Self {
+        Self { scrolls: [false; 2], reach: [[0.0, width], [0.0, height]], grouped: false }
+    }
+
+    /// The same inside `view`. A list leads down and not sideways, so each direction is asked for itself.
+    fn inside(mut self, view: &Value) -> Self {
+        let (Some(content), Some(frame)) = (rect(&view["content"]), rect(&view["frame"])) else { return self };
+        for way in 0..2 {
+            if content[way + 2] > frame[way + 2] + SAME {
+                let begins = frame[way] - content[way];
+                self.scrolls[way] = true;
+                self.reach[way] = [begins, begins + content[way + 2]];
+            }
+        }
+        self
+    }
 }
 
 /// Reads the `tree` of `scenario`, which is to show the route `id`.
@@ -125,11 +194,11 @@ pub fn read(scenario: &str, id: Option<&str>, tree: &Value) -> Read {
         let message = format!("the window was to be {}x{} and is {}x{}", asked[0], asked[1], window[0], window[1]);
         audit.found(ViolationKind::NativeFrameDiffers, None, message);
     }
-    audit.view(&tree["tree"], Above::default());
+    audit.view(&tree["tree"], Above::window(window));
     let sheet = &tree["sheet"];
     if let Some(window) = pair(&sheet["window"]) {
         audit.window = window;
-        audit.view(&sheet["tree"], Above::default());
+        audit.view(&sheet["tree"], Above::window(window));
         audit.read.sheets += 1;
     }
     if let Some(id) = id
@@ -174,16 +243,16 @@ impl Audit<'_> {
             self.frame(view, node);
             self.place(view, node, above);
             self.text(view, node);
+            self.held_back(node);
             if node["interactive"] == true {
                 self.control(view, node, above);
             }
         } else {
             self.system_text(view);
+            self.icon(view);
         }
-        let below = Above {
-            scrolls: above.scrolls || view["content"].is_array(),
-            grouped: above.grouped || node["in_group"] == true || node["a11y_hidden"] == true,
-        };
+        let grouped = above.grouped || node["in_group"] == true || node["a11y_hidden"] == true;
+        let below = Above { grouped, ..above.inside(view) };
         for child in view["children"].as_array().into_iter().flatten() {
             self.view(child, below);
         }
@@ -206,12 +275,14 @@ impl Audit<'_> {
         let kind = node["kind"].as_str().unwrap_or_default();
         let tells = node["interactive"] == true || (kind == "Text" && node["text"].is_string());
         let Some([left, top, width, height]) = rect(&view["frame"]) else { return };
-        if !tells || above.scrolls || node["moved"] == true || width <= 0.0 || height <= 0.0 {
+        if !tells || node["moved"] == true || width <= 0.0 || height <= 0.0 {
             return;
         }
-        let out_by = [-left, -top, left + width - self.window[0], top + height - self.window[1]];
+        let [across, down] = above.reach;
+        let out_by = [across[0] - left, down[0] - top, left + width - across[1], top + height - down[1]];
         if let Some(most) = out_by.into_iter().max_by(f64::total_cmp).filter(|most| *most > SAME) {
-            let message = format!("{} reaches {most:.0}pt out of the window, and nothing there scrolls", name(view));
+            let out_of = if above.scrolls == [false; 2] { "the window, and nothing there scrolls" } else { "where scrolling leads to" };
+            let message = format!("{} reaches {most:.0}pt out of {out_of}", name(view));
             self.found(ViolationKind::OffScreen, Some(view), message);
         }
     }
@@ -224,6 +295,7 @@ impl Audit<'_> {
             let scenario = self.scenario.to_string();
             self.read.measured.push(Measured { scenario, text: text.to_string(), font, room: width, apple, mock });
         }
+        self.read.rich += usize::from(node["rich"] == true);
         let Some(needs) = pair(&node["needs"]) else { return };
         let (cut, button) = (node["cut"] == true, node["kind"] == "Button");
         if cut && button {
@@ -235,11 +307,26 @@ impl Audit<'_> {
         } else if needs[1] > height + CUT {
             let message = format!("{} needs {:.0}pt of height as Apple draws it and has {height:.0}pt", name(view), needs[1]);
             self.found(ViolationKind::TextTruncation, Some(view), message);
+        } else if cut {
+            self.read.shortened += 1;
         }
         if let Some(word) = node["broken"].as_str().filter(|word| breaks_nowhere(word)) {
             let message = format!("{} breaks inside `{word}` at {font:.0}pt in {width:.0}pt", name(view));
             self.found(ViolationKind::WordBroken, Some(view), message);
         }
+    }
+
+    fn held_back(&mut self, node: &Value) {
+        let (Some([shown, asked]), Some(text)) = (pair(&node["type"]), node["text"].as_str()) else { return };
+        self.read.held_back.push(HeldBack {
+            route: String::new(),
+            scenario: self.scenario.to_string(),
+            text: text.to_string(),
+            tag: node["tag"].as_str().map(str::to_string),
+            shown,
+            asked,
+            pictures: 1,
+        });
     }
 
     /// A label inside a control of UIKit, such as the title of a tab.
@@ -252,6 +339,26 @@ impl Audit<'_> {
         }
     }
 
+    /// The icon and the label of a system control, such as those of a tab, each have a place of their own.
+    fn icon(&mut self, view: &Value) {
+        let Some(control) = rect(&view["frame"]) else { return };
+        let parts = || view["children"].as_array().into_iter().flatten().filter(|part| part["hidden"] != true && part["node"].is_null());
+        let icons = parts().filter(|part| part["class"] == "UIImageView").filter_map(|icon| rect(&icon["frame"]));
+        // As wide as the control it is its background.
+        let icons: Vec<Rect> = icons.filter(|icon| icon[2] < control[2] * 0.8).collect();
+        for label in parts().filter(|part| part["text"].is_string()) {
+            let Some(at) = rect(&label["frame"]) else { continue };
+            let shared = |icon: &Rect| {
+                let along = |way: usize| (icon[way] + icon[way + 2]).min(at[way] + at[way + 2]) - icon[way].max(at[way]);
+                along(0).max(0.0) * along(1).max(0.0)
+            };
+            // Letters have air around them, so the frames may touch.
+            if icons.iter().any(|icon| shared(icon) > at[2] * at[3] * 0.2) {
+                self.found(ViolationKind::IconOnLabel, Some(label), format!("the icon of a system control lies on {}", name(label)));
+            }
+        }
+    }
+
     fn control(&mut self, view: &Value, node: &Value, above: Above) {
         let silent = above.grouped || node["in_group"] == true || node["a11y_hidden"] == true;
         let says = [&view["label"], &view["placeholder"], &view["text"]].into_iter().any(Value::is_string);
@@ -260,9 +367,13 @@ impl Audit<'_> {
         }
         let Some([_, _, width, height]) = rect(&view["frame"]) else { return };
         let outside = view.get("seen").is_some();
+        // Whether scrolling brings out the part that is not seen now.
+        let comes = rect(&view["seen"]).is_some_and(|seen| {
+            (0..2).any(|way| above.scrolls[way] && seen[way + 2] < [width, height][way])
+        });
         if let Some(instead) = node["touch_reaches"].as_str() {
             // What a scroller cuts in two is under its edge, and comes out when it is scrolled.
-            if node["comes_free"] == true || (outside && above.scrolls) {
+            if node["comes_free"] == true || comes {
                 self.read.unreached += 1;
                 return;
             }
