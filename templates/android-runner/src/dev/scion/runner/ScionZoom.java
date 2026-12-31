@@ -81,7 +81,7 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
 
     @Override
     public boolean onTouch(View v, MotionEvent e) {
-        taps.onTouchEvent(e);
+        lookForTaps(e);
         int action = e.getActionMasked();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
@@ -135,6 +135,17 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
             default:
                 return active;
         }
+    }
+
+    /**
+     * The view moves with the finger once it is zoomed in, so in its own space a finger that drags it stays
+     * where it was, and a drag would be a tap. A tap is looked for in the space of the parent.
+     */
+    private void lookForTaps(MotionEvent e) {
+        MotionEvent still = MotionEvent.obtain(e);
+        still.transform(view.getMatrix());
+        taps.onTouchEvent(still);
+        still.recycle();
     }
 
     private void begin(MotionEvent e) {
@@ -255,7 +266,9 @@ final class ScionZoom extends GestureDetector.SimpleOnGestureListener implements
 
     @Override
     public boolean onDoubleTap(MotionEvent e) {
-        look(e, -1);
+        // Its point is in the space of the parent already.
+        x = e.getX() - view.getWidth() / 2f;
+        y = e.getY() - view.getHeight() / 2f;
         tellWhatItShows();
         reporter.report(DOUBLE_TAP, x / density, y / density, 0f, 0f, 1f, 0f, 0f, 0f);
         return true;

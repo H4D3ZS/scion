@@ -733,7 +733,7 @@ public class Harness {{
     }
 }
 
-/// What of Android's views a drag touches. A view is laid out when the test says so.
+/// What of Android's views a page or a picture that zooms touches. A view is laid out when the test says so.
 const VIEW_STUBS: [(&str, &str); 14] = [
     ("android/content/Context.java", "package android.content; public class Context {}"),
     ("android/graphics/drawable/Drawable.java", "package android.graphics.drawable; public class Drawable { public int getIntrinsicWidth() { return 0; } public int getIntrinsicHeight() { return 0; } }"),
@@ -852,6 +852,201 @@ public class ImageView extends android.view.View {
     public android.graphics.drawable.Drawable getDrawable() { return null; }
 }"#),
 ];
+
+/// Android lays a page out some time after the frame that mounted it was applied. One that set out before had no size, was cut
+/// to nothing, and stayed so until its flight was over.
+#[test]
+fn a_page_waits_for_its_size_before_it_grows_out_of_its_card() {
+    let page = runner("ScionPage");
+    let mut files = VIEW_STUBS.to_vec();
+    files.extend([
+        ("android/animation/Animator.java", "package android.animation; public class Animator {}"),
+        ("android/animation/AnimatorListenerAdapter.java", "package android.animation; public class AnimatorListenerAdapter { public void onAnimationEnd(Animator a) {} }"),
+        ("android/animation/ValueAnimator.java", r#"
+package android.animation;
+public class ValueAnimator extends Animator {
+    public interface AnimatorUpdateListener { void onAnimationUpdate(ValueAnimator a); }
+    public static ValueAnimator last;
+    private float end, at; private AnimatorUpdateListener told; private AnimatorListenerAdapter ended;
+    public static ValueAnimator ofFloat(float from, float to) { last = new ValueAnimator(); last.end = to; return last; }
+    public void setInterpolator(Object none) {}
+    public void setDuration(long ms) {}
+    public void addUpdateListener(AnimatorUpdateListener l) { told = l; }
+    public void addListener(AnimatorListenerAdapter l) { ended = l; }
+    public Object getAnimatedValue() { return at; }
+    public void start() { go(0f); }
+    public void cancel() { ended.onAnimationEnd(this); }
+    /** A part of the way, and its end when that is all of it. */
+    public void go(float part) { at = end * part; told.onAnimationUpdate(this); if (part >= 1f) ended.onAnimationEnd(this); }
+}"#),
+        ("dev/scion/runner/ScionViewMounter.java", r#"
+package dev.scion.runner;
+class ScionViewMounter {
+    void pace(android.view.View v, long ms) {}
+    /** Evenly from one end to the other in a second. */
+    static class HeroFlight {
+        static float settle(float response, float damping) { return 1f; }
+        static float[] state(float response, float damping, float launch, float t) { return new float[] {1f - t, -1f}; }
+    }
+}"#),
+        ("dev/scion/runner/ScionPage.java", &page),
+        ("dev/scion/runner/Harness.java", r#"
+package dev.scion.runner;
+import android.animation.ValueAnimator;
+import android.graphics.Outline;
+import android.view.View;
+import android.view.ViewGroup;
+public class Harness {
+    static ViewGroup host = new ViewGroup(), page; static View card, picture;
+    static void check(boolean is, String what) { if (!is) throw new AssertionError(what); }
+    static void near(float is, float should, String what) { check(Math.abs(is - should) < 1.5f, what + ": " + is + ", not " + should); }
+    static View in(ViewGroup parent, View view) { view.parent = parent; return view; }
+    /** What is seen of the page, in the lengths of the screen. */
+    static float[] seen() {
+        if (!page.clips) return new float[] {page.x, page.y, page.width, page.height};
+        Outline cut = new Outline(); page.outline.getOutline(page, cut);
+        float[] a = {cut.left, cut.top}, b = {cut.right, cut.bottom};
+        page.getMatrix().mapPoints(a); page.getMatrix().mapPoints(b);
+        return new float[] {a[0], a[1], b[0] - a[0], b[1] - a[1]};
+    }
+    static void sees(String what, float... should) {
+        float[] is = seen();
+        for (int i = 0; i < 4; i++) near(is[i], should[i], what + " " + i);
+    }
+    static ScionPage mounted() {
+        host = new ViewGroup(); host.layout(0, 0, 1000, 2000);
+        card = in(host, new View()); card.layout(500, 1200, 400, 400);
+        page = (ViewGroup) in(host, new ViewGroup()); picture = in(page, new View());
+        return new ScionPage(new ScionViewMounter(), page, card, picture, 0f, 1f);
+    }
+    static void laidOut() { page.layout(0, 0, 1000, 2000); picture.layout(0, 0, 1000, 1000); View.TREE.draws(); }
+    public static void main(String[] args) {
+        ScionPage it = mounted();
+        it.openOut(0.4f, 0.9f);
+        check(it.isFlying(), "it is on its way as soon as it was told to go");
+        laidOut();
+        sees("at first it is on its card", 500, 1200, 400, 400);
+        ValueAnimator.last.go(0.5f);
+        sees("half way", 250, 600, 700, 1200);
+        near(page.alpha * 10f, 10f, "and it is seen");
+        ValueAnimator.last.go(1f);
+        check(!page.clips && page.scale == 1f && page.alpha == 1f && card.alpha == 1f && !it.isFlying(), "it is in its place");
+
+        // The phone is turned, and then a finger takes the page: it is as large as it is now.
+        page.layout(0, 0, 2000, 1000);
+        it.take(0f, 500f);
+        sees("after a turn", 0, 0, 2000, 1000);
+        it.detach();
+
+        // It is sent back before it was ever drawn: it does not set out afterwards.
+        it = mounted();
+        it.openOut(0.4f, 0.9f);
+        it.finish();
+        ValueAnimator before = ValueAnimator.last;
+        laidOut();
+        check(ValueAnimator.last == before && !it.isFlying() && View.TREE.waiting() == 0, "nothing waits any more");
+
+        // A page that has its size sets out at once.
+        it = mounted(); laidOut();
+        it.openOut(0.4f, 0.9f);
+        sees("at once", 500, 1200, 400, 400);
+        System.out.println("OK");
+    }
+}"#),
+    ]);
+    run_harness("page-opens", &files);
+}
+
+/// A picture that is zoomed in moves with the finger, so in its own space the finger stays where it is. Android's detector,
+/// which has that space, took a quick drag for a tap.
+#[test]
+fn a_drag_of_an_enlarged_picture_is_no_tap() {
+    let zoom = runner("ScionZoom");
+    let mut files = VIEW_STUBS.to_vec();
+    files.extend([
+        ("android/view/accessibility/AccessibilityNodeInfo.java", r#"
+package android.view.accessibility;
+public class AccessibilityNodeInfo {
+    public static class AccessibilityAction { public AccessibilityAction(int id, String said) {} }
+    public void addAction(AccessibilityAction action) {}
+}"#),
+        ("android/view/GestureDetector.java", r#"
+package android.view;
+/** As Android's: a finger that never left the slop was a tap, and a second one within 300 ms makes it a double tap. */
+public class GestureDetector {
+    public static class SimpleOnGestureListener {
+        public boolean onDoubleTap(MotionEvent e) { return false; }
+        public boolean onSingleTapConfirmed(MotionEvent e) { return false; }
+        public boolean onSingleTapUp(MotionEvent e) { return false; }
+        public void onLongPress(MotionEvent e) {}
+    }
+    private final SimpleOnGestureListener told; private MotionEvent down, lifted; private boolean near;
+    public GestureDetector(android.content.Context c, SimpleOnGestureListener told) { this.told = told; }
+    public void setOnDoubleTapListener(Object none) {}
+    public boolean onTouchEvent(MotionEvent e) {
+        if (e.action == MotionEvent.ACTION_DOWN) {
+            if (lifted != null && e.time - lifted.time < 300) { lifted = null; near = false; told.onDoubleTap(e); return true; }
+            down = MotionEvent.obtain(e); near = true;
+        } else if (Math.hypot(e.getX() - down.getX(), e.getY() - down.getY()) > 24) {
+            near = false;
+        }
+        if (e.action == MotionEvent.ACTION_UP && near) { lifted = MotionEvent.obtain(e); told.onSingleTapUp(e); }
+        return true;
+    }
+    public void noSecondOneCame() { if (lifted != null) told.onSingleTapConfirmed(lifted); lifted = null; }
+}"#),
+        ("dev/scion/runner/ScionVelocity.java", "package dev.scion.runner; class ScionVelocity { void reset() {} void add(double t, float x, float y) {} float[] velocity() { return new float[2]; } }"),
+        ("dev/scion/runner/ScionZoom.java", &zoom),
+        ("dev/scion/runner/Harness.java", r#"
+package dev.scion.runner;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+public class Harness {
+    static View picture = new View(); static ScionZoom zoom; static float doubleX, doubleY; static long now;
+    static void check(boolean is, String what) { if (!is) throw new AssertionError(what); }
+    /** A finger at a point of the parent, which the picture hears of in its own space. */
+    static void finger(int action, float x, float y) {
+        android.graphics.Matrix at = picture.getMatrix();
+        zoom.onTouch(picture, new MotionEvent(action, now, (x - at.x) / at.scale, (y - at.y) / at.scale));
+        now += 10;
+    }
+    static void drag(float dx) {
+        finger(MotionEvent.ACTION_DOWN, 700, 500);
+        for (int i = 1; i <= 20; i++) finger(MotionEvent.ACTION_MOVE, 700 + dx * i / 20f, 500);
+        finger(MotionEvent.ACTION_UP, 700 + dx, 500);
+    }
+    static void tap() { finger(MotionEvent.ACTION_DOWN, 700, 500); finger(MotionEvent.ACTION_UP, 700, 500); }
+    static void quiet() throws Exception {
+        java.lang.reflect.Field taps = ScionZoom.class.getDeclaredField("taps"); taps.setAccessible(true);
+        ((GestureDetector) taps.get(zoom)).noSecondOneCame(); now += 1000;
+    }
+    public static void main(String[] args) throws Exception {
+        picture.parent = new ViewGroup(); picture.layout(0, 0, 1000, 1000);
+        // What Rust does about it: the picture goes with the finger.
+        zoom = new ScionZoom(picture, false, true, "", "", 1f, (phase, x, y, dx, dy, by, turn, vx, vy) -> {
+            if (phase == 1) { picture.x += dx; picture.y += dy; }
+            if (phase == 4) { doubleX = x; doubleY = y; }
+        });
+        tap(); quiet();
+        check(picture.clicks == 1, "a tap at its own size");
+        picture.scale = 3f;
+        drag(-300f); quiet();
+        // It sets out once the finger has left the slop.
+        check(picture.x <= -250f, "it went with the finger: " + picture.x);
+        check(picture.clicks == 1, "a drag was told as a tap");
+        tap(); quiet();
+        check(picture.clicks == 2, "a tap when it is large");
+        tap(); tap(); quiet();
+        check(picture.clicks == 2, "a double tap is no tap");
+        check(Math.abs(doubleX - 200f) < 0.5f && Math.abs(doubleY) < 0.5f, "and is where the fingers were, from the middle: " + doubleX + ", " + doubleY);
+        System.out.println("OK");
+    }
+}"#),
+    ]);
+    run_harness("zoom-taps", &files);
+}
 
 /// A card that goes with the finger hardly moves in its own space, and there a flick at 1,500 pixels a second was told as 14. And
 /// when the first of two fingers lifted, the drag jumped to the other one.

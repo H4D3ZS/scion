@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 
 /**
  * A page that grows out of the card that opened it, follows a finger back, and goes into the card
@@ -131,6 +132,8 @@ final class ScionPage {
     private float lastY;
     private long lastMs;
     private ValueAnimator flight;
+    /** The opening that waits for the page to have a size. */
+    private ViewTreeObserver.OnPreDrawListener waiting;
     private boolean cut;
     private boolean clippedBefore;
     private ViewOutlineProvider outlineBefore;
@@ -153,26 +156,48 @@ final class ScionPage {
     }
 
     boolean isFlying() {
-        return flight != null;
+        return flight != null || waiting != null;
     }
 
-    /** Lets the page grow out of its card. */
-    void openOut(float response, float damping) {
+    /**
+     * Lets the page grow out of its card. A page that was mounted in this frame has no size yet: then it
+     * sets out right before it is drawn for the first time.
+     */
+    void openOut(final float response, final float damping) {
+        stop();
+        if (page.isLaidOut() && !page.isLayoutRequested()) {
+            growOut(response, damping);
+            return;
+        }
+        waiting = new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                page.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (waiting == this) {
+                    waiting = null;
+                    growOut(response, damping);
+                }
+                return true;
+            }
+        };
+        page.getViewTreeObserver().addOnPreDrawListener(waiting);
+    }
+
+    private void growOut(float response, float damping) {
         float[] open = Pose.open(page.getWidth(), page.getHeight());
         float[] area = cardArea();
-        pose = onCard(area, open);
-        fly(open, response, damping, false, area != null ? CARD : NOTHING);
+        fly(onCard(area, open), open, response, damping, false, area != null ? CARD : NOTHING);
     }
 
     /** Lets the page go back into its card, from wherever it is and as fast as it is. */
     void close(float response, float damping) {
         float[] area = cardArea();
-        fly(onCard(area, pose), response, damping, true, area != null ? CARD : NOTHING);
+        fly(now(), onCard(area, now()), response, damping, true, area != null ? CARD : NOTHING);
     }
 
     /** Has the page go back to its place from where the finger left it. */
     void settle(float response, float damping) {
-        fly(Pose.open(page.getWidth(), page.getHeight()), response, damping, false, HAND);
+        fly(now(), Pose.open(page.getWidth(), page.getHeight()), response, damping, false, HAND);
     }
 
     /** A finger takes the page. The point is one of the window. */
@@ -184,13 +209,13 @@ final class ScionPage {
         ((View) page.getParent()).getLocationInWindow(around);
         atX = x - around[0] - page.getLeft();
         atY = y - around[1] - page.getTop();
-        held = pose;
+        held = now();
         speedX = 0f;
         speedY = 0f;
         lastX = x;
         lastY = y;
         lastMs = SystemClock.uptimeMillis();
-        show(pose);
+        show(held);
     }
 
     /** The finger is now at this point of the window, having come {@code dx, dy}. */
@@ -222,7 +247,7 @@ final class ScionPage {
 
     /** Ends whatever the page does and leaves it in its place: something else moves it from here. */
     void finish() {
-        if (flight == null && held == null) {
+        if (!isFlying() && held == null) {
             return;
         }
         stop();
@@ -290,7 +315,13 @@ final class ScionPage {
         }
     }
 
+    /** Where the page is drawn. In its place it is as large as it is laid out, also after the phone was turned. */
+    private float[] now() {
+        return cut ? pose : Pose.open(page.getWidth(), page.getHeight());
+    }
+
     private void stop() {
+        waiting = null;
         ValueAnimator flying = flight;
         flight = null;
         if (flying != null) {
@@ -339,12 +370,13 @@ final class ScionPage {
     }
 
     /** {@code far}: what is at the end that is not the page's own place. */
-    private void fly(final float[] to, final float response, final float damping, final boolean leaves, final int far) {
+    private void fly(
+            final float[] from, final float[] to, final float response, final float damping, final boolean leaves,
+            final int far) {
         stop();
         held = null;
         hideCard();
         final float alpha = cardAlpha;
-        final float[] from = pose;
         final float launch = Pose.launch(from, to, speedX, speedY);
         final float wayX = to[3] + to[5] / 2f - from[3] - from[5] / 2f;
         final float wayY = to[4] + to[6] / 2f - from[4] - from[6] / 2f;
