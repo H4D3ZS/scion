@@ -4,10 +4,14 @@
 //! there is one conversion, [`monthly_cap`], and one comparison, [`Standing::of`]. Nothing compares
 //! spending against [`Budget::limit`] itself: that is how a card once said "fine" and "over" at once.
 
-use crate::data::{Budget, Cents, Day};
+use crate::data::{Budget, Cents, Day, Ledger, Transaction};
+use crate::{recurrence, report};
 
 /// How far past an even pace a budget may be before it is worth a warning.
 const LENIENCY: f32 = 0.1;
+
+/// From which day on a month says something about the rest of it. A few days are one shopping trip, and not a habit.
+const TELLING: u32 = 7;
 
 /// What `budget` allows in the month it is shown in.
 #[must_use]
@@ -15,13 +19,32 @@ pub const fn monthly_cap(budget: &Budget) -> Cents {
     budget.period.per_month(budget.limit)
 }
 
+/// What last month left of `budget`, where that is carried over. Nothing is taken off for a month that went over, and nothing is
+/// left by a month from before the ledger began.
+#[must_use]
+pub fn carried(budget: &Budget, transactions: &[Transaction], today: Day) -> Cents {
+    let before = today.months_ago(1).last_of_month();
+    // Money that only moved between accounts, or set a balance right, is no month that was lived through.
+    let is_of_a_month = |t: &Transaction| t.date <= before && (t.category.is_spending() || t.earned() != 0);
+    if !budget.carry_over || !transactions.iter().any(is_of_a_month) {
+        return 0;
+    }
+    (monthly_cap(budget) - report::spent_on(transactions, budget.category, before)).max(0)
+}
+
 /// How a month's spending stands against what the month allows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Standing {
-    /// What the month allows.
+    /// What the month allows, with what was carried over.
     pub cap: Cents,
+    /// How much of that was left by the month before.
+    pub carried: Cents,
     /// What has been spent of it.
     pub spent: Cents,
+    /// How much of that went to bills. They come once, and not faster for having come already.
+    pub bills: Cents,
+    /// What is still to come this month and is known: bills that are due, and what is written down for a later day.
+    pub to_come: Cents,
     /// How much of the month has gone, 0.0 to 1.0.
     pub expected: f32,
 }
@@ -42,7 +65,28 @@ impl Standing {
     #[must_use]
     pub fn of(cap: Cents, spent: Cents, today: Day) -> Self {
         let days = Day::days_in_month(today.year, today.month);
-        Self { cap, spent, expected: (today.day as f32 / days as f32).clamp(0.0, 1.0) }
+        Self { cap, carried: 0, spent, bills: 0, to_come: 0, expected: (today.day as f32 / days as f32).clamp(0.0, 1.0) }
+    }
+
+    /// How `budget` stands today.
+    #[must_use]
+    pub fn today(budget: &Budget, ledger: &Ledger, today: Day) -> Self {
+        let carried = carried(budget, &ledger.transactions, today);
+        let spent = report::spent_on(&ledger.transactions, budget.category, today);
+        let this_month = |t: &&Transaction| t.category == budget.category && t.date.same_month(today);
+        let own = ledger.transactions.iter().filter(this_month);
+        let bills = own.clone().filter(|t| t.recurring && t.date <= today).map(Transaction::spent).sum();
+        let written: Cents = own.filter(|t| t.date > today).map(Transaction::spent).sum();
+        let days_left = today.last_of_month().day - today.day + 1;
+        let due = ledger.recurring.iter().filter(|bill| bill.category == budget.category);
+        let due: Cents = due.map(|bill| recurrence::unpaid(bill, &ledger.transactions, today, days_left).len() as Cents * -bill.amount).sum();
+        Self { carried, bills, to_come: written + due, ..Self::of(monthly_cap(budget) + carried, spent, today) }
+    }
+
+    /// Spent over allowed, in whole percent, rounded: the figure that is written down, wherever it is.
+    #[must_use]
+    pub fn percent(&self) -> i64 {
+        (f64::from(self.ratio()) * 100.0).round() as i64
     }
 
     /// Spent over allowed, uncapped, so 1.3 is 30% over.
@@ -75,33 +119,36 @@ impl Standing {
         }
     }
 
-    /// Where the month ends if the rest of it looks like the start.
+    /// Where the month ends if the rest of it looks like the start. The bills are counted as they come, and only what is left goes
+    /// on at its pace, once there is enough of the month to call it one.
     #[must_use]
     pub fn projected(self, today: Day) -> Self {
         let days = i64::from(Day::days_in_month(today.year, today.month));
-        Self { spent: self.spent * days / i64::from(today.day.max(1)), expected: 1.0, ..self }
+        let other = self.spent - self.bills;
+        let other = if today.day < TELLING { other } else { other.max(0) * days / i64::from(today.day) };
+        Self { spent: self.bills + self.to_come + other, expected: 1.0, ..self }
     }
+}
+
+/// Each budget of `ledger` with how it stands, the one in most trouble first.
+#[must_use]
+pub fn worst_first(ledger: &Ledger, today: Day) -> Vec<(Budget, Standing)> {
+    let mut out: Vec<(Budget, Standing)> =
+        ledger.budgets.iter().map(|budget| (budget.clone(), Standing::today(budget, ledger, today))).collect();
+    out.sort_by(|a, b| b.1.ratio().total_cmp(&a.1.ratio()));
+    out
 }
 
 /// Every budget together: what they allow in a month between them, against what was spent.
 #[must_use]
-pub fn overall(progress: &[(Budget, Cents)], today: Day) -> Standing {
-    let cap = progress.iter().map(|(budget, _)| monthly_cap(budget)).sum();
-    Standing::of(cap, progress.iter().map(|(_, spent)| *spent).sum(), today)
-}
-
-/// Each budget with its standing, the one in most trouble first.
-#[must_use]
-pub fn worst_first(progress: Vec<(Budget, Cents)>, today: Day) -> Vec<(Budget, Standing)> {
-    let mut out: Vec<(Budget, Standing)> = progress
-        .into_iter()
-        .map(|(budget, spent)| {
-            let standing = Standing::of(monthly_cap(&budget), spent, today);
-            (budget, standing)
-        })
-        .collect();
-    out.sort_by(|a, b| b.1.ratio().total_cmp(&a.1.ratio()));
-    out
+pub fn overall(standings: &[(Budget, Standing)], today: Day) -> Standing {
+    let sum = |of: fn(&Standing) -> Cents| standings.iter().map(|(_, at)| of(at)).sum();
+    Standing {
+        carried: sum(|at| at.carried),
+        bills: sum(|at| at.bills),
+        to_come: sum(|at| at.to_come),
+        ..Standing::of(sum(|at| at.cap), sum(|at| at.spent), today)
+    }
 }
 
 #[cfg(test)]
@@ -169,12 +216,56 @@ mod tests {
         assert!(!standing(15_000, Period::Weekly, 30_000).projected(HALFWAY).is_over());
     }
 
+    fn paid(category: Category, amount: Cents, date: Day) -> Transaction {
+        Transaction { id: 0, account: 1, merchant: "Shop".into(), category, amount, date, note: String::new(), recurring: false, cleared: true }
+    }
+
+    fn ledger(budgets: Vec<Budget>, transactions: Vec<Transaction>) -> Ledger {
+        Ledger { budgets, transactions, as_of: HALFWAY, ..Ledger::default() }
+    }
+
     #[test]
     fn budgets_are_added_up_and_ranked_as_months() {
-        let progress = vec![(budget(1, 15_000, Period::Weekly), 30_000), (budget(2, 30_000, Period::Monthly), 27_000)];
-        let all = overall(&progress, HALFWAY);
+        let transport = Budget { category: Category::Transport, ..budget(2, 30_000, Period::Monthly) };
+        let moves = vec![paid(Category::Dining, -30_000, HALFWAY), paid(Category::Transport, -27_000, HALFWAY)];
+        let ranked = worst_first(&ledger(vec![budget(1, 15_000, Period::Weekly), transport], moves), HALFWAY);
+        let all = overall(&ranked, HALFWAY);
         assert_eq!((all.cap, all.spent), (95_000, 57_000));
-        let ranked: Vec<u32> = worst_first(progress, HALFWAY).iter().map(|(b, _)| b.id).collect();
+        let ranked: Vec<u32> = ranked.iter().map(|(b, _)| b.id).collect();
         assert_eq!(ranked, [2, 1], "90% of a month's allowance is worse than 46%");
+    }
+
+    #[test]
+    fn what_a_month_leaves_is_carried_into_the_next_one() {
+        let carries = Budget { carry_over: true, ..budget(1, 30_000, Period::Monthly) };
+        let cap = |budget: &Budget, moves: Vec<Transaction>| Standing::today(budget, &ledger(vec![], moves), HALFWAY).cap;
+        let october = |amount| paid(Category::Dining, amount, Day::new(2026, 10, 31));
+        assert_eq!(cap(&carries, vec![october(-10_000)]), 50_000);
+        assert_eq!(cap(&budget(1, 30_000, Period::Monthly), vec![october(-10_000)]), 30_000, "only where it is asked for");
+        assert_eq!(cap(&carries, vec![october(-40_000)]), 30_000, "a debt is not carried");
+        assert_eq!(cap(&carries, vec![paid(Category::Dining, -500, HALFWAY)]), 30_000, "there was no month before");
+        for moved in [Category::Transfer, Category::Adjustment] {
+            assert_eq!(cap(&carries, vec![paid(moved, -500, Day::new(2026, 10, 5))]), 30_000, "and {moved:?} does not make one");
+        }
+    }
+
+    #[test]
+    fn rent_is_not_paid_again_for_having_been_paid() {
+        let rent = Budget { category: Category::Housing, ..budget(1, 150_000, Period::Monthly) };
+        let paid_once = Transaction { recurring: true, ..paid(Category::Housing, -148_000, Day::new(2026, 11, 3)) };
+        let mut ledger = ledger(vec![rent.clone()], vec![paid_once, paid(Category::Housing, -500, HALFWAY)]);
+        assert_eq!(Standing::today(&rent, &ledger, HALFWAY).projected(HALFWAY).spent, 149_000, "only the 5.00 go on");
+        // One that is still due, and one that is written down for later, are counted before they come.
+        let repairs = crate::data::Recurring { id: 1, name: "Repairs".into(), category: Category::Housing, amount: -2_000, period: Period::Weekly, next: Day::new(2026, 11, 20), paused: false };
+        ledger.recurring.push(repairs);
+        ledger.transactions.push(paid(Category::Housing, -700, Day::new(2026, 11, 28)));
+        let at = Standing::today(&rent, &ledger, HALFWAY);
+        assert_eq!((at.spent, at.to_come, at.projected(HALFWAY).spent), (148_500, 4_700, 153_700));
+    }
+
+    #[test]
+    fn three_days_say_nothing_about_a_month() {
+        let third = Day::new(2026, 12, 3);
+        assert_eq!(Standing::of(150_000, 148_000, third).projected(third).spent, 148_000);
     }
 }

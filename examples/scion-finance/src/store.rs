@@ -16,6 +16,9 @@ use crate::data::{
     Account, AccountKind, Alert, Appearance, Budget, Category, Cents, Contribution, Day, Goal, Ledger, Profile,
     Recurring, Transaction, generate,
 };
+use crate::domain::alerts;
+use crate::domain::balance::{Removed, Transfer};
+use crate::domain::budget::{self, Standing};
 use crate::domain::passcode::{Refusal, Request};
 use crate::domain::search::{self, Filter, SearchResults};
 use crate::domain::{balance, recurrence, report};
@@ -41,7 +44,7 @@ pub struct Store {
     ledger: Signal<Rc<Ledger>>,
     /// Counts the changes, so a screen can be keyed on "the ledger moved" without reading it all.
     revision: Signal<u64>,
-    /// Today, fixed at launch so a long session does not change date under the user.
+    /// Today. At midnight the screens are built again, over a store with the next day.
     pub today: Day,
     /// Where to save. `None` is no file at all.
     file: Signal<Option<Rc<SaveFile>>>,
@@ -73,11 +76,13 @@ impl Opened {
 
     fn read_at(today: Day, root: impl Into<PathBuf>) -> Self {
         let file = SaveFile::new(root, LEDGER_KEY, LEDGER_VERSION, VERSION);
-        let (document, fault, is_new) = match file.load::<SavedLedger>() {
-            Loaded::Found(saved) => (saved.open(), None, false),
+        let (mut document, fault, is_new) = match file.load::<SavedLedger>() {
+            Loaded::Found(saved) => (saved.open(today), None, false),
             Loaded::Missing => (generate(today, 7), None, true),
             Loaded::Unusable(fault) => (saved::blank(today, &fault), Some(fault), true),
         };
+        // Days have gone by since it was written: what became due in them has moved its account.
+        bring_up_to(&mut document, today);
         Self { document, today, file: Some(file), fault, is_new }
     }
 
@@ -120,7 +125,15 @@ impl Store {
         if is_new {
             store.save();
         }
-        store
+        store.come_to_today()
+    }
+
+    /// The ledger of an application that goes on is the one it had, and maybe that of yesterday.
+    fn come_to_today(self) -> Self {
+        if self.ledger.with_untracked(|ledger| ledger.as_of) != self.today {
+            self.update(|_| {});
+        }
+        self
     }
 
     /// Screens are keyed on the revision, and what a screen kept while the app was away is found under its key.
@@ -192,6 +205,7 @@ impl Store {
     pub fn update(self, change: impl FnOnce(&mut Ledger)) {
         let mut next = (*self.ledger.get()).clone();
         change(&mut next);
+        bring_up_to(&mut next, self.today);
         self.ledger.set(Rc::new(next));
         self.revision.update(|n| *n = n.wrapping_add(1));
         self.save();
@@ -202,6 +216,7 @@ impl Store {
     pub(crate) fn pretend(self, change: impl FnOnce(&mut Ledger), fault: Option<StorageFault>) {
         let mut next = (*self.ledger.get_untracked()).clone();
         change(&mut next);
+        bring_up_to(&mut next, self.today);
         self.ledger.set(Rc::new(next));
         self.revision.update(|n| *n = n.wrapping_add(1));
         self.fault.set(fault);
@@ -321,28 +336,51 @@ impl Store {
         self.with(|l| l.transactions.iter().filter(|t| filter.matches(t)).cloned().collect())
     }
 
+    /// The day up to which `month` is counted: all of a month that is over, and the running one as far as it has come.
+    fn until(self, month: Day) -> Day {
+        if month.same_month(self.today) { self.today } else { month.last_of_month() }
+    }
+
+    /// The day that `month` is held against: the same day of the month before for the running one, and otherwise all of that month.
+    /// Half a month against a whole one says nothing.
+    fn before(self, month: Day) -> Day {
+        if month.same_month(self.today) { self.today.months_ago(1) } else { month.months_ago(1).last_of_month() }
+    }
+
     /// Spending by category in `month`, biggest first, ignoring income and transfers.
     #[must_use]
     pub fn spending_by_category(self, month: Day) -> Vec<(Category, Cents)> {
-        self.with(|l| report::by_category(&l.transactions, month))
+        self.with(|l| report::by_category(&l.transactions, self.until(month)))
     }
 
     /// Everything spent in `month`.
     #[must_use]
     pub fn spent_in(self, month: Day) -> Cents {
-        self.with(|l| report::spent(&l.transactions, month))
+        self.with(|l| report::spent(&l.transactions, self.until(month)))
+    }
+
+    /// What `month` is held against: what the month before it had cost by the same day.
+    #[must_use]
+    pub fn spent_before(self, month: Day) -> Cents {
+        self.with(|l| report::spent(&l.transactions, self.before(month)))
     }
 
     /// Everything earned in `month`.
     #[must_use]
     pub fn earned_in(self, month: Day) -> Cents {
-        self.with(|l| report::earned(&l.transactions, month))
+        self.with(|l| report::earned(&l.transactions, self.until(month)))
     }
 
     /// Spent on one category in `month`.
     #[must_use]
     pub fn spent_on(self, category: Category, month: Day) -> Cents {
-        self.with(|l| report::spent_on(&l.transactions, category, month))
+        self.with(|l| report::spent_on(&l.transactions, category, self.until(month)))
+    }
+
+    /// What `month` is held against in one category: the month before by the same day.
+    #[must_use]
+    pub fn spent_before_on(self, category: Category, month: Day) -> Cents {
+        self.with(|l| report::spent_on(&l.transactions, category, self.before(month)))
     }
 
     /// Earned and spent for each of the last `months` months, oldest first.
@@ -366,7 +404,7 @@ impl Store {
     pub fn balances_after(self, account: u32) -> Vec<(u32, Cents)> {
         self.with(|l| {
             let held = l.accounts.iter().find(|a| a.id == account);
-            held.map_or_else(Vec::new, |a| balance::after_each(a, &l.transactions))
+            held.map_or_else(Vec::new, |a| balance::after_each(a, &l.transactions, self.today))
         })
     }
 
@@ -379,50 +417,55 @@ impl Store {
     /// Spent this month so far, and in the month before by the same day.
     #[must_use]
     pub fn pace(self) -> (Cents, Cents) {
-        self.with(|l| {
-            let spent = |day| report::spent_until(&l.transactions, day);
-            (spent(self.today), spent(self.today.months_ago(1)))
-        })
+        (self.spent_in(self.today), self.spent_before(self.today))
     }
 
     /// What this month had cost after each of its days, and what the whole month before had.
     #[must_use]
     pub fn running_totals(self) -> (Vec<Cents>, Vec<Cents>) {
         self.with(|l| {
-            let before = self.today.months_ago(1);
-            let before = Day::new(before.year, before.month, Day::days_in_month(before.year, before.month));
+            let before = self.today.months_ago(1).last_of_month();
             (report::running_total(&l.transactions, self.today), report::running_total(&l.transactions, before))
         })
     }
 
-    /// Each budget with what has been spent against it this month.
+    /// Each budget with how it stands this month, the one in most trouble first.
     #[must_use]
-    pub fn budget_progress(self) -> Vec<(Budget, Cents)> {
-        self.with(|l| {
-            let spent = |b: &Budget| report::spent_on(&l.transactions, b.category, self.today);
-            l.budgets.iter().map(|b| (b.clone(), spent(b))).collect()
-        })
+    pub fn standings(self) -> Vec<(Budget, Standing)> {
+        self.with(|l| budget::worst_first(l, self.today))
     }
 
-    /// Bills and income due in the next `days` days, soonest first.
+    /// How one budget stands this month.
+    #[must_use]
+    pub fn standing(self, budget: &Budget) -> Standing {
+        self.with(|l| Standing::today(budget, l, self.today))
+    }
+
+    /// Bills, income and planned payments due in the next `days` days, soonest first.
     #[must_use]
     pub fn upcoming(self, days: u32) -> Vec<Recurring> {
-        self.with(|l| recurrence::upcoming(&l.recurring, self.today, days))
+        self.with(|l| recurrence::upcoming(l, self.today, days))
     }
 
-    /// What is due on one day: bills, income, and anything already recorded.
+    /// Every bill, with the day it is due next.
+    #[must_use]
+    pub fn bills(self) -> Vec<Recurring> {
+        self.with(|l| l.recurring.iter().map(|bill| recurrence::next_unpaid(bill, &l.transactions, self.today)).collect())
+    }
+
+    /// What is due on one day and has not been paid, and what is already written down for it.
     #[must_use]
     pub fn day_agenda(self, day: Day) -> (Vec<Recurring>, Vec<Transaction>) {
         self.with(|l| {
             let moved = l.transactions.iter().filter(|t| t.date == day).cloned().collect();
-            (recurrence::due_on(&l.recurring, day), moved)
+            (recurrence::due_on(&l.recurring, &l.transactions, day), moved)
         })
     }
 
-    /// The days of `month` that have a bill due, for the calendar's markers.
+    /// The days of `month` that something is due on, for the calendar's markers.
     #[must_use]
     pub fn due_days(self, month: Day) -> Vec<u32> {
-        self.with(|l| recurrence::days_due(&l.recurring, month))
+        self.with(|l| recurrence::days_due(&l.recurring, &l.transactions, month))
     }
 
     /// What a month's bills and subscriptions add up to.
@@ -452,45 +495,53 @@ impl Store {
 
     // -- changes -------------------------------------------------------------------------------
 
-    /// Adds a transaction and moves the account's balance with it.
+    /// Adds a transaction and moves the account's balance with it. One that repeats has a bill that follows it.
     pub fn add_transaction(self, transaction: Transaction) {
         self.update(|l| {
-            begin_bill(l, &transaction);
             balance::record(l, transaction);
         });
     }
 
     /// Replaces a transaction, correcting the balances of both accounts if it moved.
     pub fn edit_transaction(self, edited: Transaction) {
-        self.update(|l| {
-            begin_bill(l, &edited);
-            balance::amend(l, edited);
-        });
+        self.update(|l| balance::amend(l, edited));
     }
 
-    /// Deletes a transaction and takes its amount back off the account.
-    pub fn delete_transaction(self, id: u32) {
-        self.update(|l| balance::remove(l, id));
+    /// Moves money between two of the owner's accounts, in place of transaction `instead_of` where there is one. Says whether it could.
+    pub fn transfer(self, instead_of: Option<u32>, moved: Transfer) -> bool {
+        let mut is_done = false;
+        self.update(|l| is_done = balance::transfer(l, instead_of, moved).is_some());
+        is_done
+    }
+
+    /// The transfer that a transaction is one half of.
+    #[must_use]
+    pub fn transfer_of(self, id: u32) -> Option<Transfer> {
+        self.with(|l| balance::transfer_of(l, id))
+    }
+
+    /// Deletes a transaction and takes its amount back off the account. What it hands back can be put back.
+    pub fn delete_transaction(self, id: u32) -> Option<Removed> {
+        let mut gone = None;
+        self.update(|l| gone = balance::remove(l, id));
+        gone
+    }
+
+    /// Puts back what was deleted, as it was.
+    pub fn restore_transaction(self, gone: Removed) {
+        self.update(|l| balance::restore(l, gone));
     }
 
     /// Moves a transaction to another category, which is what a swipe does.
     pub fn recategorize(self, id: u32, category: Category) {
-        self.update(|l| {
-            if let Some(t) = l.transactions.iter_mut().find(|t| t.id == id) {
-                t.category = category;
-            }
-        });
+        self.update(|l| balance::recategorize(l, id, category));
     }
 
-    /// Adds an account, or replaces the one with the same id.
-    pub fn save_account(self, mut account: Account) {
+    /// Adds an account, or replaces the one with the same id. A balance that was changed is a correction, and the ledger has a
+    /// line that says so.
+    pub fn save_account(self, account: Account) {
         self.update(|l| {
-            if let Some(existing) = l.accounts.iter_mut().find(|a| a.id == account.id) {
-                *existing = account;
-            } else {
-                account.id = l.accounts.iter().map(|a| a.id).max().unwrap_or(0) + 1;
-                l.accounts.push(account);
-            }
+            balance::keep_account(l, account);
         });
     }
 
@@ -613,7 +664,7 @@ impl Store {
 
     /// Dismisses an alert.
     pub fn dismiss_alert(self, id: u32) {
-        self.update(|l| l.alerts.retain(|a| a.id != id));
+        self.update(|l| alerts::dismiss(l, id));
     }
 
     /// Every alert, newest first.
@@ -634,13 +685,10 @@ impl Store {
     }
 }
 
-/// A payment that repeats has a bill in the list of what repeats. One that is there already stays as it is.
-fn begin_bill(ledger: &mut Ledger, payment: &Transaction) {
-    if !payment.recurring || ledger.recurring.iter().any(|bill| bill.name == payment.merchant) {
-        return;
-    }
-    let id = ledger.recurring.iter().map(|bill| bill.id).max().unwrap_or(0) + 1;
-    ledger.recurring.push(Recurring { id, ..recurrence::begun_by(payment) });
+/// Has `ledger` be about `today`: what has become due has moved its account, and the alerts say what is true now.
+fn bring_up_to(ledger: &mut Ledger, today: Day) {
+    balance::settle(ledger, today);
+    alerts::refresh(ledger, today, crate::format::short_date);
 }
 
 #[cfg(test)]
@@ -776,12 +824,18 @@ mod tests {
     fn alerts_can_be_read_and_dismissed() {
         let mut rt = Runtime::new();
         let store = store(&mut rt);
-        assert_eq!(store.unread_alerts(), 3);
-        store.read_alert(1);
-        assert_eq!(store.unread_alerts(), 2);
-        store.dismiss_alert(2);
-        assert_eq!(store.alerts().len(), 4);
+        let all = store.alerts();
+        let unread = all.iter().filter(|alert| !alert.read).count();
+        assert!(unread >= 2 && unread < all.len(), "{all:#?}");
+        assert_eq!(store.unread_alerts(), unread);
+        let ids: Vec<u32> = all.iter().filter(|alert| !alert.read).map(|alert| alert.id).collect();
+        store.read_alert(ids[0]);
+        assert_eq!(store.unread_alerts(), unread - 1);
+        store.dismiss_alert(ids[1]);
+        assert_eq!(store.alerts().len(), all.len() - 1);
         store.read_all_alerts();
         assert_eq!(store.unread_alerts(), 0);
+        store.contribute(1, 100);
+        assert_eq!((store.unread_alerts(), store.alerts().len()), (0, all.len() - 1), "another change brings none of them back");
     }
 }

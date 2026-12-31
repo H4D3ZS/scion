@@ -51,7 +51,7 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
     if rest > 0 {
         shares.push((theme.ink_secondary, rest as f32 / spent.max(1) as f32));
     }
-    let before = by_category.iter().map(|(category, _)| store.spent_on(*category, at.months_ago(1))).collect::<Vec<_>>();
+    let before = by_category.iter().map(|(category, _)| store.spent_before_on(*category, at)).collect::<Vec<_>>();
     let rows_unit = unit.clone();
     two_columns(
         cx,
@@ -61,7 +61,7 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
                 ring_of_shares(cx, &shares, money(spent, &unit), theme);
                 // Half a month against a whole one says nothing, so this month is held against as much of the last one.
                 let is_this = at.same_month(store.today);
-                let (now, then) = if is_this { store.pace() } else { (spent, store.spent_in(at.months_ago(1))) };
+                let (now, then) = (spent, store.spent_before(at));
                 if let Some(delta) = delta_percent(now, then) {
                     status_pill(
                         cx,
@@ -283,7 +283,8 @@ fn category_figures(cx: &mut UiContext<'_>, app: App, category: Category) {
     let labels: Vec<String> = months.iter().map(|m| Day::month_short(m.month).to_string()).collect();
     let this_month = totals.last().copied().unwrap_or(0);
     let average = if totals.is_empty() { 0 } else { totals.iter().sum::<i64>() / totals.len() as i64 };
-    let lines = store.transactions(&Filter { categories: vec![category], ..Filter::default() });
+    // The same six months as the bars, and no payment that is still to come.
+    let lines = store.transactions(&Filter { categories: vec![category], from: months.first().copied(), to: Some(today), ..Filter::default() });
 
         let unit = currency.clone();
         let summary_unit = unit.clone();
@@ -352,7 +353,7 @@ fn category_figures(cx: &mut UiContext<'_>, app: App, category: Category) {
 
                 section_heading(cx, "Transactions", theme, None);
                 if lines.is_empty() {
-                    nothing_here(cx, "tray", "Nothing here", "No spending in this category yet.", theme);
+                    nothing_here(cx, "tray", "Nothing here", "No spending in this category in six months.", theme);
                     return;
                 }
                 rows(cx, theme, move |cx| {

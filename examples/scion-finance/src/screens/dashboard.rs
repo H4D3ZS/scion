@@ -4,12 +4,11 @@ use scion::motion::play;
 use scion::prelude::*;
 
 use crate::data::{AlertKind, Category, Cents};
-use crate::domain::budget::worst_first;
 use crate::domain::search::Filter;
-use crate::format::{compact_money, delta_percent, money, month_title, relative_day, short_date, signed_money};
+use crate::format::{delta_percent, money, month_title, plain_money, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, account_row, amount_row, as_one_reads, begin_here, between, budget_bar, choice, caption, card, date_tile, drawn_from_the_start, fills, live,
+    App, account_row, amount_row, as_one_reads, begin_here, between, budget_bar, choice, caption, card, date_tile, digits_of, drawn_from_the_start, fills, live,
     nothing_here, rows, section_heading, stacks, tile_colours, transaction_row,
 };
 
@@ -211,7 +210,11 @@ fn month_so_far(cx: &mut UiContext<'_>, app: App) {
         .width(Dimension::Percent(100.0));
     })
     .a11y_role(A11yRole::Button)
-    .a11y_label("This month, open cash flow")
+    .reactive(move |patch| {
+        let unit = store.currency();
+        let (spent, earned) = (money(store.spent_in(month), &unit), money(store.earned_in(month), &unit));
+        patch.set_a11y_label(format!("This month, {spent} spent, {earned} earned, open cash flow"));
+    })
     .interactive_press()
     .on_tap(move || router.push(Route::CashFlow));
     live(cx, app, move |cx| insight(cx, app));
@@ -221,13 +224,14 @@ fn month_so_far(cx: &mut UiContext<'_>, app: App) {
 fn insight(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let (now, before) = store.pace();
-    let Some(delta) = delta_percent(now, before).filter(|_| now != before) else { return };
+    // On the first days of a month there is next to nothing on either side, and every purchase is a hundred percent.
+    let Some(delta) = delta_percent(now, before).filter(|_| now != before && store.today.day >= 4) else { return };
     let less = now < before;
     let share = delta.trim_start_matches(['+', '-']).to_string();
     let line = format!(
         "{share} {} than by this day last month. That is {} {}.",
         if less { "less" } else { "more" },
-        money((now - before).abs() / 100 * 100, &store.currency()).trim_end_matches(".00"),
+        plain_money((now - before).abs() / 100 * 100, &store.currency()),
         if less { "still yours" } else { "to keep an eye on" },
     );
     let tone = if less { Tone::Success } else { Tone::Warning };
@@ -267,7 +271,7 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
     let card_width = (fit.line(&longest, figure) + 2.0 * theme.l).clamp(206.0, fit.room().max(206.0));
     let strip = cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
         for (index, account) in accounts.iter().enumerate() {
-            let (id, name, symbol, last4) = (account.id, account.name.clone(), account.kind.symbol(), account.last4.clone());
+            let (id, name, symbol, last4) = (account.id, account.name.clone(), account.kind.symbol(), digits_of(account).to_string());
             let balance = money(account.balance, &currency);
             let (from, to) = tile_colours(account.tint);
             let ink = 0xFFFF_FFFF;
@@ -276,7 +280,7 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
                 cx.hstack(move |cx| {
                     Icon::system(symbol, 20.0, ink).mount(cx).a11y_hidden(true);
                     Spacer::new(cx);
-                    if last4.chars().all(|c| c.is_ascii_digit()) {
+                    if !last4.is_empty() {
                         cx.text(format!("\u{2022}\u{2022} {last4}")).text_style(TextStyle::caption(theme).weight(600).color(ink).tabular());
                     }
                 })
@@ -308,7 +312,7 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
 /// The three budgets closest to their limit.
 fn budgets_glance(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
-    let mut progress = worst_first(store.budget_progress(), store.today);
+    let mut progress = store.standings();
     progress.truncate(3);
     if progress.is_empty() {
         return;
@@ -325,7 +329,7 @@ fn budgets_glance(cx: &mut UiContext<'_>, app: App) {
             cx.vstack(move |cx| {
                 cx.hstack(move |cx| {
                     cx.text(category.label()).text_style(name).flex_grow(1.0).min_width(Dimension::Px(0.0));
-                    cx.text(format!("{} of {}", compact_money(standing.spent, &unit), compact_money(standing.cap, &unit)))
+                    cx.text(format!("{} of {}", plain_money(standing.spent, &unit), plain_money(standing.cap, &unit)))
                         .text_style(TextStyle::label(theme).weight(500).color(theme.ink_secondary).tabular());
                 })
                 .flex_wrap(true)
@@ -355,6 +359,8 @@ fn upcoming(cx: &mut UiContext<'_>, app: App) {
         return;
     }
     let (today, unit) = (store.today, store.currency());
+    let spoken: Vec<String> =
+        due.iter().take(3).map(|item| format!("{}, {}, {}", item.name, signed_money(item.amount, &unit), relative_day(item.next, today))).collect();
     section_heading(cx, "Coming up", theme, Some(("Calendar", Box::new(move || router.push(Route::Calendar)))));
     let stacked = stacks(Fit::of(cx.viewport()).within_padding(theme.m), theme, "ten lettrs", "-$1,234.56");
     rows(cx, theme, move |cx| {
@@ -382,7 +388,7 @@ fn upcoming(cx: &mut UiContext<'_>, app: App) {
             .min_height(Dimension::Px(64.0));
         }
     })
-    .a11y_label("Coming up, open recurring bills")
+    .a11y_label(format!("Coming up. {}. Open recurring bills", spoken.join(". ")))
     .a11y_role(A11yRole::Button)
     .interactive_press()
     .on_tap(move || router.push(Route::Recurring));
@@ -575,9 +581,17 @@ pub fn search(cx: &mut UiContext<'_>, app: App) {
                 });
             }
             if !results.transactions.is_empty() {
-                section_heading(cx, "Transactions", theme, None);
+                let (shown, found, text) = (results.transactions.len(), results.transactions_found, query.get());
+                let all = move || {
+                    app.set_filter(Filter { text: text.clone(), ..Filter::default() });
+                    router.switch_tab(Route::LEDGER_TAB);
+                };
+                section_heading(cx, "Transactions", theme, (found > shown).then(|| ("See all", Box::new(all) as Box<dyn Fn()>)));
+                if found > shown {
+                    caption(cx, format!("The newest {shown} of {found}"), theme);
+                }
                 rows(cx, theme, move |cx| {
-                    for (index, t) in results.transactions.iter().take(20).enumerate() {
+                    for (index, t) in results.transactions.iter().enumerate() {
                         if index > 0 {
                             between(cx, theme);
                         }

@@ -94,6 +94,15 @@ impl App {
         }
     }
 
+    /// Opens the sheet that puts `t` into another category. A transfer and a correction are in none.
+    pub fn ask_where_to(&self, t: &Transaction) {
+        match t.category {
+            Category::Transfer => self.toasts.show(StatusKind::Info, "A transfer stays yours, so it has no category"),
+            Category::Adjustment => self.toasts.show(StatusKind::Info, "A correction has no category"),
+            _ => self.moving.set(Some(t.id)),
+        }
+    }
+
     /// Says so if the last change is not on the disk, and whether it did.
     pub fn warn_if_unsaved(&self) -> bool {
         let fault = self.store.unsaved();
@@ -525,12 +534,36 @@ pub fn transaction_cell<'a>(cx: &'a mut UiContext<'_>, row: Row, app: App, shown
     })
 }
 
+/// The last four digits of an account that has some. Cash has none, and older ledgers have a dash there.
+#[must_use]
+pub fn digits_of(account: &crate::data::Account) -> &str {
+    if account.last4.len() == 4 && account.last4.bytes().all(|b| b.is_ascii_digit()) { &account.last4 } else { "" }
+}
+
+/// What a field for an amount asks of what is typed in it.
+pub fn amount_rules(needed: Option<&str>, currency: &str) -> Vec<Rule> {
+    let mut rules: Vec<Rule> = needed.map(Rule::required).into_iter().collect();
+    rules.push(Rule::custom(crate::format::is_money, format!("Digits only, such as {}", crate::format::edit_money(123_450, currency))));
+    if !crate::domain::money::has_cents(currency) {
+        let is_whole = |typed: &str| crate::format::read_money(typed).is_some_and(|amount| amount % 100 == 0);
+        rules.push(Rule::custom(is_whole, "This currency has nothing smaller than one"));
+    }
+    rules
+}
+
+/// [`amount_rules`] for an amount that has to be more than nothing.
+pub fn some_amount(needed: &str, currency: &str) -> Vec<Rule> {
+    let mut rules = amount_rules(Some(needed), currency);
+    rules.push(Rule::custom(|typed| crate::format::read_money(typed).is_some_and(|cents| cents > 0), "More than nothing"));
+    rules
+}
+
 /// A row of the accounts list: tint stripe, name, last four, balance.
 pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: App) {
     let theme = app.theme;
     let currency = app.currency();
     let (id, name, kind, last4, balance) =
-        (account.id, account.name.clone(), account.kind, account.last4.clone(), account.balance);
+        (account.id, account.name.clone(), account.kind, digits_of(account).to_string(), account.balance);
     let color = tint(account.tint, theme);
     let label = format!("{name}, {}", money(balance, &currency));
     let stacked = stacks_amounts(cx.viewport(), theme);
@@ -551,7 +584,8 @@ pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: 
         },
         move |cx| {
             cx.text(name).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
-            cx.text(format!("•••• {last4}")).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+            let under = if last4.is_empty() { kind.label().to_string() } else { format!("•••• {last4}") };
+            cx.text(under).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
         },
         move |cx| {
             cx.text(money(balance, &currency))

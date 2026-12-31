@@ -4,11 +4,11 @@ use scion::motion::play;
 use scion::prelude::*;
 
 use crate::data::{Cents, Day, Goal, Pace, Period, Recurring};
-use crate::domain::{money as typed_money, recurrence};
-use crate::format::{compact_money, in_a_sentence, long_date, money, relative_day, short_date, signed_money};
+use crate::domain::recurrence;
+use crate::format::{compact_money, edit_money, in_a_sentence, long_date, money, read_money, plain_money, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, amount_row, as_one_reads, begin_here, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
+    App, amount_row, as_one_reads, some_amount, begin_here, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
     tint, transaction_row,
 };
 
@@ -30,12 +30,7 @@ fn new_goal_sheet(cx: &mut UiContext<'_>, app: App, sheet: Signal<bool>) {
     let amount = Field::new(
         cx,
         String::new(),
-        vec![
-            Rule::required("How much will it cost?"),
-            Rule::number("Digits only"),
-            Rule::min(1.0, "At least one"),
-            Rule::custom(typed_money::is_amount, "More than this can count"),
-        ],
+        some_amount("How much will it cost?", &store.currency()),
     );
     let form = Form::new(cx, vec![name, amount]);
     let calendar = |day: Day| CalendarDate { year: day.year, month: day.month as u8, day: day.day as u8 };
@@ -46,7 +41,7 @@ fn new_goal_sheet(cx: &mut UiContext<'_>, app: App, sheet: Signal<bool>) {
     cx.restores_over(due);
     BottomSheet::new(theme).title("New goal").detents(vec![0.6, 0.92]).mount_native(cx, sheet, move |cx| {
         name.mount(cx, "What for", "A week in Lisbon", theme);
-        amount.mount(cx, "How much", "1200.00", theme);
+        amount.mount(cx, "How much", edit_money(120000, &store.currency()), theme);
         native_date_picker(cx, "Wanted by", due, calendar(first)..=calendar(last), theme);
         button(cx, "Start saving", ButtonVariant::Primary, theme)
             .width(Dimension::Percent(100.0))
@@ -55,7 +50,7 @@ fn new_goal_sheet(cx: &mut UiContext<'_>, app: App, sheet: Signal<bool>) {
                 if !form.submit() {
                     return;
                 }
-                let Some(cents) = typed_money::parse(&amount.value.get()) else { return };
+                let Some(cents) = read_money(&amount.value.get()) else { return };
                 let id = store.add_goal(name.value.get().trim(), cents, day_of(due.get()));
                 name.reset(String::new());
                 amount.reset(String::new());
@@ -295,19 +290,14 @@ fn contribute_sheet(cx: &mut UiContext<'_>, app: App, id: u32, sheet: Signal<boo
     let amount = Field::new(
         cx,
         String::new(),
-        vec![
-            Rule::required("How much?"),
-            Rule::number("Digits only"),
-            Rule::min(1.0, "At least one"),
-            Rule::custom(typed_money::is_amount, "More than this can count"),
-        ],
+        some_amount("How much?", &store.currency()),
     );
     let form = Form::new(cx, vec![amount]);
     BottomSheet::new(theme).title("Add to this goal").detents(vec![0.5, 0.9]).mount_native(cx, sheet, move |cx| {
-        amount.mount(cx, "Amount", "250.00", theme);
+        amount.mount(cx, "Amount", edit_money(25000, &store.currency()), theme);
         cx.hstack(move |cx| {
             for quick in [25, 50, 100, 250] {
-                chip(cx, money(quick * 100, &store.currency()).trim_end_matches(".00").to_string(), false, theme)
+                chip(cx, plain_money(quick * 100, &store.currency()), false, theme)
                     .haptic(HapticStyle::Selection)
                     .on_tap(move || amount.reset(quick.to_string()));
             }
@@ -322,7 +312,7 @@ fn contribute_sheet(cx: &mut UiContext<'_>, app: App, id: u32, sheet: Signal<boo
                 if !form.submit() {
                     return;
                 }
-                let Some(cents) = typed_money::parse(&amount.value.get()) else { return };
+                let Some(cents) = read_money(&amount.value.get()) else { return };
                 store.contribute(id, cents);
                 amount.reset(String::new());
                 sheet.set(false);
@@ -347,13 +337,12 @@ pub fn calendar(cx: &mut UiContext<'_>, app: App) {
         let month = move |cx: &mut UiContext<'_>| {
             // No card around it: the picker draws its own surface, and a second set of insets would
             // come straight off the width of the day cells.
-            let marked = bills.clone();
             calendar_picker_marked(
                 cx,
                 selected,
                 CalendarDate { year: today.year, month: today.month as u8, day: today.day as u8 },
                 // A dot on the days a bill falls on, whichever month is being looked at.
-                move |date| marked.iter().any(|bill| recurrence::falls_on(bill, day_of(date))),
+                move |date| store.with(|l| !recurrence::due_on(&l.recurring, &l.transactions, day_of(date)).is_empty()),
                 theme,
             );
 
@@ -449,7 +438,7 @@ fn commitments(cx: &mut UiContext<'_>, app: App) {
     let (theme, store) = (app.theme, app.store);
     let unit = store.currency();
     let today = store.today;
-    let all: Vec<Recurring> = store.with(|l| l.recurring.iter().map(|bill| recurrence::seen_from(bill, today)).collect());
+    let all: Vec<Recurring> = store.bills();
     if all.is_empty() {
         let line = "Turn on \u{201c}Repeats\u{201d} for a payment, and it is here with the day it comes round again.";
         nothing_here(cx, "arrow.triangle.2.circlepath", "Nothing repeats yet", line, theme);

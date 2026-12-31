@@ -1,18 +1,20 @@
 //! Screens 12–15: the virtualized ledger, the filter sheet, one transaction, and the form that
 //! writes one. The delete confirmation lives here too, mounted once over the whole app.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use scion::prelude::*;
 
 use crate::data::{Category, Cents, Day, Transaction};
+use crate::domain::balance::Transfer;
 use crate::domain::money as typed_money;
 use crate::domain::search::Filter;
-use crate::format::{long_date, money, month_title, signed_money};
+use crate::format::{edit_money, long_date, money, month_title, read_money, signed_money};
 use crate::routes::Route;
 use crate::store::Store;
 use crate::ui::{
-    App, Row, begin_here, between, card, category_badge, chip_tint, choice, live, nothing_here, rows, section_heading, transaction_cell,
+    App, Row, amount_rules, some_amount, begin_here, between, card, category_badge, chip_tint, choice, live, nothing_here, rows, section_heading, transaction_cell,
     transaction_cell_height, transaction_row,
 };
 
@@ -161,7 +163,7 @@ fn ledger(cx: &mut UiContext<'_>, app: App, shown: Option<Signal<Option<u32>>>) 
 
     // Which month is under the top edge.
     let at = cx.create_signal(0usize);
-    let height_of = move |line: &Line| if matches!(line, Line::Month(..)) { head_height } else { row_height };
+    let height_of = move |line: &Line| if matches!(line, Line::Moved(..)) { row_height } else { head_height };
     cx.zstack(move |cx| {
         scion::scion_ui::virtualize::virtual_list_scrolled(
             cx,
@@ -197,8 +199,10 @@ fn ledger(cx: &mut UiContext<'_>, app: App, shown: Option<Signal<Option<u32>>>) 
 /// one account is shown.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
-    /// The first day of the month, and everything in it added up.
+    /// The first day of the month, and everything in it added up, as far as the month has come.
     Month(Day, Cents),
+    /// What is written down for a later day, and what it comes to. It is in no month yet, and in no other figure of today.
+    ToCome(Cents),
     /// One transaction, and the balance after it.
     Moved(Transaction, Option<Cents>),
 }
@@ -214,12 +218,13 @@ fn by_month(store: Store, filter: &Filter) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::with_capacity(moved.len() + 12);
     let mut head = None;
     for t in moved {
-        let month = t.date.first_of_month();
+        let (month, is_to_come) = (t.date.first_of_month(), t.date > store.today);
         match head.and_then(|i: usize| lines.get_mut(i)) {
             Some(Line::Month(day, total)) if *day == month => *total += t.amount,
+            Some(Line::ToCome(total)) if is_to_come => *total += t.amount,
             _ => {
                 head = Some(lines.len());
-                lines.push(Line::Month(month, t.amount));
+                lines.push(if is_to_come { Line::ToCome(t.amount) } else { Line::Month(month, t.amount) });
             }
         }
         let after = held.iter().find(|(id, _)| *id == t.id).map(|(_, held)| *held);
@@ -232,8 +237,12 @@ fn by_month(store: Store, filter: &Filter) -> Vec<Line> {
 fn month_at(lines: Lines, index: usize, unit: &str) -> (String, String) {
     lines.with(|lines| {
         let heads = lines.iter().take(index + 1).rev().chain(lines.first());
-        let head = heads.into_iter().find_map(|line| if let Line::Month(day, total) = line { Some((*day, *total)) } else { None });
-        head.map_or_else(Default::default, |(day, total)| (month_title(day), signed_money(total, unit)))
+        let head = heads.into_iter().find_map(|line| match line {
+            Line::Month(day, total) => Some((month_title(*day), *total)),
+            Line::ToCome(total) => Some(("Still to come".to_string(), *total)),
+            Line::Moved(..) => None,
+        });
+        head.map_or_else(Default::default, |(title, total)| (title, signed_money(total, unit)))
     })
 }
 
@@ -263,7 +272,7 @@ fn month_head<'a>(
 /// One place of the recycled list. It holds the head of a month and a transaction, and shows the one that is due.
 fn line_cell(cx: &mut UiContext<'_>, app: App, lines: Lines, index: Signal<usize>, shown: Option<Signal<Option<u32>>>) {
     let (theme, store, router) = (app.theme, app.store, app.router);
-    let is_head = move || lines.with(|lines| matches!(lines.get(index.get()), Some(Line::Month(..))));
+    let is_head = move || lines.with(|lines| matches!(lines.get(index.get()), Some(Line::Month(..) | Line::ToCome(_))));
     let moved = move || lines.with(|lines| match lines.get(index.get_untracked()) {
         Some(Line::Moved(t, _)) => Some(t.clone()),
         _ => None,
@@ -282,7 +291,7 @@ fn line_cell(cx: &mut UiContext<'_>, app: App, lines: Lines, index: Signal<usize
         let actions = vec![
             SwipeAction::new("Category", "tag.fill", theme.info, move || {
                 if let Some(t) = moved() {
-                    app.moving.set(Some(t.id));
+                    app.ask_where_to(&t);
                 }
             }),
             SwipeAction::new("Delete", "trash.fill", theme.danger, move || {
@@ -308,7 +317,7 @@ fn line_cell(cx: &mut UiContext<'_>, app: App, lines: Lines, index: Signal<usize
             let Some(t) = moved() else { return };
             match choice {
                 0 => router.present(Route::TransactionForm(Some(t.id))),
-                1 => app.moving.set(Some(t.id)),
+                1 => app.ask_where_to(&t),
                 2 => store.edit_transaction(Transaction { cleared: !t.cleared, ..t }),
                 _ => app.confirm_delete.set(Some(t.id)),
             }
@@ -356,20 +365,21 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
 
     // One bit for each category: a signal for each would be rows without a name, and those do not come back.
     let picked = cx.create_signal(
-        Category::SPENDING.iter().enumerate().filter(|(_, c)| current.categories.contains(c)).fold(0_u32, |all, (i, _)| all | 1 << i),
+        Category::ALL.iter().enumerate().filter(|(_, c)| current.categories.contains(c)).fold(0_u32, |all, (i, _)| all | 1 << i),
     );
     cx.restores(picked);
 
     let min = Field::new(
         cx,
-        current.min_amount.map_or(String::new(), typed_money::plain),
-        vec![Rule::number("Digits only")],
+        current.min_amount.map_or_else(String::new, |cents| edit_money(cents, &store.currency())),
+        amount_rules(None, &store.currency()),
     );
     let max = Field::new(
         cx,
-        current.max_amount.map_or(String::new(), typed_money::plain),
-        vec![Rule::number("Digits only")],
+        current.max_amount.map_or_else(String::new, |cents| edit_money(cents, &store.currency())),
+        amount_rules(None, &store.currency()),
     );
+    let band = Form::new(cx, vec![min, max]);
     // Where each choice of period starts, in the order the control lists them.
     let starts = [
         None,
@@ -390,7 +400,7 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
 
         section_heading(cx, "Categories", theme, None);
         cx.hstack(move |cx| {
-            for (index, category) in Category::SPENDING.into_iter().enumerate() {
+            for (index, category) in Category::ALL.into_iter().enumerate() {
                 choice(cx, category.label(), theme)
                     .reactive(move |patch| {
                         let selected = picked.get() & 1 << index != 0;
@@ -412,12 +422,12 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
         card(cx, theme, move |cx| {
             cx.hstack(move |cx| {
                 cx.vstack(move |cx| {
-                    min.mount(cx, "At least", "0.00", theme);
+                    min.mount(cx, "At least", edit_money(0, &store.currency()), theme);
                 })
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
                 cx.vstack(move |cx| {
-                    max.mount(cx, "At most", "500.00", theme);
+                    max.mount(cx, "At most", edit_money(50000, &store.currency()), theme);
                 })
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
@@ -443,13 +453,23 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
                 .min_width(Dimension::Px(0.0))
                 .haptic(HapticStyle::Light)
                 .on_tap(move || {
-                    let categories: Vec<Category> = Category::SPENDING
+                    // What cannot be read is said, and not left out: the list would show more than was asked for.
+                    if !band.submit() {
+                        return;
+                    }
+                    let cents = |field: Field| read_money(&field.value.get());
+                    if let (Some(least), Some(most)) = (cents(min), cents(max))
+                        && least > most
+                    {
+                        max.set_error("Less than the least");
+                        return;
+                    }
+                    let categories: Vec<Category> = Category::ALL
                         .into_iter()
                         .enumerate()
                         .filter(|(i, _)| picked.get() & 1 << i != 0)
                         .map(|(_, c)| c)
                         .collect();
-                    let cents = |field: Field| typed_money::parse(&field.value.get());
                     app.set_filter(Filter {
                         account: account_pick.get().checked_sub(1).and_then(|i| account_ids.get(i).copied()),
                         categories,
@@ -494,6 +514,7 @@ fn transaction_body(cx: &mut UiContext<'_>, app: App, t: Transaction) {
     let (theme, store, router, id) = (app.theme, app.store, app.router, t.id);
     let unit = store.currency();
     let account_name = store.account_name(t.account);
+    let whole = t.clone();
     let Transaction { merchant, category, amount, date, note, recurring, cleared, account, .. } = t;
     let fit = Fit::of(cx.viewport());
 
@@ -521,7 +542,7 @@ fn transaction_body(cx: &mut UiContext<'_>, app: App, t: Transaction) {
         ListRow::new("Category", theme)
             .trailing_text(category.label())
             .grouped(true)
-            .mount(cx, move || app.moving.set(Some(id)))
+            .mount(cx, move || app.ask_where_to(&whole))
             .a11y_label(format!("Category, {}, change", category.label()));
         divider(cx, theme);
         ListRow::new("Account", theme)
@@ -551,12 +572,12 @@ fn transaction_body(cx: &mut UiContext<'_>, app: App, t: Transaction) {
     let others: Vec<Transaction> = store
         .transactions(&Filter::default())
         .into_iter()
-        .filter(|other| other.merchant == merchant && other.id != id)
+        .filter(|other| other.merchant == merchant && other.id != id && other.category.is_spending() && other.date <= store.today)
         .collect();
     if !others.is_empty() {
         let spent: Cents = others.iter().map(|other| other.amount).sum::<Cents>() + amount;
         section_heading(cx, &merchant, theme, None);
-        cx.text(format!("{} times in a year, {} in all", others.len() + 1, money(spent.abs(), &unit)))
+        cx.text(format!("{} times, {} in all", others.len() + 1, money(spent.abs(), &unit)))
             .text_style(TextStyle::label(theme).weight(500).color(theme.ink_secondary));
         rows(cx, theme, move |cx| {
             for (index, other) in others.iter().take(3).enumerate() {
@@ -586,10 +607,13 @@ pub fn move_sheet(cx: &mut UiContext<'_>, app: App) {
     });
     BottomSheet::new(theme).title("Move to").detents(vec![0.55, 0.92]).mount_native(cx, open, move |cx| {
         cx.dynamic(ContainerKind::VStack, move || (moving.get(), store.revision()), move |cx, (id, _)| {
-            let held = id.and_then(|id| store.transaction(id)).map(|t| t.category);
+            let t = id.and_then(|id| store.transaction(id));
+            let held = t.as_ref().map(|t| t.category);
+            // Only what came in can be income. In any other category it is a refund.
+            let came_in = t.is_some_and(|t| t.amount > 0);
             let id = *id;
             cx.vstack(move |cx| {
-                for category in Category::SPENDING {
+                for category in Category::SPENDING.into_iter().chain(came_in.then_some(Category::Income)) {
                     let is_held = held == Some(category);
                     cx.hstack(move |cx| {
                         category_badge(cx, category, 36.0, theme);
@@ -620,6 +644,11 @@ pub fn move_sheet(cx: &mut UiContext<'_>, app: App) {
     });
 }
 
+/// The three things a transaction can be, as the control at the top of its form counts them.
+const GOES_OUT: usize = 0;
+const COMES_IN: usize = 1;
+const TRANSFER: usize = 2;
+
 /// 15 — add a transaction, or edit the one with this id.
 pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let (theme, store, toasts) = (app.theme, app.store, app.toasts);
@@ -628,6 +657,7 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let account_labels: Vec<String> = accounts.iter().map(|a| a.name.clone()).collect();
     let account_refs: Vec<&str> = account_labels.iter().map(String::as_str).collect();
     let account_ids: Vec<u32> = accounts.iter().map(|a| a.id).collect();
+    let place_of = |id: u32| accounts.iter().position(|a| a.id == id);
 
     let seed_date = existing.as_ref().map_or(store.today, |t| t.date);
     let merchant = Field::new(
@@ -637,31 +667,35 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     );
     let amount = Field::new(
         cx,
-        existing.as_ref().map_or(String::new(), |t| typed_money::plain(t.amount.abs())),
-        vec![
-            Rule::required("How much?"),
-            Rule::number("Digits only"),
-            Rule::min(0.01, "More than nothing"),
-            Rule::custom(typed_money::is_amount, "More than this can count"),
-        ],
+        existing.as_ref().map_or(String::new(), |t| edit_money(t.amount.abs(), &store.currency())),
+        some_amount("How much?", &store.currency()),
     );
     let note = Field::plain(cx, existing.as_ref().map_or(String::new(), |t| t.note.clone()));
-    let form = Form::new(cx, vec![merchant, amount]);
+    // A transfer has no merchant: each side of it is named after the other account.
+    let (form, transfer_form) = (Form::new(cx, vec![merchant, amount]), Form::new(cx, vec![amount]));
+    let transfer = id.and_then(|id| store.transfer_of(id));
+    // A correction stays one unless it is given a category, and nothing new is written down as one.
+    let is_correction = existing.as_ref().is_some_and(|t| t.category == Category::Adjustment);
+    let choices: Rc<Vec<Category>> =
+        Rc::new(Category::SPENDING.into_iter().chain([Category::Income]).chain(is_correction.then_some(Category::Adjustment)).collect());
     let category = cx.create_signal(
         existing
             .as_ref()
-            .and_then(|t| Category::ALL.iter().position(|c| *c == t.category))
+            .and_then(|t| choices.iter().position(|c| *c == t.category))
             .unwrap_or(0),
     );
     cx.restores(category);
     let account_pick = cx.create_signal(
         existing
             .as_ref()
-            .and_then(|t| accounts.iter().position(|a| a.id == t.account))
+            .and_then(|t| place_of(transfer.as_ref().map_or(t.account, |moved| moved.from)))
             .unwrap_or(0),
     );
+    // Somewhere else, so that a transfer is one from the start.
+    let to_pick = cx.create_signal(transfer.as_ref().and_then(|moved| place_of(moved.to)).unwrap_or(usize::from(account_pick.get_untracked() == 0)));
     // The segmented control owns the index; the sign of the amount is derived from it on save.
-    let kind = cx.create_signal(usize::from(existing.as_ref().is_some_and(|t| t.amount > 0)));
+    let begins = if transfer.is_some() { TRANSFER } else { usize::from(existing.as_ref().is_some_and(|t| t.amount > 0)) };
+    let kind = cx.create_signal(begins);
     let calendar = |day: Day| CalendarDate { year: day.year, month: day.month as u8, day: day.day as u8 };
     let date = cx.create_signal(calendar(seed_date));
     if existing.is_none() {
@@ -686,38 +720,89 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
         });
         return;
     }
+    let chosen = Rc::clone(&choices);
+    let incomes = Category::SPENDING.len();
     super::form(cx, app, title, move |cx| {
-        SegmentedControl::new(&["Expense", "Income"], theme).mount_native(cx, "Money out or in", kind);
-        amount_entry(cx, amount, &unit, theme);
-        card(cx, theme, move |cx| {
-            merchant.mount(cx, "Merchant", "Blue Bottle Coffee", theme);
-        })
-        .gap(theme.m);
-
-        section_heading(cx, "Category", theme, None);
-        cx.hstack(move |cx| {
-            for (index, option) in Category::ALL.into_iter().enumerate() {
-                choice(cx, option.label(), theme)
-                    .reactive(move |patch| {
-                        let on = category.get() == index;
-                        let (fill, ink) = chip_tint(option.color(), on, theme);
-                        patch.set_background_color(fill);
-                        patch.set_text_color(ink);
-                        patch.set_a11y_state(A11yState::selected(on));
-                    })
-                    .a11y_role(A11yRole::Button)
-                    .interactive_press()
-                    .on_tap(move || category.set(index));
+        SegmentedControl::new(&["Expense", "Income", "Transfer"], theme).mount_native(cx, "What it is", kind);
+        // What comes in is income until something else is said, and what goes out never is. Only from here on: the control has put
+        // back what it was, and that is no change.
+        let last_kind = Cell::new(kind.get_untracked());
+        cx.use_effect(move || {
+            let now = kind.get();
+            if last_kind.replace(now) == now {
+                return;
             }
+            match (now, category.get_untracked()) {
+                (COMES_IN, spent_on) if spent_on < incomes => category.set(incomes),
+                (GOES_OUT, earned) if earned == incomes => category.set(0),
+                _ => {}
+            }
+        });
+        amount_entry(cx, amount, &unit, theme);
+        let is_transfer = move || kind.get() == TRANSFER;
+        let offered = Rc::clone(&choices);
+        cx.vstack(move |cx| {
+            card(cx, theme, move |cx| {
+                merchant.mount(cx, "Merchant", "Blue Bottle Coffee", theme);
+            })
+            .gap(theme.m);
+
+            section_heading(cx, "Category", theme, None);
+            cx.hstack(move |cx| {
+                for (index, option) in offered.iter().copied().enumerate() {
+                    choice(cx, option.label(), theme)
+                        .reactive(move |patch| {
+                            let on = category.get() == index;
+                            let (fill, ink) = chip_tint(option.color(), on, theme);
+                            patch.set_background_color(fill);
+                            patch.set_text_color(ink);
+                            patch.set_a11y_state(A11yState::selected(on));
+                        })
+                        .a11y_role(A11yRole::Button)
+                        .interactive_press()
+                        .on_tap(move || {
+                            category.set(index);
+                            // Income comes in, whatever the control over it says.
+                            if option == Category::Income {
+                                kind.set(COMES_IN);
+                            }
+                        });
+                }
+            })
+            .gap(theme.xs)
+            .wrap()
+            .width(Dimension::Percent(100.0));
+            cx.reactive_text(move || {
+                let of = choices.get(category.get()).copied().unwrap_or_default();
+                format!("A refund: it takes this off what you spent on {}.", of.label())
+            })
+            .text_style(TextStyle::label(theme).color(theme.ink_secondary))
+            .reactive(move |patch| patch.set_hidden(kind.get() != COMES_IN || category.get() >= incomes));
         })
-        .gap(theme.xs)
-        .wrap()
-        .width(Dimension::Percent(100.0));
+        .gap(theme.m)
+        .width(Dimension::Percent(100.0))
+        .reactive(move |patch| patch.set_hidden(is_transfer()));
 
         card(cx, theme, move |cx| {
-            native_select_picker(cx, "Account", &account_refs, account_pick, theme);
+            let (one, other): (Vec<&str>, Vec<&str>) = (account_refs.clone(), account_refs.clone());
+            cx.vstack(move |cx| {
+                native_select_picker(cx, "Account", &account_refs, account_pick, theme);
+            })
+            .width(Dimension::Percent(100.0))
+            .reactive(move |patch| patch.set_hidden(is_transfer()));
+            cx.vstack(move |cx| {
+                native_select_picker(cx, "From", &one, account_pick, theme);
+                native_select_picker(cx, "To", &other, to_pick, theme);
+            })
+            .gap(theme.m)
+            .width(Dimension::Percent(100.0))
+            .reactive(move |patch| patch.set_hidden(!is_transfer()));
             native_date_picker(cx, "Date", date, earliest..=latest, theme);
-            toggle_switch(cx, "Repeats", repeats, theme);
+            cx.vstack(move |cx| {
+                toggle_switch(cx, "Repeats", repeats, theme);
+            })
+            .width(Dimension::Percent(100.0))
+            .reactive(move |patch| patch.set_hidden(is_transfer()));
             toggle_switch(cx, "Cleared", cleared, theme);
             note.mount(cx, "Note", "Optional", theme);
         })
@@ -727,22 +812,37 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
             .width(Dimension::Percent(100.0))
             .haptic(HapticStyle::Light)
             .on_tap(move || {
-                if !form.submit() {
+                let is_transfer = kind.get() == TRANSFER;
+                if !(if is_transfer { transfer_form.submit() } else { form.submit() }) {
                     return;
                 }
-                let Some(cents) = typed_money::parse(&amount.value.get()) else { return };
+                let Some(cents) = read_money(&amount.value.get()) else { return };
+                let picked = date.get();
+                let day = Day::new(picked.year, u32::from(picked.month), u32::from(picked.day));
+                if is_transfer {
+                    let at = |pick: Signal<usize>| account_ids.get(pick.get()).copied().unwrap_or(0);
+                    let moved = Transfer { from: at(account_pick), to: at(to_pick), amount: cents, date: day, note: note.value.get(), cleared: cleared.get() };
+                    if account_ids.len() < 2 {
+                        toasts.show(StatusKind::Danger, "A transfer needs a second account");
+                    } else if store.transfer(id, moved) {
+                        app.confirm(if id.is_some() { "Saved" } else { "Moved" });
+                        super::close(app);
+                    } else {
+                        toasts.show(StatusKind::Danger, "Choose two different accounts");
+                    }
+                    return;
+                }
                 let Some(account) = account_ids.get(account_pick.get()).copied() else {
                     toasts.show(StatusKind::Danger, "Add an account for it to go through first");
                     return;
                 };
-                let picked = date.get();
                 let written = Transaction {
                     id: id.unwrap_or(0),
                     account,
                     merchant: merchant.value.get(),
-                    category: Category::ALL[category.get().min(Category::ALL.len() - 1)],
-                    amount: typed_money::signed(cents, kind.get() == 1),
-                    date: Day::new(picked.year, u32::from(picked.month), u32::from(picked.day)),
+                    category: chosen.get(category.get()).copied().unwrap_or_default(),
+                    amount: typed_money::signed(cents, kind.get() == COMES_IN),
+                    date: day,
                     note: note.value.get(),
                     recurring: repeats.get(),
                     cleared: cleared.get(),
@@ -769,15 +869,17 @@ fn amount_entry(cx: &mut UiContext<'_>, amount: Field, unit: &str, theme: Theme)
     let style = TextStyle::display(theme).size(size).weight(700).tabular().max_scale(1.0);
     // As wide as what is written, so that the sign stays beside the first figure, and no wider than the line.
     let around = fit.line(&sign, style) + theme.xs;
+    let nothing = edit_money(0, unit);
+    let shown = nothing.clone();
     let wide = move |typed: &str| {
-        let typed = if typed.is_empty() { "0.00" } else { typed };
+        let typed = if typed.is_empty() { &nothing } else { typed };
         (fit.line(typed, style) + 2.0 * theme.xl).min(fit.room() - around)
     };
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
             cx.text(sign).text_style(style.color(theme.ink_secondary)).a11y_hidden(true);
             cx.text_input(amount.value)
-                .placeholder("0.00")
+                .placeholder(shown)
                 .placeholder_color(theme.ink_secondary)
                 .a11y_label("Amount")
                 .keyboard(Keyboard::Decimal)
@@ -828,11 +930,11 @@ pub fn delete_confirmation(cx: &mut UiContext<'_>, app: App) {
             if app.router.current() == Route::Transaction(gone.id) {
                 app.router.pop();
             }
-            store.delete_transaction(gone.id);
+            let Some(removed) = store.delete_transaction(gone.id) else { return };
             // Deleting is the one change that a slip of the finger makes, so it can be taken back.
             if !app.warn_if_unsaved() {
                 app.toasts.show_with_action(StatusKind::Success, "Deleted", 6_000, "Undo", move || {
-                    store.add_transaction(gone.clone());
+                    store.restore_transaction(removed.clone());
                 });
             }
         });

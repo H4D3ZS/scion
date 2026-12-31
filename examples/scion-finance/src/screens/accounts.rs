@@ -3,12 +3,12 @@
 use scion::prelude::*;
 
 use crate::data::{Account, AccountKind};
-use crate::domain::{balance as balances, money as typed_money};
+use crate::domain::balance as balances;
 use crate::domain::search::Filter;
-use crate::format::{money, signed_money};
+use crate::format::{edit_money, money, read_money, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, TINTS, account_row, begin_here, between, caption, card, figure, fills, live, nothing_here, rows, section_heading, tile_colours, tint,
+    App, TINTS, account_row, amount_rules, begin_here, digits_of, between, caption, card, figure, fills, live, nothing_here, rows, section_heading, tile_colours, tint,
     transaction_row,
 };
 
@@ -137,22 +137,24 @@ fn account_tile(cx: &mut UiContext<'_>, app: App, id: u32) {
     live(cx, app, move |cx| {
         let Some(account) = store.account(id) else { return };
         let (from, to) = tile_colours(account.tint);
-        let (ink, kind, last4) = (0xFFFF_FFFF, account.kind, account.last4);
-        let held = money(account.balance, &store.currency());
+        let (ink, kind, last4) = (0xFFFF_FFFF, account.kind, digits_of(&account).to_string());
+        let owes = kind.is_liability() && account.balance <= 0;
+        // The word over it says which way it is, so the figure has no sign as well.
+        let held = money(if owes { -account.balance } else { account.balance }, &store.currency());
         let style = TextStyle::display(theme).size(38.0).weight(700).tabular().letter_spacing(-0.02).color(ink);
         let style = fixed_place(style, &held, Fit::of(cx.viewport()).within_padding(theme.l).room());
         cx.vstack(move |cx| {
             cx.hstack(move |cx| {
                 Icon::system(kind.symbol(), 24.0, ink).mount(cx).a11y_hidden(true);
                 Spacer::new(cx);
-                if last4.chars().all(|c| c.is_ascii_digit()) {
+                if !last4.is_empty() {
                     cx.text(format!("\u{2022}\u{2022}\u{2022}\u{2022} {last4}")).text_style(TextStyle::label(theme).weight(600).color(ink).tabular());
                 }
             })
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
             cx.view(|_| {}).height(Dimension::Px(theme.xxl));
-            cx.text(if kind.is_liability() { "Owed" } else { "Available" }).text_style(TextStyle::label(theme).weight(500).color(ink));
+            cx.text(if owes { "Owed" } else if kind.is_liability() { "In credit" } else { "Available" }).text_style(TextStyle::label(theme).weight(500).color(ink));
             cx.text(held).text_style(style).max_lines(1);
         })
         .gap(2.0)
@@ -185,17 +187,13 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     );
     let last4 = Field::new(
         cx,
-        seed.last4.clone(),
+        digits_of(&seed).to_string(),
         vec![Rule::custom(|v| v.is_empty() || (v.len() == 4 && v.chars().all(|c| c.is_ascii_digit())), "Four digits, or leave it empty")],
     );
     let balance = Field::new(
         cx,
-        if existing.is_some() { typed_money::plain(seed.balance) } else { String::new() },
-        vec![
-            Rule::required("A starting balance, even if it is 0"),
-            Rule::number("Digits only"),
-            Rule::custom(typed_money::is_amount, "More than this can count"),
-        ],
+        if existing.is_some() { edit_money(seed.balance, &store.currency()) } else { String::new() },
+        amount_rules(Some("A starting balance, even if it is 0"), &store.currency()),
     );
     let form = Form::new(cx, vec![name, last4, balance]);
     let kind = cx.create_signal(AccountKind::ALL.iter().position(|k| *k == seed.kind).unwrap_or(0));
@@ -209,7 +207,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
             let labels: Vec<&str> = AccountKind::ALL.iter().map(|k| k.label()).collect();
             native_select_picker(cx, "Kind", &labels, kind, theme);
             last4.mount(cx, "Last four digits", "4821", theme);
-            balance.mount(cx, "Balance", "0.00", theme);
+            balance.mount(cx, "Balance", edit_money(0, &store.currency()), theme);
         })
         .gap(theme.m);
 
@@ -255,7 +253,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
                 if !form.submit() {
                     return;
                 }
-                let Some(cents) = typed_money::parse(&balance.value.get()) else { return };
+                let Some(cents) = read_money(&balance.value.get()) else { return };
                 let picked_kind = AccountKind::ALL[kind.get().min(AccountKind::ALL.len() - 1)];
                 let account = Account {
                     id: id.unwrap_or(0),
@@ -273,7 +271,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
         if let Some(existing_id) = id {
             let balance_now = store.account(existing_id).map_or(0, |a| a.balance);
             let unit = store.currency();
-            cx.text(format!("Balance on record: {}", signed_money(balance_now, &unit)))
+            cx.text(format!("Balance on record: {}. Another one is written into the ledger as a correction of today.", signed_money(balance_now, &unit)))
                 .text_style(TextStyle::caption(theme).color(theme.ink_muted));
         }
     });

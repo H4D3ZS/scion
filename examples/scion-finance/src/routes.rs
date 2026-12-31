@@ -259,16 +259,7 @@ fn nothing_written_down(rt: &mut Runtime) {
     crate::with_mounted(rt, |store| {
         store.pretend(
             |ledger| {
-                *ledger = Ledger {
-                    profile: ledger.profile.clone(),
-                    accounts: Vec::new(),
-                    transactions: Vec::new(),
-                    budgets: Vec::new(),
-                    goals: Vec::new(),
-                    recurring: Vec::new(),
-                    alerts: Vec::new(),
-                    recent_searches: Vec::new(),
-                };
+                *ledger = Ledger { profile: ledger.profile.clone(), ..Ledger::default() };
             },
             None,
         );

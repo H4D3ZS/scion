@@ -109,15 +109,17 @@ pub enum Category {
     Subscriptions,
     /// Flights, hotels, holidays.
     Travel,
-    /// Salary, refunds, anything coming in.
+    /// Salary, interest, a present: what is earned. A refund is not, it belongs to what was bought.
     Income,
     /// Money moved between the owner's own accounts.
     Transfer,
+    /// What makes a balance right again that had gone wrong, or that began before the ledger did.
+    Adjustment,
 }
 
 impl Category {
-    /// Every category in display order; income and transfers last because they are not spending.
-    pub const ALL: [Self; 12] = [
+    /// Every category in display order; the ones that are not spending are last.
+    pub const ALL: [Self; 13] = [
         Self::Groceries,
         Self::Dining,
         Self::Transport,
@@ -130,6 +132,7 @@ impl Category {
         Self::Travel,
         Self::Income,
         Self::Transfer,
+        Self::Adjustment,
     ];
 
     /// The ten categories a budget can be set on: what is actually spent.
@@ -162,6 +165,7 @@ impl Category {
             Self::Travel => "Travel",
             Self::Income => "Income",
             Self::Transfer => "Transfer",
+            Self::Adjustment => "Adjustment",
         }
     }
 
@@ -181,6 +185,7 @@ impl Category {
             Self::Travel => "airplane",
             Self::Income => "arrow.down.left",
             Self::Transfer => "arrow.left.arrow.right",
+            Self::Adjustment => "slider.horizontal.3",
         }
     }
 
@@ -199,14 +204,14 @@ impl Category {
             Self::Subscriptions => 0x6366_F1FF,
             Self::Travel => 0x0891_B2FF,
             Self::Income => 0x16A3_4AFF,
-            Self::Transfer => 0x6B72_80FF,
+            Self::Transfer | Self::Adjustment => 0x6B72_80FF,
         }
     }
 
     /// Whether this category is money going out.
     #[must_use]
     pub const fn is_spending(self) -> bool {
-        !matches!(self, Self::Income | Self::Transfer)
+        !matches!(self, Self::Income | Self::Transfer | Self::Adjustment)
     }
 
     /// The category whose name is `label`, for restoring a saved filter.
@@ -259,37 +264,39 @@ impl Day {
         Self::new(year, month, self.day.min(Self::days_in_month(year, month)))
     }
 
-    /// This day plus `days`, rolling over months and years.
+    /// The last of this day's month.
     #[must_use]
-    pub fn plus_days(self, days: u32) -> Self {
-        let mut out = self;
-        for _ in 0..days {
-            let last = Self::days_in_month(out.year, out.month);
-            if out.day < last {
-                out.day += 1;
-            } else if out.month < 12 {
-                out = Self::new(out.year, out.month + 1, 1);
-            } else {
-                out = Self::new(out.year + 1, 1, 1);
-            }
-        }
-        out
+    pub const fn last_of_month(self) -> Self {
+        Self::new(self.year, self.month, Self::days_in_month(self.year, self.month))
     }
 
-    /// Days from the start of 1970, for sorting and for working out a weekday.
+    /// This day plus `days`, rolling over months and years.
+    #[must_use]
+    pub const fn plus_days(self, days: u32) -> Self {
+        Self::from_ordinal(self.ordinal() + days as i64)
+    }
+
+    /// Days from the start of 1970, for sorting and for working out a weekday. Howard Hinnant's `days_from_civil`.
     #[must_use]
     pub const fn ordinal(self) -> i64 {
-        let (mut year, mut days) = (1970, 0i64);
-        while year < self.year {
-            days += if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 366 } else { 365 };
-            year += 1;
-        }
-        let mut month = 1;
-        while month < self.month {
-            days += Self::days_in_month(self.year, month) as i64;
-            month += 1;
-        }
-        days + self.day as i64 - 1
+        let year = self.year as i64 - if self.month <= 2 { 1 } else { 0 };
+        let era = year.div_euclid(400);
+        let of_era = year.rem_euclid(400);
+        let of_year = (153 * ((self.month as i64 + 9) % 12) + 2) / 5 + self.day as i64 - 1;
+        era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+    }
+
+    /// The day that is `days` after the start of 1970, the other way round of [`Self::ordinal`].
+    #[must_use]
+    pub const fn from_ordinal(days: i64) -> Self {
+        let z = days + 719_468;
+        let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+        Self::new((yoe + era * 400) as i32 + if month <= 2 { 1 } else { 0 }, month, day)
     }
 
     /// 0 is Monday, 6 is Sunday. 1 January 1970 was a Thursday.
@@ -367,10 +374,17 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// Whether this is money going out (ignoring transfers, which net to nothing).
+    /// What it adds to what was spent. A refund takes something off again, so this can be negative. It is nothing for what was
+    /// earned, moved or corrected.
     #[must_use]
-    pub const fn is_expense(&self) -> bool {
-        self.amount < 0 && self.category.is_spending()
+    pub const fn spent(&self) -> Cents {
+        if self.category.is_spending() { -self.amount } else { 0 }
+    }
+
+    /// What it adds to what was earned.
+    #[must_use]
+    pub const fn earned(&self) -> Cents {
+        if matches!(self.category, Category::Income) { self.amount } else { 0 }
     }
 }
 
@@ -507,11 +521,11 @@ impl Goal {
     }
 
     /// What to put aside each month from `today` to have it all in time, or `None` in the month it is
-    /// due and after it.
+    /// due and after it. Rounded up: a cent short is not there.
     #[must_use]
     pub fn a_month_from(&self, today: Day) -> Option<Cents> {
         let months = i64::from(self.due.year - today.year) * 12 + i64::from(self.due.month) - i64::from(today.month);
-        (months > 0).then(|| self.remaining() / months)
+        (months > 0).then(|| (self.remaining() + months - 1) / months)
     }
 }
 
@@ -537,7 +551,8 @@ pub struct Recurring {
     pub amount: Cents,
     /// How often.
     pub period: Period,
-    /// When it is next due.
+    /// A day it is due, from which all the others are counted. It stays as it is written down while the days go by, so that a
+    /// bill of the 31st is one after a February as well.
     pub next: Day,
     /// Whether it is paused.
     pub paused: bool,
@@ -683,6 +698,13 @@ pub struct Ledger {
     pub alerts: Vec<Alert>,
     /// What has been searched for before, newest first.
     pub recent_searches: Vec<String>,
+    /// The day the balances are those of. What is dated later is written down and has not moved anything yet: see
+    /// [`crate::balance::settle`].
+    pub as_of: Day,
+    /// The two transactions that a transfer is, by their ids: the one that takes the money out, and the one that puts it in.
+    pub transfers: Vec<(u32, u32)>,
+    /// The alerts that were wiped away, for as long as what they say is true.
+    pub dismissed: Vec<u32>,
 }
 
 /// A small deterministic generator, so a demo looks the same every run and nothing drags in a
@@ -897,57 +919,18 @@ pub fn generate(today: Day, seed: u64) -> Ledger {
         Recurring { id: 8, name: "Northwind Studio".into(), category: Category::Income, amount: 452_000, period: Period::Monthly, next: next_on(today, 1), paused: false },
     ];
 
-    let alerts = first_alerts(today, &transactions, &budgets, &recurring);
-
-    Ledger {
+    let mut ledger = Ledger {
         profile: Profile::default(),
         accounts,
         transactions,
         budgets,
         goals,
         recurring,
-        alerts,
-        recent_searches: Vec::new(),
-    }
-}
-
-/// The news of a fresh ledger. Each line is worked out from the ledger it is about, so that it is true on whatever day the
-/// application is opened for the first time.
-fn first_alerts(today: Day, transactions: &[Transaction], budgets: &[Budget], recurring: &[Recurring]) -> Vec<Alert> {
-    let spent = |category: Category, month: Day, until: u32| -> Cents {
-        let counts = |t: &&Transaction| t.category == category && t.amount < 0 && t.date.same_month(month) && t.date.day <= until;
-        transactions.iter().filter(counts).map(|t| -t.amount).sum()
+        as_of: today,
+        ..Ledger::default()
     };
-    // The budget in most trouble, as a share of its limit.
-    let share = |budget: &Budget| spent(budget.category, today, 31) * 100 / budget.limit.max(1);
-    let (tightest, used) = budgets.iter().map(|b| (b.category, share(b))).max_by_key(|(_, used)| *used).unwrap_or((Category::Dining, 0));
-    let name = tightest.label();
-    let left = Day::days_in_month(today.year, today.month) - today.day;
-    let days = if left == 1 { "1 day".to_string() } else { format!("{left} days") };
-    let budget = if used > 100 {
-        (AlertKind::BudgetExceeded, format!("{name} is over budget"), format!("It is {}% past its limit, with {days} of the month to go.", used - 100))
-    } else {
-        (AlertKind::Insight, format!("{name} is closest to its limit"), format!("{used}% of it is spent, with {days} of the month to go."))
-    };
-    let on = |day: Day| format!("{} {}", day.day, Day::month_short(day.month));
-    let bill = recurring.iter().filter(|r| !r.paused && r.amount < 0 && r.period == Period::Monthly).min_by_key(|r| r.next.ordinal());
-    let (bill, bill_day) = bill.map_or(("A bill", today), |bill| (bill.name.as_str(), bill.next));
-    // Half a month is held against the same half of the last one.
-    let (now, then) = (spent(Category::Groceries, today, 31), spent(Category::Groceries, today.months_ago(1), today.day));
-    let groceries = match (now - then) * 100 / then.max(1) {
-        _ if then == 0 => "Groceries have a new month".to_string(),
-        0 => "Groceries are as they were".to_string(),
-        down if down < 0 => format!("Groceries are down {}%", -down),
-        up => format!("Groceries are up {up}%"),
-    };
-    let news = [
-        (budget.0, budget.1, budget.2, false),
-        (AlertKind::BillDue, format!("{bill} is due on {}", on(bill_day)), "It goes out on its own. See that there is enough for it.".into(), false),
-        (AlertKind::GoalReached, "New laptop is fully funded".into(), "It is all there. Spend it whenever you like.".into(), false),
-        (AlertKind::Insight, groceries, "Compared with this day last month.".into(), true),
-        (AlertKind::Insight, "Forge IDE is paused".into(), "It is not counted in what goes out every month. Delete it if you are done with it.".into(), true),
-    ];
-    (1..).zip(news).map(|(id, (kind, title, body, read))| Alert { id, kind, title, body, date: today, read }).collect()
+    crate::alerts::refresh(&mut ledger, today, crate::alerts::day_and_month);
+    ledger
 }
 
 /// The next time the month reaches `day`, counting today as already past.
@@ -979,6 +962,11 @@ mod tests {
         assert_eq!(Day::new(1970, 1, 1).weekday(), 3);
         assert_eq!(TODAY.weekday(), 5);
         assert!(Day::new(2026, 12, 1) < Day::new(2026, 12, 2));
+        // Counted independently from 1970-01-01: a leap day, and a century that is not a leap year.
+        for (days, day) in [(0, Day::new(1970, 1, 1)), (11_016, Day::new(2000, 2, 29)), (19_782, Day::new(2024, 2, 29)), (20_815, Day::new(2026, 12, 28)), (47_541, Day::new(2100, 3, 1))] {
+            assert_eq!((day.ordinal(), Day::from_ordinal(days)), (days, day));
+        }
+        assert_eq!(TODAY.last_of_month(), Day::new(2026, 12, 31));
     }
 
     #[test]
@@ -997,7 +985,7 @@ mod tests {
         assert!(ledger.transactions.windows(2).all(|p| p[0].date >= p[1].date), "newest first");
         assert!(ledger.transactions.iter().all(|t| t.date <= TODAY), "nothing is from the future");
         assert!(ledger.transactions.iter().any(|t| t.category == Category::Income));
-        assert!(ledger.transactions.iter().filter(|t| t.is_expense()).count() > 150);
+        assert!(ledger.transactions.iter().filter(|t| t.spent() > 0).count() > 150);
         let income: Cents = ledger.transactions.iter().filter(|t| t.amount > 0).map(|t| t.amount).sum();
         let spent: Cents = ledger.transactions.iter().filter(|t| t.amount < 0).map(|t| t.amount).sum();
         assert!(income + spent > 0, "a year that saves nothing is a depressing demo");
@@ -1006,25 +994,12 @@ mod tests {
     }
 
     #[test]
-    fn the_first_news_is_true_on_any_day() {
-        for today in [TODAY, Day::new(2027, 2, 28), Day::new(2027, 6, 1), Day::new(2028, 2, 29)] {
-            let ledger = generate(today, 7);
-            let bill = ledger.recurring.iter().filter(|r| r.amount < 0 && !r.paused && r.period == Period::Monthly).min_by_key(|r| r.next.ordinal());
-            let bill = bill.expect("a bill");
-            assert_eq!(ledger.alerts[1].title, format!("{} is due on {} {}", bill.name, bill.next.day, Day::month_short(bill.next.month)));
-            let is_over = ledger.budgets.iter().any(|budget| {
-                let of_it = |t: &&Transaction| t.category == budget.category && t.is_expense() && t.date.same_month(today);
-                -ledger.transactions.iter().filter(of_it).map(|t| t.amount).sum::<Cents>() > budget.limit + budget.limit / 100
-            });
-            assert_eq!(is_over, ledger.alerts[0].kind == AlertKind::BudgetExceeded, "{today:?}: {}", ledger.alerts[0].body);
-        }
-    }
-
-    #[test]
     fn a_goal_knows_what_a_month_has_to_bring() {
         let goal = generate(TODAY, 7).goals.swap_remove(1);
         let due = |due| Goal { target: 100_000, saved: 40_000, due, ..goal.clone() };
         assert_eq!(due(Day::new(2027, 2, 1)).a_month_from(TODAY), Some(30_000), "across a year end");
+        assert_eq!(due(Day::new(2027, 3, 1)).a_month_from(TODAY).map(|a_month| a_month * 3 >= 60_000), Some(true));
+        assert_eq!(due(Day::new(2027, 7, 1)).a_month_from(TODAY), Some(8_572), "rounded up, or a cent is missing in July");
         assert_eq!(due(Day::new(2026, 12, 31)).a_month_from(TODAY), None, "there is no month left to spread it over");
         assert_eq!(due(Day::new(2025, 1, 1)).a_month_from(TODAY), None);
         assert_eq!(Goal { saved: 100_000, ..due(Day::new(2027, 2, 1)) }.a_month_from(TODAY), Some(0));

@@ -3,13 +3,12 @@
 use scion::prelude::*;
 
 use crate::data::{Budget, Category, Cents, Day, Period};
-use crate::domain::budget::{Standing, monthly_cap, overall, worst_first};
-use crate::domain::money as typed_money;
+use crate::domain::budget::overall;
 use crate::domain::search::Filter;
-use crate::format::{compact_money, money, percent, percent_used};
+use crate::format::{compact_money, edit_money, money, percent, read_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, amount_row, begin_here, between, budget_bar, caption, card, category_badge, chip_tint, choice, figure, fills, live, nothing_here, rows,
+    App, amount_row, begin_here, some_amount, between, budget_bar, caption, card, category_badge, chip_tint, choice, figure, fills, live, nothing_here, rows,
     section_heading, stacks, transaction_row,
 };
 
@@ -42,7 +41,7 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
 fn budget_list(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let unit = store.currency();
-    let progress = store.budget_progress();
+    let progress = store.standings();
     let today = store.today;
     if progress.is_empty() {
         let words = ("chart.pie", "No budgets yet", "Set a limit on a category, and this page keeps score.");
@@ -78,7 +77,7 @@ fn budget_list(cx: &mut UiContext<'_>, app: App) {
     ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
         let fit = Fit::of(cx.viewport()).in_card(theme);
         let stacked = stacks(fit, theme, "Entertainment", "$1,234.56");
-        for (index, (budget, at)) in worst_first(progress, today).into_iter().enumerate() {
+        for (index, (budget, at)) in progress.into_iter().enumerate() {
             let (id, category) = (budget.id, budget.category);
             let unit = unit.clone();
             let (left, over) = (at.left(), at.is_over());
@@ -114,7 +113,7 @@ fn budget_list(cx: &mut UiContext<'_>, app: App) {
             .gap(theme.s)
             .entrance_stagger(index, DEFAULT_STAGGER_MS)
             .a11y_group()
-            .a11y_label(format!("{}, {} of the limit used", category.label(), percent_used(at.ratio())))
+            .a11y_label(format!("{}, {}% of the limit used", category.label(), at.percent().max(0)))
             .a11y_role(A11yRole::Button)
             .interactive_press()
             .on_tap(move || router.push(Route::Budget(id)));
@@ -152,7 +151,7 @@ fn budget_figures(cx: &mut UiContext<'_>, app: App, id: u32) {
     let today = store.today;
     let days = Day::days_in_month(today.year, today.month);
     let category = budget.category;
-    let at = Standing::of(monthly_cap(&budget), store.spent_on(category, today.first_of_month()), today);
+    let at = store.standing(&budget);
     let projected = at.projected(today);
     let set_as = limit_as_set(&budget, &currency);
     let history: Vec<(String, Cents)> = (0..6)
@@ -165,6 +164,7 @@ fn budget_figures(cx: &mut UiContext<'_>, app: App, id: u32) {
     let lines = store.transactions(&Filter {
         categories: vec![category],
         from: Some(today.first_of_month()),
+        to: Some(today),
         ..Filter::default()
     });
 
@@ -200,7 +200,7 @@ fn budget_figures(cx: &mut UiContext<'_>, app: App, id: u32) {
                     cx.hstack(move |cx| {
                         status_pill(
                             cx,
-                            format!("{} used", percent_used(at.ratio())),
+                            format!("{}% used", at.percent().max(0)),
                             if at.is_over() { Tone::Danger } else { Tone::Success },
                             theme,
                         );
@@ -210,6 +210,9 @@ fn budget_figures(cx: &mut UiContext<'_>, app: App, id: u32) {
                             Tone::Neutral,
                             theme,
                         );
+                        if at.carried > 0 {
+                            status_pill(cx, format!("{} left from last month", money(at.carried, &hero_unit)), Tone::Accent, theme);
+                        }
                     })
                     .gap(theme.xs)
                     .wrap()
@@ -256,7 +259,7 @@ fn budget_figures(cx: &mut UiContext<'_>, app: App, id: u32) {
                     .map(|(label, amount)| ChartBar {
                         label: label.clone(),
                         value: *amount as f32 / 100.0,
-                        color: Some(if *amount > at.cap { theme.danger } else { category.color() }),
+                        color: Some(if *amount > at.cap - at.carried { theme.danger } else { category.color() }),
                     })
                     .collect();
                 card(cx, theme, move |cx| {
@@ -295,13 +298,8 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     });
     let limit = Field::new(
         cx,
-        if id.is_some() { typed_money::plain(seed.limit) } else { String::new() },
-        vec![
-            Rule::required("A budget needs a limit"),
-            Rule::number("Digits only"),
-            Rule::min(1.0, "At least one unit of currency"),
-            Rule::custom(typed_money::is_amount, "More than this can count"),
-        ],
+        if id.is_some() { edit_money(seed.limit, &store.currency()) } else { String::new() },
+        some_amount("A budget needs a limit", &store.currency()),
     );
     let form = Form::new(cx, vec![limit]);
     let category = cx.create_signal(
@@ -334,7 +332,7 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
         .width(Dimension::Percent(100.0));
 
         card(cx, theme, move |cx| {
-            limit.mount(cx, "Limit", "400.00", theme);
+            limit.mount(cx, "Limit", edit_money(40000, &store.currency()), theme);
             let labels: Vec<&str> = Period::ALL.iter().map(|p| p.label()).collect();
             native_select_picker(cx, "Period", &labels, period, theme);
             toggle_switch(cx, "Carry what is left into next month", carry, theme);
@@ -357,7 +355,7 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
                 if !form.submit() {
                     return;
                 }
-                let Some(cents) = typed_money::parse(&limit.value.get()) else { return };
+                let Some(cents) = read_money(&limit.value.get()) else { return };
                 let picked = Category::SPENDING[category.get().min(Category::SPENDING.len() - 1)];
                 if store.budget_exists(picked, id.unwrap_or(0)) {
                     limit.set_error("There is already a budget on that category");

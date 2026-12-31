@@ -158,7 +158,8 @@ fn a_transaction_can_be_said_to_repeat() {
     assert!(h.tap_text("Save"));
     assert!(app.store.with(|l| l.transactions.iter().any(|t| t.merchant == "Gym" && t.recurring)));
     let bill = app.store.with(|l| l.recurring.iter().find(|bill| bill.name == "Gym").cloned()).expect("a bill that comes round");
-    assert_eq!((bill.amount, bill.next), (-3_000, Day::new(2027, 1, 12)));
+    let next = app.store.bills().into_iter().find(|due| due.id == bill.id).expect("it is due again").next;
+    assert_eq!((bill.amount, next), (-3_000, Day::new(2027, 1, 12)));
 }
 
 #[test]

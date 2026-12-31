@@ -1,6 +1,8 @@
 //! Turning numbers into the strings a finance screen shows.
 
 use crate::data::{Cents, Day};
+use crate::domain::{money, report};
+use scion::scion_core::region::region;
 
 /// What a currency is written with, from what it is stored as.
 ///
@@ -19,23 +21,42 @@ pub fn symbol(currency: &str) -> &str {
     }
 }
 
-/// `$1,204.50`, or `-$84.00` when `amount` is negative. Grouped in threes so a glance at a column
-/// of them reads.
+/// `$1,204.50`, or `-$84.00` when `amount` is negative, with the signs of the place the phone is in.
 #[must_use]
 pub fn money(amount: Cents, currency: &str) -> String {
-    let currency = symbol(currency);
-    let negative = amount < 0;
-    let units = amount.unsigned_abs() / 100;
-    let cents = amount.unsigned_abs() % 100;
-    let mut grouped = String::new();
-    let digits = units.to_string();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
-    format!("{}{currency}{grouped}.{cents:02}", if negative { "-" } else { "" })
+    written(amount, currency, money::has_cents(currency))
+}
+
+/// `$2,089` and `$2,088.90`: the same amount as [`money`], without cents that are nothing.
+#[must_use]
+pub fn plain_money(amount: Cents, currency: &str) -> String {
+    written(amount, currency, money::has_cents(currency) && amount % 100 != 0)
+}
+
+fn written(amount: Cents, currency: &str, has_cents: bool) -> String {
+    let (sign, amount) = (if amount < 0 { "-" } else { "" }, amount.saturating_abs());
+    // A currency without a smaller unit has no place for one.
+    let figure = if has_cents { region().write_amount(amount, 2) } else { region().write_amount((amount + 50) / 100, 0) };
+    format!("{sign}{}{figure}", symbol(currency))
+}
+
+/// `amount` as it stands in a field that somebody goes on typing in: `829.40`, or `829,40`.
+#[must_use]
+pub fn edit_money(amount: Cents, currency: &str) -> String {
+    if money::has_cents(currency) { region().plain_amount(amount, 2) } else { region().plain_amount(amount / 100, 0) }
+}
+
+/// The cents that were typed, read the way one writes an amount here, and in the other way where that can mean only one thing:
+/// `12,50` is twelve and a half everywhere.
+#[must_use]
+pub fn read_money(typed: &str) -> Option<Cents> {
+    region().read_amount(typed, 2).map_or_else(|| money::parse(typed), money::kept)
+}
+
+/// Whether `typed` is an amount, for a rule of a form.
+#[must_use]
+pub fn is_money(typed: &str) -> bool {
+    read_money(typed).is_some()
 }
 
 /// `+$1,204.50` or `-$84.00`: the same as [`money`] but a credit says so.
@@ -47,27 +68,27 @@ pub fn signed_money(amount: Cents, currency: &str) -> String {
 /// `$1.2k`, `$14k`, `$1.3M` — for an axis tick or a tight card where the cents are noise.
 #[must_use]
 pub fn compact_money(amount: Cents, currency: &str) -> String {
-    let currency = symbol(currency);
     let sign = if amount < 0 { "-" } else { "" };
-    let units = amount.unsigned_abs() / 100;
-    match units {
-        0..=999 => format!("{sign}{currency}{units}"),
-        1_000..=9_999 => format!("{sign}{currency}{}.{}k", units / 1_000, (units % 1_000) / 100),
-        10_000..=999_999 => format!("{sign}{currency}{}k", units / 1_000),
-        _ => format!("{sign}{currency}{}.{}M", units / 1_000_000, (units % 1_000_000) / 100_000),
-    }
+    let units = (amount.unsigned_abs() / 100) as i64;
+    let figure = match units {
+        0..=999 => units.to_string(),
+        1_000..=9_999 => format!("{}k", region().plain_amount(units / 100, 1)),
+        10_000..=999_999 => format!("{}k", units / 1_000),
+        _ => format!("{}M", region().plain_amount(units / 100_000, 1)),
+    };
+    format!("{sign}{}{figure}", symbol(currency))
 }
 
-/// `12 Dec`, the form a transaction row uses.
+/// `12 Dec`, or `Dec 12`: the form a transaction row uses.
 #[must_use]
 pub fn short_date(date: Day) -> String {
-    format!("{} {}", date.day, Day::month_short(date.month))
+    region().day_and_month(date.day, Day::month_short(date.month))
 }
 
-/// `12 December 2026`, for a detail screen.
+/// `12 December 2026`, or `December 12, 2026`, for a detail screen.
 #[must_use]
 pub fn long_date(date: Day) -> String {
-    format!("{} {} {}", date.day, Day::month_name(date.month), date.year)
+    region().day_month_year(date.day, Day::month_name(date.month), date.year)
 }
 
 /// `December 2026`, a month heading.
@@ -103,20 +124,10 @@ pub fn percent(fraction: f32) -> String {
     format!("{}%", (fraction.clamp(0.0, 1.0) * 100.0).round() as i32)
 }
 
-/// `130%`: the same as [`percent`], for the one figure that has to be able to pass 100.
-#[must_use]
-pub fn percent_used(ratio: f32) -> String {
-    format!("{}%", (ratio.max(0.0) * 100.0).round() as i32)
-}
-
 /// `+12%` or `-4%`, for a change against last month. `None` when there is nothing to compare to.
 #[must_use]
 pub fn delta_percent(now: Cents, before: Cents) -> Option<String> {
-    if before == 0 {
-        return None;
-    }
-    let change = ((now - before) as f64 / before.abs() as f64 * 100.0).round() as i64;
-    Some(format!("{}{change}%", if change > 0 { "+" } else { "" }))
+    report::change(now, before).map(|change| format!("{}{change}%", if change > 0 { "+" } else { "" }))
 }
 
 /// The initials shown in a merchant circle: `Blue Fig` is `BF`, `Fibrelink` is `FI`.
@@ -151,6 +162,8 @@ mod tests {
         assert_eq!(compact_money(1_450_000, "GBP"), "£14k");
         assert_eq!(signed_money(452_000, "$"), "+$4,520.00");
         assert_eq!(signed_money(-1_199, "$"), "-$11.99");
+        assert_eq!((money(125_000, "JPY").as_str(), money(99, "JPY").as_str()), ("¥1,250", "¥1"), "yen have no cents");
+        assert_eq!((plain_money(208_900, "USD").as_str(), plain_money(208_890, "USD").as_str()), ("$2,089", "$2,088.90"));
     }
 
     #[test]
@@ -160,6 +173,20 @@ mod tests {
         assert_eq!(compact_money(1_450_000, "$"), "$14k");
         assert_eq!(compact_money(314_080_000, "$"), "$3.1M");
         assert_eq!(compact_money(-124_500, "$"), "-$1.2k");
+    }
+
+    #[test]
+    fn everything_is_written_and_read_the_way_it_is_done_here() {
+        use scion::scion_core::region::{DateOrder, Region, set_region};
+        set_region(Region { decimal: ',', grouping: Some('.'), ..Region::default() });
+        assert_eq!((money(-120_450, "EUR").as_str(), compact_money(124_500, "EUR").as_str()), ("-€1.204,50", "€1,2k"));
+        assert_eq!(edit_money(120_450, "EUR"), "1204,50");
+        assert_eq!((read_money("1.204,50"), read_money("1.800"), read_money("12.50")), (Some(120_450), Some(180_000), Some(1_250)));
+        set_region(Region { date_order: DateOrder::MonthDayYear, ..Region::default() });
+        let day = Day::new(2026, 12, 12);
+        assert_eq!((short_date(day).as_str(), long_date(day).as_str()), ("Dec 12", "December 12, 2026"));
+        assert_eq!((read_money("1,800"), read_money("1.800"), read_money("99999999999999")), (Some(180_000), None, None));
+        set_region(Region::default());
     }
 
     #[test]
@@ -178,7 +205,6 @@ mod tests {
     fn deltas_percentages_and_initials() {
         assert_eq!(percent(0.6234), "62%");
         assert_eq!(percent(1.4), "100%", "a bar cannot be more than full");
-        assert_eq!(percent_used(1.304), "130%", "a budget can be more than used up");
         assert_eq!(delta_percent(112, 100).as_deref(), Some("+12%"));
         assert_eq!(delta_percent(96, 100).as_deref(), Some("-4%"));
         assert_eq!(delta_percent(50, 0), None, "nothing to compare to");

@@ -3,7 +3,7 @@
 
 use scion::prelude::*;
 
-use crate::data::{Appearance, Category};
+use crate::data::{Appearance, Category, Day};
 use crate::domain::budget::Standing;
 use crate::domain::passcode::{DIGITS, Refusal, Request};
 use crate::routes::Route;
@@ -142,7 +142,7 @@ fn slide_budgets(cx: &mut UiContext<'_>, theme: Theme) {
                 .gap(theme.m)
                 .align_items(Align::Center)
                 .width(Dimension::Percent(100.0));
-                budget_bar(cx, Standing { cap: 100, spent: (spent * 100.0 + if spent >= 1.0 { 1.0 } else { 0.0 }) as i64, expected: 0.6 }, theme);
+                budget_bar(cx, Standing { expected: 0.6, ..Standing::of(100, (spent * 100.0 + if spent >= 1.0 { 1.0 } else { 0.0 }) as i64, Day::new(2027, 1, 15)) }, theme);
             })
             .gap(theme.s)
             .padding(Theme::inset(theme.l))

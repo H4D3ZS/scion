@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use scion::prelude::*;
+use scion::scion_core::region::{self, CalendarDate};
 
 pub mod format;
 pub mod routes;
@@ -51,13 +52,6 @@ pub(crate) fn with_mounted(rt: &mut Runtime, change: impl FnOnce(Store)) {
     }
 }
 
-// Today, as the app sees it: read from the clock once and then fixed for the whole session, so a
-// date cannot change under the user mid-session, and settable so a test and a screenshot always
-// show the same month.
-thread_local! {
-    static TODAY: Cell<Option<Day>> = const { Cell::new(None) };
-}
-
 /// Whether the tabs may be shown.
 fn access_granted() -> bool {
     ACCESS.load(Ordering::Relaxed)
@@ -73,48 +67,16 @@ pub fn lock() {
     ACCESS.store(false, Ordering::Relaxed);
 }
 
-/// The day the app treats as today.
+/// The day it is where the phone is. A screen that reads it is built again at midnight, and when its owner travels.
 #[must_use]
 pub fn today() -> Day {
-    TODAY.with(|t| {
-        let day = t.get().unwrap_or_else(the_day_it_is);
-        t.set(Some(day));
-        day
-    })
+    let CalendarDate { year, month, day } = region::today();
+    Day::new(year, u32::from(month), u32::from(day))
 }
 
-/// The date in UTC: the framework offers the name of the device's time zone and not its offset, so
-/// for the hours the two disagree a date can be a day out.
-fn the_day_it_is() -> Day {
-    // A `wasm32` guest has no clock, and asking for one is a panic.
-    if cfg!(target_family = "wasm") {
-        return Day::new(2026, 12, 12);
-    }
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    civil_from_days((since.as_secs() / 86_400) as i64)
-}
-
-/// The civil date `days` after 1970-01-01. Howard Hinnant's `civil_from_days`, which is exact for
-/// every date this application can reach. `Day` has no epoch form of its own, and giving it one
-/// would change a type the whole ledger is stored in.
-fn civil_from_days(days: i64) -> Day {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = (yoe as i64 + era * 400 + i64::from(month <= 2)) as i32;
-    Day::new(year, month, day)
-}
-
-/// Fixes the day the app treats as today, before it is built.
+/// Says that it is `day`, for a test and a picture.
 pub fn set_today(day: Day) {
-    TODAY.with(|t| t.set(Some(day)));
+    region::set_today(Some(CalendarDate::new(day.year, day.month as u8, day.day as u8)));
 }
 
 /// The screen `scion verify --screen` / `scion dev --screen` asked this launch to open on.
@@ -268,30 +230,26 @@ pub fn mount_over(cx: &mut UiContext<'_>, store: Store, is_open: bool) -> App {
 scion::android_entry!(build_app);
 
 #[cfg(test)]
-mod clock {
-    use super::{civil_from_days, today};
-    use crate::data::Day;
+mod tests {
+    use super::*;
 
-    /// Dates the conversion has to agree with, counted independently from 1970-01-01. A leap day,
-    /// a century that is not a leap year, and the day this was written.
     #[test]
-    fn a_day_number_becomes_the_date_it_is() {
-        for (days, year, month, day) in [
-            (0_i64, 1970, 1, 1),
-            (11_016, 2000, 2, 29),
-            (19_782, 2024, 2, 29),
-            (20_815, 2026, 12, 28),
-            (47_541, 2100, 3, 1),
-        ] {
-            assert_eq!(civil_from_days(days), Day::new(year, month, day), "day {days}");
-        }
-    }
+    fn the_ledger_goes_into_the_new_year_with_its_owner() {
+        let eve = Day::new(2026, 12, 31);
+        set_today(eve);
+        let app = |rt: &mut Runtime| rt.build(|cx| mount(cx, Store::in_memory(cx, today())));
+        let mut rt = Runtime::new();
+        let store = app(&mut rt).store;
+        store.add_transaction(data::Transaction { id: 0, account: 1, amount: -5_000, date: eve.plus_days(1), ..store.with(|l| l.transactions[0].clone()) });
+        let worth = store.net_worth();
+        rt.flush_mutations();
+        assert!(!rt.needs_restyle());
 
-    /// The point of reading the clock once: a date must not move under the user mid-session.
-    #[test]
-    fn today_does_not_change_while_the_app_is_open() {
-        let first = today();
-        assert_eq!(today(), first);
-        assert!(first.year >= 2026, "the clock was not read at all: {first:?}");
+        set_today(eve.plus_days(1));
+        assert!(rt.needs_restyle(), "it is midnight, and the screen says December");
+        let mut next = rt.successor();
+        let store = app(&mut next).store;
+        assert_eq!((store.today, store.net_worth()), (Day::new(2027, 1, 1), worth - 5_000), "what was dated today has gone out");
+        region::set_today(None);
     }
 }

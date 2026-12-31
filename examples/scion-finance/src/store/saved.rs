@@ -23,11 +23,21 @@ pub(super) struct SavedLedger {
     alerts: Vec<Alert>,
     #[serde(default)]
     recent_searches: Vec<String>,
+    #[serde(default)]
+    as_of: Option<Day>,
+    #[serde(default)]
+    transfers: Vec<(u32, u32)>,
+    #[serde(default)]
+    dismissed: Vec<u32>,
 }
 
 impl SavedLedger {
     /// The ledger it holds, in the shape the app uses now.
-    pub(super) fn open(self) -> Ledger {
+    pub(super) fn open(self, today: Day) -> Ledger {
+        // Before the day was written down, a transaction moved its account at once, whatever day it had. So those balances are
+        // the ones of the last day there is anything on, and not of today.
+        let last = || self.transactions.iter().map(|t| t.date).max().map_or(today, |last| last.max(today));
+        let as_of = self.as_of.unwrap_or_else(last);
         Ledger {
             profile: self.profile,
             accounts: self.accounts,
@@ -37,6 +47,9 @@ impl SavedLedger {
             recurring: self.recurring,
             alerts: self.alerts,
             recent_searches: self.recent_searches,
+            as_of,
+            transfers: self.transfers,
+            dismissed: self.dismissed,
         }
     }
 }
@@ -49,7 +62,7 @@ pub(super) fn blank(today: Day, fault: &StorageFault) -> Ledger {
         StorageFault::SetAside { .. } => vec![alert(fault, 1, today)],
         _ => Vec::new(),
     };
-    Ledger { alerts, ..Ledger::default() }
+    Ledger { alerts, as_of: today, ..Ledger::default() }
 }
 
 /// `fault`, as a line in the notification centre.

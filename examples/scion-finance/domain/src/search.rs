@@ -3,7 +3,7 @@
 use crate::data::{Account, Budget, Category, Cents, Day, Goal, Ledger, Transaction};
 
 /// The most transactions a search answers with.
-const MOST: usize = 40;
+const MOST: usize = 20;
 /// How many searches are remembered.
 const REMEMBERED: usize = 6;
 
@@ -69,8 +69,10 @@ impl Filter {
 pub struct SearchResults {
     /// Accounts whose name matched.
     pub accounts: Vec<Account>,
-    /// Transactions whose merchant, note or category matched.
+    /// The newest transactions whose merchant, note or category matched.
     pub transactions: Vec<Transaction>,
+    /// How many there are altogether.
+    pub transactions_found: usize,
     /// Budgets whose category matched.
     pub budgets: Vec<Budget>,
     /// Goals whose name matched.
@@ -87,7 +89,7 @@ impl SearchResults {
     /// How many things matched altogether.
     #[must_use]
     pub fn total(&self) -> usize {
-        self.accounts.len() + self.transactions.len() + self.budgets.len() + self.goals.len()
+        self.accounts.len() + self.transactions_found + self.budgets.len() + self.goals.len()
     }
 }
 
@@ -99,9 +101,11 @@ pub fn everywhere(ledger: &Ledger, query: &str) -> SearchResults {
         return SearchResults::default();
     }
     let in_name = |name: &str| name.to_lowercase().contains(&needle);
+    let found = || ledger.transactions.iter().filter(|t| mentions(t, &needle));
     SearchResults {
         accounts: ledger.accounts.iter().filter(|a| in_name(&a.name)).cloned().collect(),
-        transactions: ledger.transactions.iter().filter(|t| mentions(t, &needle)).take(MOST).cloned().collect(),
+        transactions: found().take(MOST).cloned().collect(),
+        transactions_found: found().count(),
         budgets: ledger.budgets.iter().filter(|b| in_name(b.category.label())).cloned().collect(),
         goals: ledger.goals.iter().filter(|g| in_name(&g.name)).cloned().collect(),
     }
@@ -165,6 +169,7 @@ mod tests {
         assert_eq!(everywhere(&ledger, "rainy").accounts.len(), 1);
         let dining = everywhere(&ledger, "dining");
         assert!(!dining.transactions.is_empty() && dining.transactions.len() <= MOST);
+        assert_eq!(dining.transactions_found, ledger.transactions.iter().filter(|t| t.category == Category::Dining).count());
         assert_eq!(dining.budgets.len(), 1);
         let japan = everywhere(&ledger, "japan");
         assert_eq!((japan.goals.len(), japan.total()), (1, 1));
