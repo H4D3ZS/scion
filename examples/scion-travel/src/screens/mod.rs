@@ -6,7 +6,7 @@ use scion::prelude::*;
 
 use crate::media::Picture;
 use crate::routes::Route;
-use crate::ui::{App, hero_caption, hero_height, land, stage};
+use crate::ui::{App, hero_caption, hero_height, stage};
 
 pub mod discover;
 pub mod journeys;
@@ -240,8 +240,7 @@ pub fn hero_page(
                 .mount(
                     cx,
                     move |cx| {
-                        let shown = stage(cx, picture, height, theme, move |cx| hero_caption(cx, theme, over, named, line)).id();
-                        land(app, shown);
+                        stage(cx, picture, height, theme, move |cx| hero_caption(cx, theme, over, named, line)).hero_of_page();
                     },
                     move |cx| {
                         cx.vstack(body).gap(theme.m).width(Dimension::Percent(100.0)).background(theme.surface);

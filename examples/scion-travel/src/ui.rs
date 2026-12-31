@@ -6,7 +6,6 @@
 
 use std::rc::Rc;
 
-use scion::motion::reduced_motion;
 use scion::prelude::*;
 use scion::storage::StorageFault;
 
@@ -39,8 +38,6 @@ pub struct App {
     pub compare: Signal<(u32, u32)>,
     /// Which list a place is being filed into, if the sheet is open.
     pub filing: Signal<Option<PlaceRef>>,
-    /// The picture that was touched to open a page, until the page has taken it up.
-    pub flight: Signal<Option<String>>,
 }
 
 /// A place as two numbers, for saved state.
@@ -385,23 +382,9 @@ pub fn flight_key(spot: &str, place: PlaceRef) -> String {
     format!("travel:{spot}:{:?}:{}", place.kind, place.id)
 }
 
-/// Opens a place with its picture: the one that was touched grows into the head of the page. The page takes the flight up
-/// ([`land`]) once it is there.
+/// Opens a place with its picture: the page grows out of the one that was touched, follows a finger back, and goes into it again.
 pub fn fly_to(app: App, from: String, place: PlaceRef) {
-    let can_fly = scion::scion_ui::hero::node(&from).is_some() && !reduced_motion();
-    app.flight.set(can_fly.then_some(from));
-    let route = App::route_of(place);
-    // The picture is the way in, so the page under it does not slide as well.
-    app.router.push_animated(route, !can_fly);
-}
-
-/// Has the head of a page come from the picture that was touched, if one was.
-pub fn land(app: App, stage: NodeId) {
-    let Some(from) = app.flight.get_untracked() else { return };
-    app.flight.set(None);
-    if let Some(from) = scion::scion_ui::hero::node(&from) {
-        scion::scion_ui::hero::morph_nodes(from, stage, scion::scion_ui::hero::HERO_SPRING);
-    }
+    scion::scion_ui::hero::push(app.router, &from, App::route_of(place));
 }
 
 /// A place as a poster: its picture, its name and a line on it, and a bookmark. `spot` is where on the screen it stands.

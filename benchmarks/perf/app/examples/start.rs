@@ -141,15 +141,16 @@ mod host {
         let start = thread_cpu_ns();
         let mut tour: Box<dyn FnMut(&mut Host)> = match app {
             "finance" => {
-                use scion_finance::{data::Day, routes::Route as Page, store::Store};
+                use scion_finance::{data::Day, routes::Route as Page, store::{Opened, Store}};
                 scion_finance::set_today(Day::new(2026, 12, 12));
                 // What the app itself does before it builds: the appearance decides the colours of the whole tree.
-                let _ = std::hint::black_box(Store::saved_appearance());
-                println!("phase,appearance,{:.3}", milliseconds(start));
+                let opened = Opened::read(scion_finance::today());
+                let _ = std::hint::black_box(opened.appearance());
+                println!("phase,read,{:.3}", milliseconds(start));
                 let mut router = None;
                 let mut read = 0.0;
                 host.rt.build(|cx| {
-                    let store = Store::load(cx, scion_finance::today());
+                    let store = Store::open(cx, opened);
                     if first {
                         // What the next start finds: somebody who is past the introduction, and has no lock.
                         store.update_profile(|profile| (profile.onboarded, profile.lock) = (true, false));
@@ -165,15 +166,16 @@ mod host {
                 })
             }
             "travel" => {
-                use scion_travel::{data::Day, routes::Route as Page, store::Store};
+                use scion_travel::{data::Day, routes::Route as Page, store::{Opened, Store}};
                 scion_travel::set_today(Day::new(2026, 12, 12));
                 // What the app itself does before it builds: the appearance decides the colours of the whole tree.
-                let _ = std::hint::black_box(Store::saved_appearance());
-                println!("phase,appearance,{:.3}", milliseconds(start));
+                let opened = Opened::read(scion_travel::today());
+                let _ = std::hint::black_box(opened.appearance());
+                println!("phase,read,{:.3}", milliseconds(start));
                 let mut router = None;
                 let mut read = 0.0;
                 host.rt.build(|cx| {
-                    let store = Store::load(cx, scion_travel::today());
+                    let store = Store::open(cx, opened);
                     if first {
                         store.update_traveller(|traveller| traveller.onboarded = true);
                     }

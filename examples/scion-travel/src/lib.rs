@@ -37,7 +37,7 @@ pub use travel_domain::{self as domain, data};
 use data::{Appearance, Day, PlaceRef};
 use domain::discovery::Filter;
 use routes::Route;
-use store::Store;
+use store::{Opened, Store};
 use ui::App;
 
 pub use ui::theme_for;
@@ -137,14 +137,15 @@ pub fn build_app(rt: &mut Runtime) {
     }
     // The appearance the traveller picked wins over the system's, and the whole tree is built
     // for it.
-    let chosen = Store::saved_appearance();
-    rt.set_appearance(match chosen {
+    let opened = Opened::read(today());
+    rt.set_appearance(match opened.appearance() {
         Appearance::System => scion::prelude::Appearance::System,
         Appearance::Light => scion::prelude::Appearance::Light,
         Appearance::Dark => scion::prelude::Appearance::Dark,
     });
     rt.build(|cx| {
-        build_travel(cx);
+        let store = Store::open(cx, opened);
+        mount(cx, store);
     });
 }
 
@@ -170,7 +171,6 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         query: cx.create_signal(String::new()),
         compare: cx.create_signal((first, second)),
         filing: cx.create_signal(None),
-        flight: cx.create_signal(None),
     };
     // Back where the traveller was after the system ended the app. The search box comes back by itself.
     cx.restores(app.compare);

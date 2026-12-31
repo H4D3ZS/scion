@@ -46,50 +46,75 @@ pub struct Store {
     fault: Signal<Option<StorageFault>>,
 }
 
-impl Store {
-    /// Loads the saved atlas, or writes a fresh world on a first launch.
+/// The atlas as the disk has it, read once and before there is a runtime: the whole tree is built for one appearance, and
+/// which one the traveller picked is in there.
+pub struct Opened {
+    document: Atlas,
+    today: Day,
+    file: Option<SaveFile>,
+    fault: Option<StorageFault>,
+    /// Nothing usable was there, so this has to be written.
+    is_new: bool,
+}
+
+impl Opened {
+    /// Reads the save of this app.
     ///
-    /// A save that is there and cannot be used is neither: it is kept, the application opens empty, and
-    /// [`Self::storage_fault`] and the alerts say so.
+    /// A save that is there and cannot be used is neither found nor missing: it is kept, the app opens empty, and
+    /// [`Store::storage_fault`] and the alerts say so.
     #[must_use]
-    pub fn load(cx: &UiContext<'_>, today: Day) -> Self {
+    pub fn read(today: Day) -> Self {
         // A `wasm32` guest has no disk, so there is nothing to find and nothing to warn about.
-        if cfg!(target_family = "wasm") {
-            return Self::in_memory(cx, today);
-        }
-        Self::at(cx, today, storage::app_data_path(""))
+        if cfg!(target_family = "wasm") { Self::fresh(today) } else { Self::read_at(today, storage::app_data_path("")) }
     }
 
-    /// The appearance the traveller picked, read before there is a runtime to ask.
-    ///
-    /// The whole tree is built for one appearance, so the choice has to be known before the first
-    /// node exists. A first launch follows the system.
-    #[must_use]
-    pub fn saved_appearance() -> Appearance {
-        storage::kv()
-            .get::<SavedAtlas>(ATLAS_KEY)
-            .ok()
-            .flatten()
-            .map_or(Appearance::System, |a| a.traveller.appearance)
-    }
-
-    /// A store that saves under `root` instead of the application data directory, for tests.
-    #[must_use]
-    pub fn at(cx: &UiContext<'_>, today: Day, root: impl Into<PathBuf>) -> Self {
+    fn read_at(today: Day, root: impl Into<PathBuf>) -> Self {
         let file = SaveFile::new(root, ATLAS_KEY, ATLAS_VERSION, VERSION);
-        let (document, fault, unwritten) = match file.load::<SavedAtlas>() {
+        let (document, fault, is_new) = match file.load::<SavedAtlas>() {
             Loaded::Found(saved) => (saved.open(today), None, false),
             Loaded::Missing => (generate(today), None, true),
             Loaded::Unusable(fault) => (saved::blank(today, &fault), Some(fault), true),
         };
+        Self { document, today, file: Some(file), fault, is_new }
+    }
+
+    /// What a first launch has, with no file behind it.
+    fn fresh(today: Day) -> Self {
+        Self { document: generate(today), today, file: None, fault: None, is_new: false }
+    }
+
+    /// The appearance the traveller picked. A first launch follows the system.
+    #[must_use]
+    pub fn appearance(&self) -> Appearance {
+        self.document.traveller.appearance
+    }
+}
+
+impl Store {
+    /// Loads the saved atlas, or writes a fresh one on a first launch. See [`Opened`].
+    #[must_use]
+    pub fn load(cx: &UiContext<'_>, today: Day) -> Self {
+        Self::open(cx, Opened::read(today))
+    }
+
+    /// A store that saves under `root` instead of the app data directory, for tests.
+    #[must_use]
+    pub fn at(cx: &UiContext<'_>, today: Day, root: impl Into<PathBuf>) -> Self {
+        Self::open(cx, Opened::read_at(today, root))
+    }
+
+    /// The store of what was read.
+    #[must_use]
+    pub fn open(cx: &UiContext<'_>, opened: Opened) -> Self {
+        let Opened { document, today, file, fault, is_new } = opened;
         let store = Self {
             atlas: cx.create_signal(Rc::new(document)),
             revision: Self::first_revision(cx),
             today,
-            file: cx.create_signal(Some(Rc::new(file))),
+            file: cx.create_signal(file.map(Rc::new)),
             fault: cx.create_signal(fault),
         };
-        if unwritten {
+        if is_new {
             store.save();
         }
         store
@@ -105,13 +130,7 @@ impl Store {
     /// A store with no file behind it at all, for a headless layout test.
     #[must_use]
     pub fn in_memory(cx: &UiContext<'_>, today: Day) -> Self {
-        Self {
-            atlas: cx.create_signal(Rc::new(generate(today))),
-            revision: Self::first_revision(cx),
-            today,
-            file: cx.create_signal(None),
-            fault: cx.create_signal(None),
-        }
+        Self::open(cx, Opened::fresh(today))
     }
 
     /// Writes the atlas out. Called for you by every change. A write that fails leaves the last good

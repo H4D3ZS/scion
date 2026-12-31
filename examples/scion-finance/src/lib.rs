@@ -31,7 +31,7 @@ pub use finance_domain::{self as domain, data};
 use data::{Appearance, Day};
 use routes::Route;
 use domain::search::Filter;
-use store::Store;
+use store::{Opened, Store};
 use ui::App;
 
 /// Whether the tabs may be shown: onboarding is done and the app is unlocked.
@@ -146,8 +146,8 @@ pub fn build_app(rt: &mut Runtime) {
         return;
     }
     // The appearance the owner picked wins over the system's, and the whole tree is built for it.
-    let chosen = Store::saved_appearance();
-    rt.set_appearance(match chosen {
+    let opened = Opened::read(today());
+    rt.set_appearance(match opened.appearance() {
         Appearance::System => scion::prelude::Appearance::System,
         Appearance::Light => scion::prelude::Appearance::Light,
         Appearance::Dark => scion::prelude::Appearance::Dark,
@@ -156,7 +156,7 @@ pub fn build_app(rt: &mut Runtime) {
     // passcode in the middle of a form because the sun went down.
     let is_open = rt.is_restyling() && access_granted();
     rt.build(|cx| {
-        let store = Store::load(cx, today());
+        let store = Store::open(cx, opened);
         mount_over(cx, store, is_open);
     });
 }
