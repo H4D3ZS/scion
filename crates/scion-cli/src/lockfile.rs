@@ -134,14 +134,15 @@ fn workspace(dir: &Path) -> Result<PathBuf, String> {
 
 /// The Scion checkout that a package of the project at `root` depends on by its path.
 pub(crate) fn framework(root: &Path) -> Option<PathBuf> {
-    let out = Command::new("cargo").args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(root).output().ok()?;
-    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let packages = metadata["packages"].as_array()?;
-    let mut paths = packages.iter().filter_map(|package| package["dependencies"].as_array()).flatten().filter_map(|it| it["path"].as_str());
-    paths.find_map(|path| {
+    let out = Command::new("cargo").args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(root).output();
+    let metadata: serde_json::Value = out.ok().and_then(|out| serde_json::from_slice(&out.stdout).ok()).unwrap_or_default();
+    let packages = metadata["packages"].as_array().into_iter().flatten();
+    let mut paths = packages.filter_map(|package| package["dependencies"].as_array()).flatten().filter_map(|it| it["path"].as_str());
+    let named = paths.find_map(|path| {
         let checkout = Path::new(path).ancestors().nth(2)?;
         checkout.join("crates/scion-core").is_dir().then(|| checkout.to_path_buf())
-    })
+    });
+    named.or_else(|| crate::framework_lock::patched(root))
 }
 
 /// The packages of `after` that `before` does not have, and the other way round.
@@ -271,16 +272,26 @@ fn described(crates: &[&str], answers: &str, running: &BTreeSet<String>) -> Vec<
     shown.iter().map(about).collect()
 }
 
-/// `scion lock`.
+/// `scion lock`. With `--check` it changes nothing and says whether the framework is the one that the app names; with `--store` that is
+/// an error, as it is for `scion ship`. The build phase of a project for Xcode asks it.
 ///
 /// # Errors
 /// When the arguments are wrong, or Cargo cannot resolve the project.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let dir = match args {
-        [] => PathBuf::from("."),
-        [flag, dir] if flag == "--dir" => PathBuf::from(dir),
-        _ => return Err("usage: scion lock [--dir <app>]".to_string()),
-    };
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    let dir = args.iter().position(|arg| arg == "--dir").and_then(|at| args.get(at + 1)).map_or_else(|| PathBuf::from("."), PathBuf::from);
+    if has("--check") {
+        return match crate::framework_lock::difference(&dir)? {
+            Some(difference) if has("--store") => Err(difference),
+            said => {
+                said.iter().for_each(|said| println!("warning: {said}"));
+                Ok(())
+            }
+        };
+    }
+    if has("--store") {
+        return Err("--store belongs to `scion lock --check`".to_string());
+    }
     let changes = bring_along(&dir)?;
     print!("{changes}");
     let new: Vec<&str> = changes.added.iter().filter_map(|line| line.strip_suffix(" (crates.io)")).collect();

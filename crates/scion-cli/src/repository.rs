@@ -4,6 +4,9 @@
 //! or *what a locked crate is*, and are easy to miss in a diff. They are looked at once, before the first Cargo is started,
 //! because one of them can name the Cargo. A refusal is one line with the file and the way out. What is allowed and still
 //! decides something is named.
+//!
+//! It is a help for whoever reads a diff, and no protection from somebody who hides something: such a repository cannot be
+//! searched to the end.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,10 +29,11 @@ pub struct Decided {
 /// # Errors
 /// When a file there would have the app built by something, or from something, that nothing holds.
 pub fn look(project_root: &Path) -> Result<Decided, String> {
-    let root = std::path::absolute(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    // Cargo and rustup go up from where the directory is, and not from where a link to it is.
+    let root = project_root.canonicalize().unwrap_or_else(|_| project_root.to_path_buf());
     let mut decided = Decided::default();
     toolchain(&root, &mut decided)?;
-    let mut built = vec![(root.clone(), "target"), (root.clone(), ".scion/ios"), (crate::fingerprint::workspace_root(&root), "target")];
+    let mut built = vec![root.join("target"), root.join(".scion/ios"), crate::fingerprint::workspace_root(&root).join("target")];
     let own = [Some(cargo_home(&|key| std::env::var_os(key))), std::env::home_dir().map(|home| home.join(".cargo"))];
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     for (file, text) in cargo_configs(&root, &|key| std::env::var_os(key)) {
@@ -38,12 +42,15 @@ pub fn look(project_root: &Path) -> Result<Decided, String> {
             cargo_config(&file, &text, &top(&root), &mut decided)?;
             // `build.target-dir` can name another place for the same thing.
             for (_, value) in entries(&text).unwrap_or_default().iter().filter(|(path, _)| path.len() == 2 && path[0] == "build" && path[1].ends_with("-dir")) {
-                built.push((beside(&file).join(value), "."));
+                if value.contains('{') {
+                    return Err(format!("{} builds into {value}, and only Cargo knows where that is. Write the directory out", file.display()));
+                }
+                built.push(beside(&file).join(value));
             }
         }
     }
-    for (dir, what) in &built {
-        built_already(dir, what)?;
+    for dir in &built {
+        built_already(dir, &top(&root))?;
     }
     Ok(decided)
 }
@@ -82,11 +89,15 @@ fn cargo_config(file: &Path, text: &str, top: &Path, decided: &mut Decided) -> R
     let found = entries(text).map_err(|why| format!("{} cannot be read: {why}", file.display()))?;
     let refused = |what: &str, way_out: &str| Err(format!("{} has {what}. {way_out}", file.display()));
     for (path, value) in &found {
+        // The value of a variable can be a secret, and a list can have more than one line.
+        let value = if path[0] == "env" { "set".to_string() } else { value.split_whitespace().collect::<Vec<_>>().join(" ") };
+        let is_a_program = |key: &String| ["rustc", "rustc-wrapper", "rustc-workspace-wrapper", "linker", "rustflags", "runner"].contains(&key.as_str());
         match path[0].as_str() {
             "paths" => return refused("`paths`, which replaces crates and leaves Cargo.lock as it is", "Use [patch] in Cargo.toml, which Cargo.lock shows"),
             "include" => return refused("`include`, and what it includes was not looked at", "Write its settings into the file itself"),
-            // A program that compiles or links the app, or stands before the one that does. A cache for the compiler is one.
-            "build" | "target" if path.last().is_some_and(|key| ["rustc", "rustc-wrapper", "rustc-workspace-wrapper", "linker"].contains(&key.as_str())) => {
+            // A program that compiles or links the app, or stands before the one that does. A cache for the compiler is one. Flags and
+            // variables can name one too.
+            "env" | "build" | "target" if (path[0] == "env" && path.len() == 2) || path.last().is_some_and(is_a_program) => {
                 decided.notes.push(format!("{} is {value}, because {} says so", path.join("."), file.display()));
             }
             _ => {}
@@ -112,14 +123,30 @@ fn cargo_config(file: &Path, text: &str, top: &Path, decided: &mut Decided) -> R
     Ok(())
 }
 
-/// Refuses build output that is in Git: files of `what` in `dir`. Cargo and Xcode take what is there for their own work of an earlier
-/// build.
-fn built_already(dir: &Path, what: &str) -> Result<(), String> {
-    let listed = Command::new("git").arg("-C").arg(dir).args(["ls-files", "--", what]).output();
-    // Without Git, or outside a repository, nothing of it came with one.
-    let Some(listed) = listed.ok().filter(|out| out.status.success()) else { return Ok(()) };
-    match String::from_utf8_lossy(&listed.stdout).lines().next() {
-        Some(first) => Err(format!("{} is in Git, and a build would take it for its own work: git rm -r --cached {}", dir.join(first).display(), dir.join(what).display())),
+/// Refuses build output that is in Git: something at `dir` or in it, whatever the case of its letters, which a Mac does not tell apart.
+/// Cargo and Xcode take what is there for their own work of an earlier build. A repository inside this one, or a link, can stand at
+/// `dir` or before it.
+fn built_already(dir: &Path, top: &Path) -> Result<(), String> {
+    let listed = |at: &Path, what: &Path| {
+        let out = Command::new("git").arg("-C").arg(at).args(["ls-files", "-s", "--"]).arg(format!(":(icase,literal){}", what.display())).output();
+        // Without Git, or outside a repository, nothing of it came with one.
+        out.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default()
+    };
+    let inside = dir.strip_prefix(top).ok();
+    let first_of = |lines: String| lines.lines().next().and_then(|line| line.split_once('\t')).map(|(_, file)| file.to_string());
+    let mut found = inside.and_then(|inside| first_of(listed(top, inside)));
+    // Each directory before it: only a repository of its own or a link is one line of the index with that name.
+    for before in inside.into_iter().flat_map(|inside| inside.ancestors().skip(1)).filter(|before| !before.as_os_str().is_empty()) {
+        let name = before.display().to_string();
+        let whole = listed(top, before).lines().filter(|line| line.starts_with("160000 ") || line.starts_with("120000 ")).find_map(|line| {
+            line.split_once('\t').map(|(_, file)| file.to_string()).filter(|file| file.eq_ignore_ascii_case(&name))
+        });
+        found = found.or(whole);
+    }
+    // It can lie in another repository than the app.
+    let found = found.map(|file| top.join(file)).or_else(|| first_of(listed(dir, Path::new("."))).map(|file| dir.join(file)));
+    match found {
+        Some(file) => Err(format!("{} is in Git, and a build would take it for its own work: git rm -r --cached {}", file.display(), file.display())),
         None => Ok(()),
     }
 }
@@ -407,15 +434,49 @@ mod tests {
 
     #[test]
     fn what_was_built_before_is_not_in_git() {
-        for (file, way_out) in [("target/debug/deps/libitoa.rlib", "app/target"), (".scion/ios/build/libscion_app.a", "app/.scion/ios"), ("out/debug/deps/libitoa.rlib", "app/out/.")] {
+        for file in ["target/debug/deps/libitoa.rlib", "Target/debug/x", ".scion/ios/build/libscion_app.a", ".Scion/iOS/build/x", "out/debug/deps/libitoa.rlib", "OUT/x"] {
             let app = App::new();
             app.write("app/.cargo/config.toml", "[build]\ntarget-dir = \"out\"\n");
             app.write(&format!("app/{file}"), "");
             assert_eq!(app.look(), Ok(Decided::default()), "it is only there");
             app.git(&["add", "-f", file]);
             app.refuses(file, "git rm -r --cached ");
-            app.refuses(file, way_out);
         }
+        // A plugin of the app lies in `.scion` too, and is no build output.
+        let app = App::new();
+        app.write("app/.scion/plugins/scion-plugin-a/src/lib.rs", "");
+        app.git(&["add", "-f", ".scion"]);
+        assert_eq!(app.look(), Ok(Decided::default()));
+        // Another repository in the place of the directory, or before it, and a link.
+        for at in [".scion", "target"] {
+            let app = App::new();
+            app.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},{at}", "1".repeat(40))]);
+            app.refuses(at, "is in Git");
+            #[cfg(unix)]
+            {
+                let app = App::new();
+                app.write("app/other/ios/build/x", "");
+                std::os::unix::fs::symlink("other", app.0.path().join("app").join(at)).unwrap();
+                app.git(&["add", "-f", at]);
+                app.refuses(at, "is in Git");
+            }
+        }
+        // Cargo fills this in, and a look for a directory of that name finds none.
+        let app = App::new();
+        app.write("app/.cargo/config.toml", "[build]\nbuild-dir = \"{workspace-root}/out\"\n");
+        app.refuses(".cargo/config.toml", "Write the directory out");
+    }
+
+    /// Cargo goes up from the directory itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_an_app_is_followed() {
+        let app = App::new();
+        app.write("rust-toolchain.toml", "[toolchain]\npath = \"tc\"\n");
+        let elsewhere = TempDirGuard::new("repository_link").unwrap();
+        let link = elsewhere.path().join("app");
+        std::os::unix::fs::symlink(app.0.path().join("app"), &link).unwrap();
+        assert!(look(&link).unwrap_err().contains("by its path"));
     }
 
     #[test]
@@ -424,6 +485,10 @@ mod tests {
         app.write("app/.cargo/config.toml", "[build]\nrustc-wrapper = \"sccache\"\njobs = 2\n[target.'cfg(unix)']\nlinker = \"tools/ld\"\n");
         let notes = app.look().unwrap().notes;
         assert!(notes.len() == 2 && notes[0].starts_with("build.rustc-wrapper is sccache, because ") && notes[1].contains("linker is tools/ld"), "{notes:?}");
+        app.write("app/.cargo/config.toml", "[build]\nrustflags = [\n  \"-Clinker=tools/ld\",\n]\n[env]\nCC_aarch64_apple_ios = { value = \"tools/cc\", force = true }\nTOKEN = \"secret\"\n");
+        let notes = app.look().unwrap().notes;
+        assert!(notes.len() == 3 && notes[0].contains("rustflags is [ \"-Clinker=tools/ld\", ]") && notes[1].starts_with("env.CC_aarch64_apple_ios is set"), "{notes:?}");
+        assert!(!notes.concat().contains("secret"), "a report is read by others");
     }
 
     #[test]

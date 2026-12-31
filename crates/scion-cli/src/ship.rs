@@ -1274,6 +1274,14 @@ pub(crate) fn run_preflight_for(opts: &ShipOptions, native: NativeBuild) -> Resu
         Some(difference) => eprintln!("[scion ship] {difference}"),
         None => {}
     }
+    // Also for a bundle that Gradle makes and for one from the cache: it is the program that says whether the bundle is good.
+    let is_bundle = opts.platform == ShipPlatform::Android && opts.android_format == AndroidFormat::Aab;
+    if let Some(unpinned) = crate::bundletool::find().ok().filter(|_| is_bundle).and_then(|tool| tool.unpinned()) {
+        if !policy.blocks() {
+            eprintln!("[scion ship] {unpinned}");
+        }
+        store_blockers.push(format!("{unpinned}. A build for a store takes only that one: unset {}", crate::bundletool::PATH_VAR));
+    }
     if !cargo_audit.clean {
         // Without what an advisory run says it did about it.
         let said = &cargo_audit.detail;
@@ -2191,13 +2199,15 @@ pub fn run_ship(opts: &ShipOptions) -> Result<ShipReport, String> {
         }
         adapter_notes = adapters.notes;
     }
+    // Before anything is built, and before it is uploaded.
+    let made_with = made_with(&opts.project_root)?;
     let preflight = run_preflight(opts)?;
     let mut report = match opts.platform {
         ShipPlatform::Ios => ship_ios(opts, preflight),
         ShipPlatform::Android => ship_android(opts, preflight),
     }?;
     report.notes.extend(adapter_notes);
-    report.notes.extend(made_with(&opts.project_root)?);
+    report.notes.extend(made_with);
     Ok(report)
 }
 
@@ -2873,9 +2883,6 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
         AndroidFormat::Aab if !adapters.needs_gradle() => Some(crate::bundletool::find()?),
         _ => None,
     };
-    if let Some(said) = bundletool.as_ref().map(|tool| tool.allowed(preflight.policy.blocks())).transpose()?.flatten() {
-        eprintln!("[scion ship] {said}");
-    }
     let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
 
     let runner_dex = crate::android_package::runner_dex(&opts.project_root)?;

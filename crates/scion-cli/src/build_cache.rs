@@ -274,7 +274,8 @@ pub(crate) fn cargo_home(env: EnvLookup<'_>) -> PathBuf {
 
 /// Every Cargo config file that applies to `project_root` with its contents, closest first.
 pub(crate) fn cargo_configs(project_root: &Path, env: EnvLookup<'_>) -> Vec<(PathBuf, String)> {
-    let root = std::path::absolute(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    // Cargo goes up from where the directory is, and not from where a link to it is.
+    let root = project_root.canonicalize().or_else(|_| std::path::absolute(project_root)).unwrap_or_else(|_| project_root.to_path_buf());
     root.ancestors()
         .map(|dir| dir.join(".cargo"))
         .chain([cargo_home(env)])

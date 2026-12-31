@@ -1,17 +1,13 @@
 # What a command loads, and what holds it
 
-> **31 December 2026.** A fourth independent reading asked whether every sentence here is true. What Scion fetches is held, as the first table
-> says. What this page says about **files of the app's own repository** is a help for whoever reads a pull request, and no protection from somebody
-> who hides something: a path written as a template, a name in upper case or a submodule gets around it today. That, and five sentences that say a
-> little too much, are being corrected.
-
-**The promise.** What Scion fetches for a build is held to a checksum that somebody has committed to a repository: crates, Swift packages,
-Maven libraries, Gradle and its plugins. So are the Android platforms, the build tools and, on a Mac, the NDK, which you install. The first
-table says how. **What else you install yourself is named and not held:** Rust, Xcode, the JDK, and the NDK on Linux and Windows. The second
-table has them. Scion itself is what your app's `scion.lock` says, or no build for a store takes it.
+**The promise.** What Scion fetches for a build is held to a checksum or a commit that somebody has committed to a repository: crates, Swift
+packages, Maven libraries, Gradle and its plugins. So are the Android platforms, the build tools and, on a Mac, the NDK, which you install. The
+first table says how. **What else you install yourself is named and not held:** Rust, Xcode, the JDK, and the NDK on Linux and Windows. The
+second table has them.
 
 **It does not cover a stranger's pull request.** Whoever may change the files of an app can have a build run their code: that is what a build
-script is. Files that change what is built *with* are easy to miss in a diff, so those are refused or named (below). Read the rest like code.
+script is. Scion refuses or names some files that change what is built *with* (below). That is a help for whoever reads the request, and no
+protection from somebody who hides something: nobody can search a repository to the end. Read such files like code.
 
 **Make releases where no such request was ever built.** What a build runs can write to the home of the account it runs in: to
 `~/.cargo`, to `~/.scion/cache` with the packages that the next release takes from it, and to the checksums beside them. No check inside that
@@ -25,15 +21,15 @@ is in one and not in the other fails it, and so does a Cargo that could change a
 
 | What | Who loads it | Held to | Committed in | In the code |
 |---|---|---|---|---|
-| Crates | Cargo, in every build, check and audit of an app | the SHA-256 of each in `Cargo.lock`; every build passes `--locked`, and only `scion lock` and what adds a crate for you change the file | the app | `crates/scion-cli/src/lockfile.rs` cargo |
+| Crates | Cargo, in every build, check and audit of an app | the SHA-256 of each in `Cargo.lock`, and for a crate from a Git repository its commit; every build passes `--locked`, and only `scion lock` and what adds a crate for you change the file | the app | `crates/scion-cli/src/lockfile.rs` cargo |
 | Crates that a feature on the command line brings (`scion/hot-reload`) | Cargo | the same: Scion compares them with `Cargo.lock` before it builds, because Cargo does not | the app | `crates/scion-cli/src/lockfile.rs` cargo |
 | Crates in a directory of your repository (`cargo vendor`) | nobody: they are there | your repository; `Cargo.lock` does not hold what is in them. The report names the directory, and a change in it is another package | the app | |
-| Scion itself | you: a checkout that the app names by its path | the commit and a SHA-256 over its files in `scion.lock`. A build for a store refuses another; `scion dev` says so in a line; `scion lock` takes it over and shows the commits | the app | |
+| Scion itself, as the app takes it | you: a checkout that the app names by its path, also in `[patch]` | a SHA-256 over its files in `scion.lock`, without those that Git ignores; the commit beside it is for people. `scion ship` refuses another for a store, and so does an archive in Xcode where `scion` is in `~/.cargo/bin`; `scion dev` says it in a line; `scion lock` takes it over and shows the commits | the app | |
 | Swift packages, and what they pull in | Xcode | one commit each in `Package.resolved` | the app | `crates/scion-cli/src/xcode/packages.rs` xcodebuild |
 | Maven libraries, and what they pull in | Gradle | the SHA-256 of every file in `verification-metadata.xml` | the app | `crates/scion-cli/src/gradle.rs` gradle |
 | The Android Gradle plugin, Kotlin, `aapt2` | Gradle | the SHA-256 of 549 files, for macOS, Linux and Windows | `crates/scion-cli/bundled/android-gradle/toolchain.sha256` | `crates/scion-cli/src/gradle.rs` gradle |
 | Gradle | Scion, once | the SHA-256 of the archive before anything of it runs, and of the 639 files in it at every start | `crates/scion-cli/src/gradle.rs` | `crates/scion-cli/src/gradle.rs` gradle, `crates/scion-cli/src/gradle.rs` curl |
-| Android platforms and build tools, and on a Mac the compilers and the C library of the NDK | you, with `sdkmanager` or Android Studio; `scripts/setup/bootstrap.sh` | a SHA-256 over every file, compared before anything of it is used and again when a file changes. One version of each is used, whatever else is installed. Gradle may load none | `crates/scion-cli/bundled/android-sdk/packages.sha256` | `scripts/setup/bootstrap.sh` sdkmanager |
+| Android platforms and build tools, and on a Mac the compilers and the C library of the NDK | you, with `sdkmanager` or Android Studio; `scripts/setup/bootstrap.sh` | a SHA-256 over every file, compared before anything of it is used and again when a file changes. `scion` uses one version of each, whatever else is installed. Gradle may load none | `crates/scion-cli/bundled/android-sdk/packages.sha256` | `scripts/setup/bootstrap.sh` sdkmanager |
 | A plugin's pinned `.aar` or `.xcframework` | you | the SHA-256 beside its address, at every use | the plugin's `scion-plugin.toml` | |
 | An `.xcframework` in `[ios] xcframeworks` | you | the SHA-256 of its files, behind its path | the app's `scion.toml` | |
 | `bundletool` | you, with the command that `scion doctor` prints | the SHA-256 of the archive. `BUNDLETOOL_JAR` can name another for a test build, which says so; a build for a store refuses it | `crates/scion-cli/src/bundletool.rs` | `crates/scion-cli/src/bundletool.rs` curl |
@@ -49,9 +45,9 @@ These are checked by whoever publishes them, against data from the same place, o
 
 | What | Who loads it | What checks it | Where it ends up | In the code |
 |---|---|---|---|---|
-| Rust itself | you, with `rustup`; `bootstrap.sh`, and CI | rustup, against the manifest on static.rust-lang.org. For the releases in `crates/scion-cli/bundled/rust/releases.sha256` Scion compares the checksums that rustup noted when it installed with those, in every `scion ship`; the installed files it does not read. The report has the version, and says when a release is not on that list | in every app | `scripts/setup/bootstrap.sh` rustup, `.github/actions/scion-toolchain/action.yml` rustup, `.github/actions/scion-toolchain/action.yml` curl |
+| Rust itself | you, with `rustup`; `bootstrap.sh`, and CI | rustup, against the manifest on static.rust-lang.org. For the releases in `crates/scion-cli/bundled/rust/releases.sha256` Scion compares the checksums that rustup noted when it installed with those, in every `scion ship` but `--stage dev`; the installed files it does not read. The report has the version, and says when a release is not on that list | in every app | `scripts/setup/bootstrap.sh` rustup, `.github/actions/scion-toolchain/action.yml` rustup, `.github/actions/scion-toolchain/action.yml` curl |
 | The `scion` program | you, from a checkout with `cargo install` | nothing: a program cannot vouch for itself. Build it from the commit that `scion.lock` names | it makes every app; the framework in the app is held above | |
-| The Android NDK on Linux and Windows | you, with `sdkmanager` | `sdkmanager`, against a SHA-1 in Google's index. Only the version that Scion names is taken | its linker, compiler and C library, in every Android app | |
+| The Android NDK on Linux and Windows | you, with `sdkmanager` | `sdkmanager`, against a SHA-1 in Google's index. `scion` takes only the version that it names. `scripts/package-android-apk.sh`, which makes test packages of this repository, takes the newest there is, on a Mac too | its linker, compiler and C library, in every Android app | |
 | Xcode and its SDKs | you | Apple's signature | in every iOS app | |
 | `sdkmanager` itself | `bootstrap.sh` | the SHA-1 in Google's index, recorded in `scripts/setup/versions.env` | nowhere: it installs what is compared afterwards | `scripts/setup/bootstrap.sh` curl |
 | `adb`, the emulator and its image | you, with `sdkmanager`; `bootstrap.sh` | the same SHA-1 | nowhere: they talk to a device | `scripts/setup/bootstrap.sh` sdkmanager |
@@ -63,18 +59,17 @@ These are checked by whoever publishes them, against data from the same place, o
 
 ## Files of the app that decide what it is built with
 
-Scion looks at these before it starts the first Cargo, because one of them can name the Cargo.
+Every `scion` command looks at these before it starts a Cargo, because one of them can name the Cargo. So does the build phase of a project from
+`scion open ios`, where `scion` is in `~/.cargo/bin`.
 
 | File | |
 |---|---|
 | `rust-toolchain.toml` with a `path` | refused. A `channel` is named in the output and in the report |
 | `.cargo/config.toml` with `paths` or `include`, or with another source than a directory of the repository | refused. Your own, in `~/.cargo`, is yours |
-| a `target/`, whatever its name, or `.scion/ios/` that is in Git | refused: Cargo and Xcode would take it for their own work |
+| a `target/`, the directory that `target-dir` or `build-dir` names, or `.scion/ios/` that is in Git | refused: Cargo and Xcode would take it for their own work |
+| another compiler, linker, wrapper or runner, `rustflags`, and a variable in `[env]` | named. Nothing looks at the program |
 | an alias in `.cargo/config.toml` | has no effect on the audit of `scion ship`, which starts `cargo-audit` itself |
-| a source that includes a file from outside its iOS adapter | refused, by the list that the compiler writes of what it read |
-
-Another compiler, linker or `rustc-wrapper` in `.cargo/config.toml` is named, and nothing here looks at the program. Nor does it look into a
-build script.
+| a source that includes a file from outside its iOS adapter | refused when `scion` compiles it and in `scion ship`, by the list that the compiler writes of what it read. Xcode's window does not look: neither Run nor Archive |
 
 ## What it does not say
 
@@ -95,6 +90,7 @@ build script.
 | `Cargo.lock does not have what a Cargo.toml … asks for` | `scion lock` in the app, look at the lines with `+`, commit both files |
 | `… is not in the Android SDK` | the `sdkmanager` command it prints |
 | `… is not what Google released` | remove that directory and install the package again |
+| `Scion is not at …` | put a checkout of Scion there, or change the path in the file that it names |
 | `the framework at … is …, and scion.lock names …` | `scion lock` in the app, look at the commits it lists, commit `scion.lock`. Or check out the one that it names |
 | `… names a toolchain by its path` | write `channel = "1.98.1"` instead |
 | `… has paths`, `… crates from …` | `[patch]` in `Cargo.toml`, or `cargo vendor` into the repository |

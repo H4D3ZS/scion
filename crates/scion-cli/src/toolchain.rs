@@ -666,7 +666,7 @@ mod tests {
         assert!(missing("[build]\nrustc-wrapper = \"sccache\"\n", None).is_empty());
         assert!(missing("[build]\nrustc-wrapper = \"tools/wrap\"\n", None).is_empty());
         let from_config = missing("[build]\nrustc-wrapper = \"kache\"\n", None);
-        assert_eq!(from_config, [(config.display().to_string(), "kache".to_string())]);
+        assert_eq!(from_config, [(config.canonicalize().expect("config").display().to_string(), "kache".to_string())]);
         // The environment outranks the config file, and an empty value turns the wrapper off.
         let off = missing("[build]\nrustc-wrapper = \"kache\"\n", Some(("RUSTC_WRAPPER", "")));
         assert!(off.is_empty());

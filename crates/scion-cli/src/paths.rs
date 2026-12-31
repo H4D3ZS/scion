@@ -89,18 +89,6 @@ pub fn find_android_sdk() -> Option<PathBuf> {
     None
 }
 
-/// Resolves the highest versioned subdirectory under `parent` (e.g., `ndk/`).
-pub fn latest_subdir(parent: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(parent).ok()?;
-    let mut dirs: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    dirs.pop()
-}
-
 /// Resolves `adb` inside the Android SDK or on `PATH`.
 pub fn find_adb() -> Option<PathBuf> {
     find_android_sdk()

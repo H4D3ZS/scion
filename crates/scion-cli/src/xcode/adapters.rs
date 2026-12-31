@@ -1058,6 +1058,8 @@ int main(void) {
             fs::write(other.path().join(file.file_name().unwrap()), text.replace("battery_state call", "battery_health call")).unwrap();
         }
         adapters.halves[0].files = Sources::find(other.path()).unwrap();
+        // A source from elsewhere than its directory is refused.
+        adapters.halves[0].dir = other.path().to_path_buf();
         let gap = build(&adapters.compile(CATALYST).unwrap());
         let said = run_app(&gap.path().join("probe"), &["battery_state: ", "keep_awake: passed", "watch_power_state: passed event 1"]);
         assert!(said.contains("battery_state: unsupported (method_missing)") && said.contains("keep_awake: passed on=true"), "{said}");

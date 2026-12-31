@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::android_sdk;
 use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::paths::{
-    find_android_sdk, find_javac, find_tool_in_path, jdk_starts, jdk_tools, latest_subdir,
+    find_android_sdk, find_javac, find_tool_in_path, jdk_starts, jdk_tools,
 };
 use crate::ship::{ShipOptions, ShipPlatform, store_checks};
 use crate::toolchain::{ToolchainFacts, is_fork, toolchain_checks};
@@ -446,13 +446,6 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
 
     if let Some(sdk_dir) = sdk {
         // The one version that Scion builds with, and every file of it as Google released it.
-        let held = |name: &str, found: Result<std::path::PathBuf, String>, package: &str| DoctorCheck {
-            name: format!("android:{name}"),
-            ok: found.is_ok(),
-            optional: false,
-            fix: found.is_err().then(|| android_sdk::install(package)),
-            detail: found.map_or_else(|why| why, |path| path.display().to_string()),
-        };
         for tool in ["aapt2", "d8", "zipalign", "apksigner"] {
             checks.push(held(tool, android_sdk::tool(&sdk_dir, tool), &android_sdk::build_tools()));
         }
@@ -492,21 +485,7 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
             },
         });
 
-        let ndk = latest_subdir(&sdk_dir.join("ndk"));
-        checks.push(DoctorCheck {
-            name: "android:ndk".to_string(),
-            ok: ndk.is_some(),
-            optional: false,
-            detail: ndk
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "Android NDK not installed".to_string()),
-            fix: if ndk.is_some() {
-                None
-            } else {
-                Some(android_sdk::install(android_sdk::NDK))
-            },
-        });
+        checks.push(ndk(&sdk_dir));
     }
 
     // 5. Optional release / cloud shipping tools (`scion ship`)
@@ -565,6 +544,21 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
     checks
 }
 
+/// A part of the Android SDK that a build takes, asked for as the build does it.
+fn held(name: &str, found: Result<std::path::PathBuf, String>, package: &str) -> DoctorCheck {
+    DoctorCheck {
+        name: format!("android:{name}"),
+        ok: found.is_ok(),
+        optional: false,
+        fix: found.is_err().then(|| android_sdk::install(package)),
+        detail: found.map_or_else(|why| why, |path| path.display().to_string()),
+    }
+}
+
+fn ndk(sdk: &std::path::Path) -> DoctorCheck {
+    held("ndk", android_sdk::ndk_linker(sdk, "arm64-v8a"), android_sdk::NDK)
+}
+
 #[cfg(test)]
 mod build_health_tests {
     use super::*;
@@ -574,6 +568,16 @@ mod build_health_tests {
         let dir = std::env::temp_dir().join(format!("scion_doctor_{}_{name}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         dir
+    }
+
+    /// It took any version, and the build then refused it.
+    #[test]
+    fn the_doctor_asks_for_the_ndk_that_a_build_takes() {
+        let sdk = temp("ndk");
+        fs::create_dir_all(sdk.join("ndk/99.0.1/toolchains")).unwrap();
+        let check = ndk(&sdk);
+        fs::remove_dir_all(&sdk).ok();
+        assert!(!check.ok && check.fix.as_deref() == Some("sdkmanager \"ndk;30.0.16248370\""), "{check:?}");
     }
 
     #[test]

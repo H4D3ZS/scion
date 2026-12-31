@@ -1,7 +1,8 @@
 //! With which Scion an app is built. An app takes the framework from a directory, and `Cargo.lock` has no checksum of what
 //! lies in one: a build used whatever was there. So the app's `scion.lock` names the commit of that checkout and a digest of
 //! its files. A build for a store takes no other, `scion dev` says when it is another, and `scion lock` takes it over and shows
-//! what came in between.
+//! what came in between. The files decide; the commit is for people. A Scion inside the app's own repository has the commit of
+//! the app, which is another one as soon as `scion.lock` is committed.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -19,7 +20,7 @@ const PARTS: [&str; 6] = ["crates", "plugins", "templates", "Cargo.toml", "Cargo
 pub struct Framework {
     /// Empty for a checkout that Git knows nothing of.
     pub commit: String,
-    /// Of every file in [`PARTS`] as it lies there, with the changes that no commit has.
+    /// Of every file in [`PARTS`] as it lies there, with the changes that no commit has, and without what Git ignores.
     pub tree: String,
 }
 
@@ -101,7 +102,7 @@ fn find(root: &Path) -> Result<Option<Found>, String> {
 pub fn difference(root: &Path) -> Result<Option<String>, String> {
     let Some(found) = find(root)? else { return Ok(None) };
     Ok(match &found.locked {
-        Some(locked) if *locked == found.now => None,
+        Some(locked) if locked.tree == found.now.tree => None,
         Some(locked) => Some(format!(
             "the framework at {} is {}, and {LOCK} names {}: `scion lock` takes this one over and shows what changed",
             found.checkout.display(),
@@ -110,6 +111,43 @@ pub fn difference(root: &Path) -> Result<Option<String>, String> {
         )),
         None => Some(format!("{LOCK} does not say which framework this app is built with: `scion lock` writes it, commit it")),
     })
+}
+
+/// The paths that the manifests of the app at `root`, and the `[patch]` of its Cargo configuration, take packages from: the keys
+/// that lead to each, the file, and the directory.
+fn paths(root: &Path) -> Vec<(Vec<String>, PathBuf, PathBuf)> {
+    let workspace = crate::fingerprint::workspace_root(root);
+    let manifests = [root.join("Cargo.toml"), workspace.join("Cargo.toml")].into_iter().map(|file| (file.parent().map(Path::to_path_buf), file));
+    let manifests = manifests.filter_map(|(dir, file)| Some((dir?, fs::read_to_string(&file).ok()?, file)));
+    let configs = crate::build_cache::cargo_configs(root, &|key| std::env::var_os(key)).into_iter();
+    let configs = configs.filter_map(|(file, text)| Some((file.ancestors().nth(2)?.to_path_buf(), text, file)));
+    let mut found = Vec::new();
+    for (dir, text, file) in manifests.chain(configs) {
+        // A file that is not understood here is one that Cargo has something to say about.
+        let entries = crate::repository::entries(&text).unwrap_or_default().into_iter();
+        // `[lib] path` is a file.
+        found.extend(entries.filter(|(keys, _)| keys.len() > 2 && keys.last().is_some_and(|key| key == "path")).map(|(keys, value)| (keys, file.clone(), dir.join(value))));
+    }
+    found
+}
+
+/// The framework that a `[patch]` of the app at `root` puts in the place of another. `cargo metadata` does not name it.
+pub(crate) fn patched(root: &Path) -> Option<PathBuf> {
+    paths(root).into_iter().filter(|(keys, ..)| keys[0] == "patch").find_map(|(_, _, dir)| {
+        let checkout = dir.ancestors().nth(2)?;
+        checkout.join("crates/scion-core").is_dir().then(|| checkout.to_path_buf())
+    })
+}
+
+/// What to do on a computer where the framework is not at the path that the app names. Cargo says it in ten lines, and not this.
+pub fn missing(root: &Path) -> Option<String> {
+    let is_of_scion = |dir: &Path| {
+        let name = dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("scion"));
+        name && dir.parent().and_then(Path::file_name).is_some_and(|name| name == "crates")
+    };
+    let (_, file, dir) = paths(root).into_iter().find(|(_, _, dir)| is_of_scion(dir) && !dir.exists())?;
+    let checkout = dir.ancestors().nth(2)?;
+    Some(format!("Scion is not at {}: put its checkout there, or change this path in {}", checkout.display(), file.display()))
 }
 
 /// What a report says of it: the commit, and the digest of the files.
@@ -127,7 +165,7 @@ pub fn take_over(root: &Path) -> Result<String, String> {
     /// More commits are counted and not listed.
     const SHOWN: usize = 20;
     let Some(found) = find(root)? else { return Ok(String::new()) };
-    if found.locked.as_ref() == Some(&found.now) {
+    if found.locked.as_ref().is_some_and(|locked| locked.tree == found.now.tree) {
         return Ok(String::new());
     }
     fs::write(&found.lock, found.now.render()).map_err(|e| format!("cannot write {}: {e}", found.lock.display()))?;
@@ -202,10 +240,47 @@ mod tests {
         assert!(said.contains("the framework was ") && said.contains(" a second one\n") && !said.contains("the first"), "{said}");
         assert_eq!(difference(&app), Ok(None));
 
+        // The framework in the repository of the app: committing what `scion lock` wrote makes another commit.
+        write("both/scion/crates/scion-core/Cargo.toml", "[package]\nname = \"scion-core\"\nversion = \"0.1.0\"\n[workspace]\n");
+        write("both/scion/crates/scion-core/src/lib.rs", "");
+        write("both/app/Cargo.toml", &fs::read_to_string(app.join("Cargo.toml")).unwrap());
+        write("both/app/src/lib.rs", "");
+        let both = dir.path().join("both");
+        git(&both, &["init", "-q"]);
+        for message in ["the first", "with its lock"] {
+            git(&both, &["add", "-A"]);
+            git(&both, &["commit", "-qm", message]);
+            take_over(&both.join("app")).unwrap();
+        }
+        git(&both, &["commit", "--allow-empty", "-qm", "another"]);
+        assert_eq!((difference(&both.join("app")), take_over(&both.join("app"))), (Ok(None), Ok(String::new())));
+
+        // By a path in `[patch]`, in either file that can have one.
+        let plain = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[workspace]\n";
+        let patch = "[patch.crates-io]\nscion-core = { path = \"../scion/crates/scion-core\" }\n";
+        for (manifest, config) in [(format!("{plain}{patch}"), ""), (plain.to_string(), patch)] {
+            let _ = fs::remove_file(app.join(LOCK));
+            write("app/Cargo.toml", &manifest);
+            write("app/.cargo/config.toml", config);
+            assert!(difference(&app).unwrap().unwrap().contains("does not say which framework"), "{manifest} {config}");
+        }
+
         // An app inside the framework is a part of it.
         write("scion/crates/demo/Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[workspace]\n[dependencies]\nscion-core = { path = \"../scion-core\" }\n");
         write("scion/crates/demo/src/lib.rs", "");
         assert_eq!(difference(&scion.join("crates/demo")), Ok(None));
+    }
+
+    /// On the second computer, and on a server.
+    #[test]
+    fn a_framework_that_is_not_there_is_said_in_a_line() {
+        let dir = TempDirGuard::new("framework_missing").unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[workspace]\n[workspace.dependencies]\nscion = { package = \"scion-framework\", path = \"/nowhere/scion/crates/scion\" }\n").unwrap();
+        let said = missing(dir.path()).unwrap();
+        assert!(said.starts_with("Scion is not at /nowhere/scion: put its checkout there, or change this path in ") && !said.contains('\n'), "{said}");
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scion");
+        fs::write(dir.path().join("Cargo.toml"), format!("[dependencies]\nscion = {{ path = {:?} }}\n[lib]\npath = \"crates/scion-none\"\n", here.display().to_string())).unwrap();
+        assert_eq!(missing(dir.path()), None);
     }
 
     /// Without Git it is held by its files.

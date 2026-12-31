@@ -1153,6 +1153,23 @@ mod cli {
         );
     }
 
+    /// With `--upload` the comparison came after the upload.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn another_rust_than_the_release_stops_a_ship_before_it_begins() {
+        let sandbox = Sandbox::new();
+        let wrong = "[pkg.rustc.target.aarch64-apple-darwin]\nxz_hash = \"00\"\n[pkg.rustc.target.x86_64-apple-darwin]\nxz_hash = \"00\"\n";
+        sandbox.write("rust/lib/rustlib/multirust-channel-manifest.toml", wrong);
+        let real = scion_cli::paths::find_tool_in_path("rustc").unwrap();
+        let script = format!("case \"$*\" in -V) echo 'rustc 1.98.1 (x)' ;; '--print sysroot') echo '{}' ;; *) exec '{}' \"$@\" ;; esac", sandbox.0.join("rust").display(), real.display());
+        sandbox.tool("rustc", &script);
+        sandbox.tool("xcrun", "exit 1");
+        sandbox.audit_finds(false);
+        let said = sandbox.failure(&["ship", "--platform", "ios", "--upload", "--static-only", "--out-dir", "../out"]);
+        assert!(said.contains("the installed Rust 1.98.1 is not the release"), "{said}");
+        assert!(!sandbox.log().contains("altool") && !sandbox.log().contains("cargo-audit") && !sandbox.0.join("out").exists(), "{}", sandbox.log());
+    }
+
     /// The first production ship of a shell was held to the store checks, and every later one from the cache,
     /// the uploaded one too, was only told what they found.
     #[test]
@@ -1323,6 +1340,15 @@ mod cli {
         // A dry run says what the real one would do.
         let planned = android.ship("demo", &[&RELEASE[..], &["--dry-run"]].concat()).unwrap();
         assert_eq!(planned["preflight"]["policy"], "preview");
+        // Whoever makes the bundle, and wherever its shell comes from, another bundletool says nothing of it.
+        android.sandbox.write("other.jar", "another");
+        let bundle = ["ship", "--platform", "android", "--format", "aab", "--static-only", "--out-dir", "../out", "--package", "demo"];
+        let env = [("ANDROID_HOME", android.sdk.as_str()), ("SCION_ANDROID_KEYSTORE_PASS", "throwaway"), ("SCION_ANDROID_KEY_ALIAS", "key"), ("BUNDLETOOL_JAR", "../other.jar")];
+        for key in [&RELEASE[..], &POST_DEV] {
+            let out = android.sandbox.scion_with(&[&bundle[..], key].concat(), &env);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && said.contains("unset BUNDLETOOL_JAR"), "{key:?}: {said}");
+        }
         // A keystore that cannot be read is not taken for a debug one in silence.
         let said = android.ship("demo", &["--keystore", "../absent.jks"]).unwrap_err();
         assert!(said.contains("not known before the build"), "{said}");
@@ -2240,6 +2266,59 @@ mod cli {
         assert!(ios.join("build/libscion_app.a").is_file());
         let held = fs::read_to_string(held).unwrap();
         assert!(held.contains("\"held\"") && held.contains("build-native.sh"), "{held}");
+
+        // What Scion refuses stops this build too, and an archive takes no framework that nobody named.
+        let builds = |configuration: &str| {
+            let out = Command::new("/bin/sh")
+                .arg(ios.join("build-native.sh"))
+                .env("PATH", format!("{}:{path}", sandbox.0.join("bin").display()))
+                .env("HOME", sandbox.0.join("home"))
+                .env("SRCROOT", &ios)
+                .env("CONFIGURATION", configuration)
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("SCION_BUILD_LOCK_TOKEN")
+                .output()
+                .unwrap();
+            (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+        };
+        let manifest = fs::read_to_string(sandbox.app().join("Cargo.toml")).unwrap();
+        let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scion-core").canonicalize().unwrap();
+        sandbox.write("app/Cargo.toml", format!("{manifest}\n[patch.crates-io]\nscion-core = {{ path = {:?} }}\n", core.display().to_string()));
+        let (archived, said) = builds("Release");
+        assert!(!archived && said.contains("error: scion.lock does not say which framework"), "{said}");
+        let (built, said) = builds("Debug");
+        assert!(built && said.contains("warning: scion.lock does not say which framework"), "{said}");
+        sandbox.write("app/rust-toolchain.toml", "[toolchain]\npath = \"tc\"\n");
+        let before = sandbox.log().matches("cargo rustc").count();
+        let (built, said) = builds("Debug");
+        assert!(!built && said.contains("error: ") && said.contains("names a toolchain by its path"), "{said}");
+        assert_eq!(sandbox.log().matches("cargo rustc").count(), before, "no Cargo compiled");
+    }
+
+    /// The planted Cargo of such a file ran for a command that was not on a list, and for a path behind an option.
+    #[test]
+    fn every_command_looks_at_the_repository_first() {
+        let sandbox = Sandbox::new();
+        sandbox.write("app/rust-toolchain.toml", "[toolchain]\npath = \"tc\"\n");
+        sandbox.tool("cargo", "exit 1");
+        for args in [&["doctor"][..], &["storage", "status"], &["phonycode", "build"], &["check", "--static-only"], &["lock"], &["gc"]] {
+            assert!(sandbox.failure(args).contains("names a toolchain by its path"), "{args:?}");
+        }
+        let app = sandbox.app().display().to_string();
+        for args in [&["check", "--strict", &app][..], &["check", &app, "--static-only"], &["doctor", "--dir", &app]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_scion")).args(args).current_dir(&sandbox.0).output().unwrap();
+            assert!(String::from_utf8_lossy(&out.stderr).contains("names a toolchain by its path"), "{args:?}");
+        }
+        assert_eq!(sandbox.log(), "", "no Cargo was started");
+
+        // On another computer the path to the framework leads nowhere, and Cargo says that in ten lines.
+        fs::remove_file(sandbox.app().join("rust-toolchain.toml")).unwrap();
+        let manifest = fs::read_to_string(sandbox.app().join("Cargo.toml")).unwrap();
+        sandbox.write("app/Cargo.toml", format!("{manifest}\n[dependencies]\nscion = {{ package = \"scion-framework\", path = \"/nowhere/scion/crates/scion\" }}\n"));
+        for args in [&["check", "--static-only"][..], &["dev", "--once"], &["lock"]] {
+            let said = sandbox.failure(args);
+            assert!(said.starts_with("error: Scion is not at /nowhere/scion: ") && said.lines().count() == 1, "{args:?}: {said}");
+        }
     }
 
     #[test]

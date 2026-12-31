@@ -62,12 +62,14 @@ fn dispatch() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // A script that asks can tell a no from a `scion` that does not know the question.
+    let refused = if args[0] == "lock" && has_flag(&args, "--check") { ExitCode::from(3) } else { ExitCode::FAILURE };
     if let Err(err) = look_at_the_repository(&args) {
         if args[0] == "verify" {
             println!("{}", serde_json::json!({ "passed": false, "error": err }));
         }
         eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+        return refused;
     }
 
     if args[0] == "storage" && args.get(1).is_some_and(|sub| sub == "guard") {
@@ -105,7 +107,7 @@ fn dispatch() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
-                ExitCode::FAILURE
+                refused
             }
         },
         "add" => match scion_cli::sdk_modules::run(&args[1..]) {
@@ -156,23 +158,29 @@ fn dispatch() -> ExitCode {
     }
 }
 
-/// Before a command starts the first Cargo in an app: a file there can name the Cargo. `scion dev` also says when the framework is
-/// not the one that the app names.
+/// Before any command starts the first Cargo: a file in the app can name the Cargo. A command that builds also says what else such a
+/// file decides, and when the framework is not there. `scion dev` says when it is not the one that the app names.
 fn look_at_the_repository(args: &[String]) -> Result<(), String> {
     let builds = ["ai", "bench", "build", "check", "deploy", "dev", "go", "lock", "mcp", "open", "ota", "plugin", "run", "ship", "verify", "web"];
-    if !builds.contains(&args[0].as_str()) {
-        return Ok(());
-    }
-    let named = flag_value(args, "--dir").or_else(|| flag_value(args, "--root")).map(PathBuf::from);
-    let path = args.get(1).filter(|path| args[0] == "check" && !path.starts_with('-')).map(PathBuf::from);
-    let root = named.or(path).unwrap_or_else(|| PathBuf::from("."));
-    for note in scion_cli::repository::look(&root)?.notes {
-        eprintln!("[scion {}] {note}", args[0]);
-    }
-    if args[0] == "dev"
-        && let Some(difference) = scion_cli::framework_lock::difference(&root)?
-    {
-        eprintln!("[scion dev] {difference}");
+    let named = flag_value(args, "--dir").or_else(|| flag_value(args, "--root")).map_or_else(|| PathBuf::from("."), PathBuf::from);
+    // `scion check <path>`, wherever the path stands among its options.
+    let operands = scion_cli::help::operands(args).ok().flatten().unwrap_or_default().into_iter().map(PathBuf::from).filter(|it| it.is_dir());
+    for root in std::iter::once(named).chain(operands) {
+        let decided = scion_cli::repository::look(&root)?;
+        if !builds.contains(&args[0].as_str()) {
+            continue;
+        }
+        for note in decided.notes {
+            eprintln!("[scion {}] {note}", args[0]);
+        }
+        if let Some(missing) = scion_cli::framework_lock::missing(&root) {
+            return Err(missing);
+        }
+        if args[0] == "dev"
+            && let Some(difference) = scion_cli::framework_lock::difference(&root)?
+        {
+            eprintln!("[scion dev] {difference}");
+        }
     }
     Ok(())
 }
@@ -221,9 +229,12 @@ COMMANDS:
                                         adds crates for its layers: standard has the rules (domain),
                                         enterprise also ports and stores (app-core, infra-device),
                                         fullstack also a server (backend, api-contract, infra-api)
-    lock [--dir <app>]                  Bring Cargo.lock along with a Cargo.toml that was changed by hand,
+    lock [--dir <app>] [--check [--store]]
+                                        Bring Cargo.lock along with a Cargo.toml that was changed by hand,
                                         and show what comes in. Take over the framework as it is now, in
-                                        scion.lock, and show its commits. No build changes either file
+                                        scion.lock, and show its commits. No build changes either file.
+                                        --check changes nothing and says whether the framework is another
+                                        one; with --store that is an error
     add <module...> | add --list        Enable native SDK modules (push, camera, photos, audio,
                                         biometrics, location, secure-store, sqlite, ...): writes the
                                         [sdk] block in scion.toml and reports the Cargo features,
