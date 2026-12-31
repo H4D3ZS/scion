@@ -70,7 +70,7 @@ cargo run -q -p scion-cli --bin scion -- dev --once --platform android --dir cra
 navigation=$(sh settings get secure navigation_mode | tr -d '\r')
 sh cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural >/dev/null
 sh settings put global enable_back_animation 1
-trap 'sh cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.$([ "$navigation" = 2 ] && echo gestural || echo threebutton) >/dev/null' EXIT
+trap 'sh settings put system user_rotation 0; sh cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.$([ "$navigation" = 2 ] && echo gestural || echo threebutton) >/dev/null' EXIT
 
 page Zoom; at=$(where "A pattern"); shot zoom-0
 if [ -n "$touch" ] && [ -n "$at" ]; then
@@ -84,16 +84,30 @@ fi
 if [ -n "$at" ]; then
   # One command each would leave too long between the taps.
   sh "input tap $at & sleep 0.12; input tap $at; wait"; sleep 1; look zoom-5 "two and a half times as large after a double tap"
+  sees "Taps: 0"; check "a double tap is no tap" $?
+  sh input tap $at; sees "Taps: 1"; check "one tap is told once" $?
+fi
+# A picture that is large when the phone is turned stays in sight, and nothing beside it.
+if [ -n "$at" ]; then
+  sh settings put system accelerometer_rotation 0; sh settings put system user_rotation 1; sleep 2; look zoom-6 "turned: the picture fills its place"
+  sh settings put system user_rotation 0; sleep 2
 fi
 
 page Reorder; sees "First: Kyoto 1, Lisbon 2, Oaxaca 3"; check "forty rows in their order" $?
 from=$(where "Kyoto 1"); to=$(where "Hanoi 5")
 sh input draganddrop $from $to 1500; sleep 1
 sees "First: Lisbon 2, Oaxaca 3"; r=$?; shot reorder; check "a row that was held goes where it is dragged" $r
-from=$(where "Porto 6"); sh input swipe $from "${from% *}" $((${from#* } - 500)) 300; sleep 1
-[ -z "$(where "Oaxaca 3\"")" ] || sees "First: Lisbon 2, Oaxaca 3"; check "a finger that does not wait scrolls the list" $?
+# The first "Open" is that of the first row. A finger that rests on it lifts the row, and the button is not pressed.
+from=$(where 'text="Open"'); to=$(where "Tromsø 4")
+sh input draganddrop $from $to 1500; sleep 1
+sees "First: Oaxaca 3, Tromsø 4, Lisbon 2"; r=$?; shot reorder-button; check "a row is lifted by its button too" $r
+[ -z "$(where "Opened: L")" ]; check "and the button was not pressed" $?
+sh input tap $(where 'text="Open"'); sees "Opened: Oaxaca 3"; check "a tap on it presses it" $?
+from=$(where "Porto 6"); edge=$(bounds "Lisbon 8" | awk '{print int(($1+$3)/2), $4}')
+sh input motionevent DOWN $from; sleep 1; sh input motionevent MOVE $edge; sleep 3; sh input motionevent MOVE $edge; sh input motionevent UP $edge; sleep 2
+look reorder-edge "the list has scrolled, and every row is in its place with no gap"
 
-page Grow; before=$(bounds "The card"); tap "The card"; sleep 0.5; look grow-1 "half way: the picture is cropped and not squeezed"
+page Grow; before=$(bounds "The card"); tap "The card"; sleep 0.5; look grow-1 "half way: the picture is cropped to its place and not squeezed, the switch is on, the mark 40 points beside its place"
 sleep 3; after=$(bounds "The card"); [ -n "$after" ] && [ "$before" != "$after" ]; check "the card has grown" $?
 
 page Counter; tap "One more"; sleep 0.1; look counter-1 "the old figure rolls out as the new one comes"
@@ -108,7 +122,7 @@ sh input motionevent DOWN 1 $middle
 for part in 1 2 3 4 5 6 7 8; do at=$((width * part * 6 / 100)); sh input motionevent MOVE $at $((middle + part * 10)); done
 look cards-2 "the page is a card under the finger, at $at, and the places are seen behind it"
 sh input motionevent MOVE $((at / 8)) $middle; sh input motionevent MOVE 2 $middle; sh input motionevent CANCEL 2 $middle
-sleep 1; sees "Drag from the left edge"; r=$?; look cards-3 "given up: the page is back in its place"; check "a gesture given up leaves the page" $r
+sleep 1; sees "Drag from the left edge"; r=$?; look cards-3 "given up: the page is back in its place, and was seen all the way"; check "a gesture given up leaves the page" $r
 sh input swipe 1 $middle $((width * 7 / 10)) $middle 400; sleep 0.1; look cards-4 "the page goes into its card"
 sleep 1; [ "$(bounds "Lisbon 2")" = "$card" ]; r=$?; look cards-5 "the card is there, whole"; check "the page has gone back into its card" $r
 sh pidof $app >/dev/null; check "and the app is still open" $?
