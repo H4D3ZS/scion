@@ -137,6 +137,59 @@ back one bit off and taken for somebody else's by the new check: Travel's own te
 
 **Two tests that showed nothing.** The 1,500 random lives made all their secrets on one line. That is a loop, a loop is never written down, and so
 the test passed whatever became of the secrets. The planted fault said so: a tree that is built again and forgets its secrets was not found. With
-a line for each it is found, and without the fault no life writes a secret down. A private field that is filled before it is shown had no test.
+a line for each it is found. What the lives show is this and no more: **a field that the framework holds to be secret is not written down**. A
+second reading found two ways in which a field that the app had marked is not held to be one, see below. A private field that is filled before it
+is shown had no test.
 `scripts/restoration-point-android.sh` said "as it was" when the screen could not be read after the start: the dump fails with exit 0 and the one
 from before was read again. Shown with a stand-in for `adb`, and corrected; on an emulator it has not run.
+
+# Part three: a second reading
+
+**State.** The checks of the reading have passed, headless on a Mac, apart from the three named below. Of what was corrected after that run: only the
+compiler has seen these corrections in part, and no test has run on them.
+
+1 January 2027. Another reader, who knew neither text, found nine critical points and proved eight. **Part two was not ready.** The worst: after a
+switch to dark the digits of a PIN stood in clear in the field for the recipient, when the form had one field more by then; and a tax number in a
+box marked `.private()` was written to the disk, because the field was built after the box was marked. `runtime.rs` had promised that a box marks
+each field in it. The reader's own random lives, with thirteen kinds of secret field, wrote no secret down apart from that, and a control showed
+that they can: the same signals from the same lines, unmarked, were all there.
+
+The lesson under most of it is one: the framework guessed where a value belongs. **It comes back only where that is certain now**: the same line of
+the app, as many of that line as before, the same one of them, and the same start. Everywhere else the screen starts afresh, `started_afresh` says
+so, and a debug build says which screen and why.
+
+**Cost.** Not measured yet. What will be measured is the repair of C1 to C9 and M1 to M6 as a whole, at two sizes, 2,000 and 8,000 rows, against
+the commit it was branched from: how the growth changed. Which part of the repair did it is not measured. (The reader had named a search through
+all children for each new one, `scope/hooks.rs:96` as it was. It is gone, and a list does not compare each of its keys with every other one where
+they are numbers or text.)
+
+**A third search that walks everything, and it is this work's own.** `signal.rs:389` at `63af52ea`, found by whoever measures. When one line makes
+several signals, each new one looks through all signals of its screen for one that was given something. Part two brought it in. It is not the
+search of `hooks.rs` in another dress, and the repair has it still. **Open.**
+
+**C6, a sign-out in a process without a screen.** Can an app reach `signed_out()` without `Person` ever having been installed? **Yes.** `Person`
+was installed in two places, and both ran only when a screen was built. A push or a background task starts the process without one, its handler
+finds the session ended, and the next start was given the last person's drafts. The function that an app gets, from `scion` and from its prelude,
+is the platform's now and brings `Person` along, in every process and however it was started. The half in the core, which knows no platform, names
+what it could not do. The test starts a process for each part of the story and installs nothing. Against the reader's check two things are
+changed, the function that is called and the folder of the `Person`; its assertion, `given.is_none()`, is untouched.
+
+The reader's own C6 check describes a process that never installs `Person`, so any change to it would make it test something else. It calls the
+core's half with a `Person` in a folder of its own, which no app can have. It is no part of the suite; it lies with the reading, with the reason.
+The hosts install `Person` at their start as well, which another workstream adds: that is for whoever calls the core's half.
+
+**Pictures after a sign-out without a screen: open.** What an app has loaded is named for deletion only when a screen is built. After a sign-out in
+a process that a push has started, what Mia loaded is still on the disk. This is a leak of its own, of the same shape as C6, and neither C6 nor C7
+closes it: C6 is the mark of the screens, C7 the pictures of an app that has a screen.
+
+**C7, cookies and pictures.** iOS: *compiled; not executed on a device, the reason being the swap* of the Simulator for the emulator. Android: *not
+executed* yet.
+
+**Three checks of the reading that ask for what cannot be.** They are not in the suite; they lie with the reading, each with its reason.
+
+| Check | It asks for | What happens |
+|---|---|---|
+| `p1` (C6) | the core's half, with a `Person` nobody installed, makes the mark worthless | see C6 above |
+| `q1` (C9) | the server has 99, nobody is asked, and the queue sends **once** | 99, and nobody is asked. **Two** sends: the reader's own proposal, which was followed, is to send again what had been sent, and then the correction on top |
+| `q1c` (C9) | the payments add up to 25 | 20 had been paid before the user made it 25, so the server can no longer have that sum. 20 is paid once, and the correction waits for the user as `Held::Made`, which carries both: "20 was paid. Your change to 25 was not made." |
+

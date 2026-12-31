@@ -37,7 +37,7 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
   changed since, a choice whose option is gone, another build of the app. `cx.started_afresh()` tells you, so that you can say it.
 - A value has the line of your code that made its signal for a name. So **rows need `cx.keyed`**: a signal made in a `for` has the same line for
   each row, nobody can say which row of today it belongs to, and the screen starts afresh. A helper that makes signals needs `#[track_caller]`.
-- What starts from a suggestion that moves, such as today, starts from something else the next time: `cx.restores_over(date, today)`. A signal that
+- What starts from a suggestion that moves, such as today, starts from something else the next time: `cx.restores_over(date)`. A signal that
   starts from another restored one is worked out from it again: `cx.never_restores(page)`.
 - A choice of `select_picker`, `radio_group` and the segmented control comes back as what was chosen, not as its number.
 - **A setting that you store when its switch is turned** is right where you stored it: `cx.never_restores(signal)`.
@@ -76,6 +76,8 @@ for left in signed_out().left {    // then this, on the UI thread, in the one pl
   stop. The registration is ended by a later start then, and until that a push for the last person can still come. Have the server forget the
   token first, and name whom each push is for: [NOTIFICATIONS.md](NOTIFICATIONS.md#whom-a-push-is-for).
 - Somebody else can come without a sign-out: the sign-in ran out, and another person signs in. Compare, and call it then too.
+- **It is good in every process**, also in one that a push or a background task has started and that builds no screen. Take it from the prelude or from
+  `scion::signed_out`; the one in `scion_core` is half of it, and says so in `left`.
 - Never ignore `left`. It names what is still there and why.
 - **One document for each account**, in a place of its own: `app_data_path(&format!("people/{id}"))`, with an id that is no name and no address. A document
   for everybody shows the first account to the second.
