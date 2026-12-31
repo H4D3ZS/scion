@@ -197,7 +197,7 @@ fn mia_leaves_and_ben_comes(folder: &Path) {
     assert_eq!(screen(&rt), Screen::Order(42));
     let mut left_by_mia = rt.snapshot_state(|_| None);
     let person = Person::of_this_app();
-    assert!(person.mark(&mut left_by_mia) && person.left(&left_by_mia));
+    assert!(person.mark(&mut left_by_mia) && person.is_theirs(&left_by_mia));
     // Her sign-in runs out, and she taps another of her orders: it waits behind the sign-in.
     rt.enter(|| Router::<Screen>::from_runtime(&rt).pop());
     settle(&mut rt);
@@ -235,7 +235,7 @@ fn mia_leaves_and_ben_comes(folder: &Path) {
     assert!(push::unfinished().is_empty() && !answers.join("mia-1.json").exists());
     assert!(!group.join("shown").exists() && app_group::received().unwrap().is_empty() && !shared.exists());
     assert!(transfers::running().is_empty());
-    assert!(!person.left(&left_by_mia), "the system gives her screens to Ben, and they are not used");
+    assert!(!person.is_theirs(&left_by_mia), "the system gives her screens to Ben, and they are not used");
     // The file comes after all, from a system that was slow to hear.
     transfers::dispatch(&hers, State::Done { status: 200, file: None });
     assert!(events.lock().unwrap().is_empty());

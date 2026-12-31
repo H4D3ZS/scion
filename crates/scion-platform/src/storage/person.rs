@@ -56,10 +56,17 @@ impl Person {
         self.read().map(|mark| state.insert(KEY, mark)).is_some()
     }
 
+    /// Whether `state` was left by the person who uses the app now. It says nothing about whether a start has used it,
+    /// so a host takes [`Self::take`]; this is for whoever only asks whose it is.
+    #[must_use]
+    pub fn is_theirs(&self, state: &StateSnapshot) -> bool {
+        self.read().is_some_and(|mark| state.get(KEY) == Some(mark.as_str()))
+    }
+
     /// `state`, if it was left by the person who uses the app now and no start has used it. From here on one has.
     #[must_use]
     pub fn take(&self, state: StateSnapshot) -> Option<StateSnapshot> {
-        self.read().filter(|mark| state.get(KEY) == Some(mark.as_str()))?;
+        self.is_theirs(&state).then_some(())?;
         let mut hasher = DefaultHasher::new();
         hasher.write(&state.to_bytes());
         let name = format!("{:016x}", hasher.finish());
