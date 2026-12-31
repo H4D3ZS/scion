@@ -40,6 +40,18 @@ struct Owned {
     name: RefCell<Option<String>>,
     /// What was kept of it by an earlier process, until its hooks and its children ask.
     saved: RefCell<Option<SavedScope>>,
+    /// A screen comes back whole or not at all.
+    is_screen: Cell<bool>,
+    /// Its builder is running.
+    is_building: Cell<bool>,
+    /// Something of it could not be given back.
+    is_refused: Cell<bool>,
+    /// It was left with something that did not come back.
+    starts_afresh: Cell<bool>,
+    /// What was saved of it had screens in it.
+    is_around_screens: Cell<bool>,
+    /// Whether it may be written down, asked each time.
+    is_written: RefCell<Option<Rc<dyn Fn() -> bool>>>,
 }
 
 /// What an ended scope hands over to be disposed.
@@ -114,7 +126,72 @@ impl Scope {
 
     /// Leaves what was saved of this scope for it and its children to find.
     pub(crate) fn expect(&self, saved: SavedScope) {
+        self.0.starts_afresh.set(saved.starts_afresh);
+        self.0.is_around_screens.set(saved.has_screens());
         self.0.saved.replace(Some(saved));
+    }
+
+    /// Makes it a screen, which is written down only while `is_written` says so.
+    pub(crate) fn set_screen(&self, is_written: Rc<dyn Fn() -> bool>) {
+        self.0.is_screen.set(true);
+        self.0.is_written.replace(Some(is_written));
+    }
+
+    pub(crate) fn is_screen(&self) -> bool {
+        self.0.is_screen.get()
+    }
+
+    pub(crate) fn is_written(&self) -> bool {
+        let is_written = self.0.is_written.borrow().clone();
+        is_written.is_none_or(|is_written| is_written())
+    }
+
+    pub(crate) fn set_building(&self, is_building: bool) {
+        self.0.is_building.set(is_building);
+    }
+
+    /// Something saved does not fit here any more. The screen around it is refused as a whole while it is being built,
+    /// and so is an app without screens, whose `root` is one; what is built later, such as the form in a sheet, is
+    /// refused by itself.
+    pub(crate) fn refuse(&self, root: &Self) {
+        let mut at = Some(self.clone());
+        while let Some(scope) = at.filter(|scope| scope.0.is_building.get()) {
+            let is_root = Rc::ptr_eq(&scope.0, &root.0);
+            if scope.is_screen() || is_root && !root.is_around_screens() {
+                scope.0.is_refused.set(true);
+                return;
+            }
+            at = scope.0.around.borrow().0.upgrade().map(Self);
+        }
+        self.0.is_refused.set(true);
+    }
+
+    pub(crate) fn is_refused(&self) -> bool {
+        self.0.is_refused.get()
+    }
+
+    /// Forgets everything that was saved of it, and says that there was something.
+    pub(crate) fn start_afresh(&self) {
+        self.0.saved.take();
+        self.0.is_refused.set(false);
+        self.0.starts_afresh.set(true);
+    }
+
+    /// Whether it, or a scope around it up to its screen, started afresh.
+    pub(crate) fn started_afresh(&self) -> bool {
+        let mut at = Some(self.clone());
+        while let Some(scope) = at {
+            if scope.0.starts_afresh.get() || scope.is_screen() {
+                return scope.0.starts_afresh.get();
+            }
+            at = scope.0.around.borrow().0.upgrade().map(Self);
+        }
+        false
+    }
+
+    /// Whether what was saved of it had screens: then its own values are independent of each other.
+    pub(crate) fn is_around_screens(&self) -> bool {
+        self.0.is_around_screens.get()
     }
 
     /// Takes what was saved of the signal that the hook at `place` made.

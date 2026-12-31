@@ -456,6 +456,7 @@ fn menu<'a>(
 // ---- Controls in a row ----
 
 /// A [`select_picker`] the platform draws: `label`, and a button that opens the list of `options`.
+#[track_caller]
 pub fn native_select_picker<'a>(
     cx: &'a mut UiContext<'_>,
     label: impl Into<String>,
@@ -474,6 +475,7 @@ pub fn native_select_picker<'a>(
 ///
 /// Where the host has none, the row opens the month of [`calendar_picker`] instead. A day the user
 /// picks outside `range` becomes the nearest one in it.
+#[track_caller]
 pub fn native_date_picker<'a>(
     cx: &'a mut UiContext<'_>,
     label: impl Into<String>,
@@ -517,6 +519,7 @@ pub fn native_time_picker<'a>(
 ///
 /// It takes no marked days; for those use
 /// [`calendar_picker_marked`](crate::controls::calendar_picker_marked).
+#[track_caller]
 pub fn native_calendar_picker<'a>(
     cx: &'a mut UiContext<'_>,
     label: impl Into<String>,
@@ -685,7 +688,7 @@ impl SegmentedControl<'_> {
 
 /// One item for each of `options`, of which `selected` is the current one.
 fn choice_parts(cx: &mut UiContext<'_>, options: &[&str], selected: Signal<usize>) {
-    cx.restores(selected);
+    crate::controls::restores_choice(cx, selected, options.iter().copied());
     for (i, option) in options.iter().enumerate() {
         item_part(cx, *option, "")
             .reactive(move |patch| patch.set_a11y_state(A11yState::selected(selected.get() == i)))

@@ -8,8 +8,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
 use objc2_ui_kit::{
     UISearchTextField, UITextBorderStyle, UITextField, UITextFieldViewMode,
-    UIKeyboardType, UITextAutocapitalizationType, UITextAutocorrectionType, UITextContentTypeEmailAddress,
-    UITextContentTypeFamilyName, UITextContentTypeFullStreetAddress, UITextContentTypeGivenName,
+    UIKeyboardType, UITextAutocapitalizationType, UITextAutocorrectionType, UITextContentTypeCreditCardNumber, UITextContentTypeEmailAddress,     UITextContentTypeFamilyName, UITextContentTypeFullStreetAddress, UITextContentTypeGivenName,
     UITextContentTypeName, UITextContentTypeNewPassword, UITextContentTypeOneTimeCode, UITextContentTypePassword,
     UITextContentTypePostalCode, UITextContentTypeTelephoneNumber, UITextContentTypeURL, UITextContentTypeUsername,
     UITextSmartDashesType, UITextSmartQuotesType, UITextSpellCheckingType, UIView,
@@ -66,11 +65,13 @@ fn set_content(field: &UIView, content: Option<&NSString>) {
     }
 }
 
-/// UIKit's name for `content`. Every one of them is older than the oldest system the host runs on.
-fn content_type(content: TextContent) -> &'static NSString {
+/// UIKit's name for `content`. Every one of them is older than the oldest system the host runs on, except
+/// `UITextContentTypeCreditCardSecurityCode`: that is of iOS 17, and an app that names it does not start on iOS 15. So
+/// the system offers nothing there.
+fn content_type(content: TextContent) -> Option<&'static NSString> {
     // SAFETY: immutable strings of UIKit's.
     unsafe {
-        match content {
+        Some(match content {
             TextContent::Name => UITextContentTypeName,
             TextContent::GivenName => UITextContentTypeGivenName,
             TextContent::FamilyName => UITextContentTypeFamilyName,
@@ -83,7 +84,9 @@ fn content_type(content: TextContent) -> &'static NSString {
             TextContent::OneTimeCode => UITextContentTypeOneTimeCode,
             TextContent::StreetAddress => UITextContentTypeFullStreetAddress,
             TextContent::PostalCode => UITextContentTypePostalCode,
-        }
+            TextContent::CardNumber => UITextContentTypeCreditCardNumber,
+            TextContent::CardSecurityCode => return None,
+        })
     }
 }
 
@@ -136,7 +139,7 @@ impl IosMounter {
         set_trait(field, sel!(setSpellCheckingType:), checks.0);
         set_trait(field, sel!(setSmartQuotesType:), quotes.0);
         set_trait(field, sel!(setSmartDashesType:), dashes.0);
-        set_content(field, entry.content.map(content_type));
+        set_content(field, entry.content.and_then(content_type));
         if field.isFirstResponder() {
             // The keyboard that is up was made for what the field was.
             field.reloadInputViews();

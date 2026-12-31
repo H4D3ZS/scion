@@ -357,6 +357,22 @@ pub fn otp_pin_input<'a>(
     .max_width(56.0 * digits as f32 + theme.s * (digits as f32 - 1.0))
 }
 
+/// Has a choice come back as what was chosen and not as its number: the list may have another option in front by then,
+/// and an app that pays would pay from another account. It comes back when an option says the same, wherever it stands
+/// now, and when no other one does.
+pub(crate) fn restores_choice(cx: &UiContext<'_>, selected: Signal<usize>, options: impl IntoIterator<Item = impl Into<String>>) {
+    let options: Rc<[String]> = options.into_iter().map(Into::into).collect();
+    let now = Rc::clone(&options);
+    cx.restores_as(
+        selected,
+        move |index| options.get(*index).cloned().unwrap_or_else(|| format!("no option {index}")),
+        move |chosen| {
+            let mut same = (0..now.len()).filter(|index| now[*index] == chosen);
+            same.next().filter(|_| same.next().is_none())
+        },
+    );
+}
+
 /// A vertical radio group bound to `selected` (index into `options`).
 pub fn radio_group<'a>(
     cx: &'a mut UiContext<'_>,
@@ -364,7 +380,7 @@ pub fn radio_group<'a>(
     selected: Signal<usize>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
-    cx.restores(selected);
+    restores_choice(cx, selected, options.iter().copied());
     let options: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
     cx.vstack(move |cx| {
         for (i, label) in options.into_iter().enumerate() {
@@ -423,6 +439,7 @@ pub fn radio_group<'a>(
 
 /// A disclosure select: a row showing `label` and the current option; tapping expands an
 /// inline option list (checkmark on the selected one) that collapses on choice.
+#[track_caller]
 pub fn select_picker<'a>(
     cx: &'a mut UiContext<'_>,
     label: impl Into<String>,
@@ -430,7 +447,7 @@ pub fn select_picker<'a>(
     selected: Signal<usize>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
-    cx.restores(selected);
+    restores_choice(cx, selected, options.iter().copied());
     let label = label.into();
     let options: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
     let expanded = cx.create_signal(false);
@@ -672,6 +689,7 @@ pub(crate) fn day_chip<'a>(
 
 /// A date row (label + formatted value + chevron) that expands an inline two-week strip of
 /// day chips starting at `from`.
+#[track_caller]
 pub fn date_picker_row<'a>(
     cx: &'a mut UiContext<'_>,
     label: impl Into<String>,
@@ -964,6 +982,7 @@ pub fn time_picker<'a>(
 
 /// Full 7-column month grid calendar picker with previous/next month navigation, weekday headers
 /// (`Mo`..`Su`), today highlight, and accessible selected state (`A11yState::selected`).
+#[track_caller]
 pub fn calendar_picker<'a>(
     cx: &'a mut UiContext<'_>,
     selected: Signal<CalendarDate>,
@@ -980,6 +999,7 @@ const NARROW_DAY: &str = "justify:seven days of 44 pt do not fit beside each oth
 
 /// A month grid that also marks days, with a dot under the number: the days a bill falls on, the
 /// days something is booked. `marked` is asked for every day drawn, including as the month moves.
+#[track_caller]
 pub fn calendar_picker_marked<'a>(
     cx: &'a mut UiContext<'_>,
     selected: Signal<CalendarDate>,
@@ -989,9 +1009,16 @@ pub fn calendar_picker_marked<'a>(
 ) -> NodeBuilder<'a> {
     cx.restores(selected);
     let marked: Rc<dyn Fn(CalendarDate) -> bool> = Rc::new(marked);
-    let initial = selected.get_untracked();
-    let month_anchor = cx.use_state(CalendarDate::new(initial.year, initial.month, 1));
-    cx.restores(month_anchor);
+    // The month somebody turned to. Until then it is the one that is chosen, so it starts from the same thing in every
+    // process.
+    let turned_to = cx.use_state(None::<CalendarDate>);
+    cx.restores(turned_to);
+    let month = move || {
+        turned_to.get().unwrap_or_else(|| {
+            let chosen = selected.get();
+            CalendarDate::new(chosen.year, chosen.month, 1)
+        })
+    };
     // What the picker's own padding leaves of the page or the pane it is in.
     let days = Fit::of(cx.viewport()).within_padding(theme.s).room();
     let is_narrow = days < 7.0 * theme.min_hit;
@@ -1000,7 +1027,7 @@ pub fn calendar_picker_marked<'a>(
         // The month, and the buttons to the one before and after it. The buttons go below a long name at large type.
         cx.hstack(move |cx| {
             cx.reactive_text(move || {
-                let m = month_anchor.get();
+                let m = month();
                 format!("{} {}", m.month_name(), m.year)
             })
             .a11y_role(A11yRole::Header)
@@ -1022,7 +1049,7 @@ pub fn calendar_picker_marked<'a>(
                     .align_items(Align::Center)
                     .justify_content(Justify::Center)
                     .haptic(HapticStyle::Light)
-                    .on_tap(move || month_anchor.update(|m| *m = m.add_months(months)));
+                    .on_tap(move || turned_to.set(Some(month().add_months(months))));
                 }
             });
         })
@@ -1047,14 +1074,14 @@ pub fn calendar_picker_marked<'a>(
         .flex_wrap(false)
         .width(Dimension::Percent(100.0));
 
-        // 6 fixed week rows (42 cells), reactively updated when `month_anchor` changes.
+        // 6 fixed week rows (42 cells), reactively updated when the month changes.
         for week in 0..6usize {
             let week_marked = Rc::clone(&marked);
             cx.hstack(move |cx| {
                 for dow in 0..7usize {
                     let slot = (week * 7 + dow) as i32;
                     let cell_date = move || -> Option<CalendarDate> {
-                        let first = month_anchor.get();
+                        let first = month();
                         let offset = i32::from(first.weekday());
                         let day_idx = slot - offset + 1;
                         if day_idx >= 1 && day_idx <= i32::from(first.month_len()) {

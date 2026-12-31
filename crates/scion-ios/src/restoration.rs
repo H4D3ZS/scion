@@ -3,7 +3,8 @@
 //! UIKit asks a scene that leaves the screen for an activity, keeps it with the scene's session, and gives it back
 //! when the scene connects again: after the system ended the app, and after a restart of the phone. It drops it
 //! with the session when the user closes the app in the app switcher, who then wants to start afresh. So nothing here
-//! decides how old is too old, and nothing is left in the app's own files.
+//! decides how old is too old. iOS keeps it in the app's container, in `Library/Saved Application State`, protected as
+//! the files of an app are and not encrypted beyond that: no secret may be in it.
 
 use std::cell::RefCell;
 
@@ -51,26 +52,26 @@ pub(crate) fn activity() -> Option<Retained<NSUserActivity>> {
     Some(activity)
 }
 
-/// Takes what `session` was left with, for [`give`]. Returns the activity it was in.
+/// Takes what `session` was left with, for [`give`].
 ///
-/// The session has none while the app is being built, and gets it back with [`UISceneSession::setStateRestorationActivity`]
-/// once it is: an app that cannot be built from it starts afresh the next time, not into the same crash.
-pub(crate) fn take(session: &UISceneSession) -> Option<Retained<NSUserActivity>> {
-    let activity = session.stateRestorationActivity()?;
+/// The session has none from then on, until UIKit asks for [`activity`] when the app next leaves the screen. An app
+/// that ends itself while it is built from it, or by what the user does next, starts afresh the time after, and not
+/// into the same crash for ever.
+pub(crate) fn take(session: &UISceneSession) {
+    let Some(activity) = session.stateRestorationActivity() else { return };
     if activity.activityType().to_string() != ACTIVITY || starts_on_purpose() {
-        return None;
+        return;
     }
-    let data = activity.userInfo()?.objectForKey(&NSString::from_str(STATE))?.downcast::<NSData>().ok()?;
-    // Cut short or from another version of the framework, it is no state.
-    let state = StateSnapshot::from_bytes(&data.to_vec()).ok()?;
-    // Somebody signed out since, and the app was ended before it left the screen again.
-    if !Person::of_this_app().left(&state) {
-        session.setStateRestorationActivity(None);
-        return None;
-    }
-    LEFT.with(|left| left.replace(Some(state)));
     session.setStateRestorationActivity(None);
-    Some(activity)
+    // Somebody may have signed out since, and the app was ended before it left the screen again.
+    let left = state_in(&activity).filter(|state| Person::of_this_app().left(state));
+    LEFT.with(|cell| cell.replace(left));
+}
+
+/// The state in `activity`. Cut short or from another version of the framework, it is none.
+fn state_in(activity: &NSUserActivity) -> Option<StateSnapshot> {
+    let data = activity.userInfo()?.objectForKey(&NSString::from_str(STATE))?.downcast::<NSData>().ok()?;
+    StateSnapshot::from_bytes(&data.to_vec()).ok()
 }
 
 /// Whether the scene that is connecting was brought back.

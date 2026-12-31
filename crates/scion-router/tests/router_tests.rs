@@ -581,3 +581,118 @@ fn what_is_open_over_a_closed_gate_comes_back_over_the_same_gate_only() {
     let (rt, router) = brought_back(SavedRoute::Gone);
     assert_eq!(rt.enter(|| (router.current(), router.depth())), (SavedRoute::Gone, 1), "a lock, where there was a sign-up");
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Page {
+    Home,
+    News,
+    Account,
+    Order(u32),
+    /// Its id is a secret, and nothing makes it again from it.
+    Reset(String),
+    /// It could be made again, and says that it must not.
+    Pay(u32),
+}
+
+impl Route for Page {
+    fn route_id(&self) -> String {
+        match self {
+            Self::Home => "home".into(),
+            Self::News => "news".into(),
+            Self::Account => "account".into(),
+            Self::Order(n) => format!("order/{n}"),
+            Self::Reset(token) => format!("reset/{token}"),
+            Self::Pay(n) => format!("pay/{n}"),
+        }
+    }
+    fn from_route_id(id: &str) -> Option<Self> {
+        let number = |prefix: &str| id.strip_prefix(prefix)?.parse().ok();
+        match id {
+            "home" => Some(Self::Home),
+            "news" => Some(Self::News),
+            "account" => Some(Self::Account),
+            _ => number("order/").map(Self::Order).or_else(|| number("pay/").map(Self::Pay)),
+        }
+    }
+    fn comes_back(&self) -> bool {
+        !matches!(self, Self::Pay(_))
+    }
+}
+
+fn brought_back(rt: Runtime, tabs: Vec<Page>) -> (Runtime, Router<Page>, String) {
+    let saved = rt.snapshot_state(|_| None);
+    let text = String::from_utf8_lossy(&saved.to_bytes()).into_owned();
+    drop(rt);
+    let mut rt = Runtime::new();
+    rt.restore_state(&saved);
+    let router = Router::with_tabs(&rt, tabs);
+    (rt, router, text)
+}
+
+/// Tabs were matched by their position, so an update that adds one gave the new tab the root of another.
+#[test]
+fn a_tab_is_found_by_what_it_is_and_not_by_its_place() {
+    let rt = Runtime::new();
+    let router = Router::with_tabs(&rt, vec![Page::Home, Page::Account]);
+    rt.enter(|| {
+        router.switch_tab(1);
+        router.push(Page::Order(7));
+    });
+    let (rt, router, _) = brought_back(rt, vec![Page::Home, Page::News, Page::Account]);
+    rt.enter(|| {
+        assert_eq!((router.active_tab(), router.current(), router.depth()), (2, Page::Order(7), 2));
+        router.switch_tab(1);
+        assert_eq!((router.current(), router.depth()), (Page::News, 1));
+    });
+    // And one that the app no longer has is left out, with the choice of it.
+    let (rt, router, _) = brought_back(rt, vec![Page::Account, Page::Home]);
+    rt.enter(|| {
+        assert_eq!((router.active_tab(), router.current()), (0, Page::Order(7)), "News is gone, so the app opens where it does");
+    });
+}
+
+#[test]
+fn a_route_that_must_not_come_back_is_not_written_and_takes_along_what_was_opened_from_it() {
+    for (route, id) in [(Page::Reset("tok_SECRET".into()), "tok_SECRET"), (Page::Pay(3), "pay/3")] {
+        let rt = Runtime::new();
+        let router = Router::with_tabs(&rt, vec![Page::Home]);
+        rt.enter(|| {
+            router.push(Page::Order(1));
+            router.push(route);
+            router.push(Page::Order(2));
+        });
+        let (rt, router, text) = brought_back(rt, vec![Page::Home]);
+        assert!(!text.contains(id) && !text.contains("order/2"), "{id} is on the disk");
+        assert_eq!(rt.enter(|| (router.current(), router.depth())), (Page::Order(1), 2));
+    }
+}
+
+/// Whoever waits for the answer is gone when the app comes back, so the user would choose and nothing would happen.
+#[test]
+fn a_screen_opened_for_a_result_stays_away_and_its_caller_comes_back() {
+    let rt = Runtime::new();
+    let router = Router::with_tabs(&rt, vec![Page::Home]);
+    rt.enter(|| {
+        router.push(Page::Order(1));
+        router.push_for_result::<u32>(Page::Account, |_| {});
+        router.push(Page::News);
+    });
+    let (rt, router, _) = brought_back(rt, vec![Page::Home]);
+    assert_eq!(rt.enter(|| (router.current(), router.depth())), (Page::Order(1), 2));
+}
+
+#[test]
+fn two_routers_of_the_same_routes_keep_their_own_stacks() {
+    let app = |rt: &Runtime| (Router::with_tabs(rt, vec![Page::Home]), Router::with_tabs(rt, vec![Page::News]));
+    let rt = Runtime::new();
+    let (left, right) = app(&rt);
+    rt.enter(|| {
+        left.push(Page::Order(1));
+        right.push(Page::Order(2));
+    });
+    let saved = rt.snapshot_state(|_| None);
+    let mut rt = Runtime::new();
+    rt.restore_state(&saved);
+    let (left, right) = app(&rt);
+    assert_eq!(rt.enter(|| (left.current(), right.current())), (Page::Order(1), Page::Order(2)));
+}

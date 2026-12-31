@@ -163,6 +163,8 @@ pub struct Runtime {
     persisted_stores: RefCell<Vec<PersistedStore>>,
     /// Saved stores that nobody has asked for yet.
     saved_stores: RefCell<BTreeMap<String, String>>,
+    /// What the last process could not keep.
+    left_out: Vec<String>,
     /// Where the scrollers of the screens that came back were, until the next layout.
     scroll_backs: ScrollBacks,
     /// Keyed signals and extras captured across hot reloads (`scion dev`).
@@ -214,6 +216,7 @@ impl Runtime {
     ) -> Self {
         install_default_store(&signals);
         install_default_store_registry(&stores);
+        signals.borrow().set_building(true);
         Self {
             nodes: SlotMap::with_key(),
             root: None,
@@ -253,6 +256,7 @@ impl Runtime {
             owned: Vec::new(),
             persisted_stores: RefCell::default(),
             saved_stores: RefCell::default(),
+            left_out: Vec::new(),
             scroll_backs: Vec::new(),
             #[cfg(any(debug_assertions, feature = "devtools"))]
             hot: RefCell::new(crate::hot::HotRegistry::default()),
@@ -784,12 +788,14 @@ impl Runtime {
     }
 
     /// Allocates a new `Copy` [`Signal<T>`] stored inside this runtime.
+    #[track_caller]
     pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
         self.create_keyed_signal(None, initial)
     }
 
     /// Creates a signal keyed for hot reload under the nearest user-tagged ancestor of `scope`.
     #[cfg_attr(not(any(debug_assertions, feature = "devtools")), allow(unused_variables))]
+    #[track_caller]
     fn create_keyed_signal<T: 'static>(&self, scope: Option<NodeId>, initial: T) -> Signal<T> {
         let signal = self.signals.create(initial);
         #[cfg(any(debug_assertions, feature = "devtools"))]
@@ -1428,10 +1434,6 @@ impl Runtime {
 
     fn remove_subtree_recursive(&mut self, id: NodeId) {
         self.executor.cancel_owned_by(id);
-        // The signal can outlive its field, and is no less of a secret then.
-        if let Some(binding) = self.text_bindings.get(&id).filter(|_| self.nodes.get(id).is_some_and(|node| node.is_secret)) {
-            self.signals.borrow_mut().keep_secret(binding.id());
-        }
         let children = self
             .nodes
             .get(id)
@@ -1655,6 +1657,7 @@ impl Runtime {
         self.install_requested_play_ends();
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
+        self.signals.borrow().set_building(false);
         if std::mem::take(&mut self.takes_over) {
             let root = self.signals.borrow().root_scope();
             self.dispose_leftovers(&root);
@@ -2269,6 +2272,7 @@ impl Runtime {
                 self.layout_dirty = true;
             }
             self.reactive_updaters.insert(id, updater);
+            self.note_secret(id);
         }
         if let Some(mut keyed) = keyed {
             keyed.sync(self, id);
@@ -2777,6 +2781,7 @@ impl<'a> UiContext<'a> {
     }
 
     /// Allocates a new `Copy` [`Signal<T>`] within the runtime.
+    #[track_caller]
     pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
         self.runtime.create_keyed_signal(self.current_parent, initial)
     }
@@ -2823,6 +2828,7 @@ impl<'a> UiContext<'a> {
     /// users.resolve(vec!["ada".into()]);
     /// assert_eq!(users.state_untracked(), QueryState::Ready(vec!["ada".to_string()]));
     /// ```
+    #[track_caller]
     pub fn use_query<T: Clone + 'static>(&mut self) -> crate::Query<T> {
         crate::Query::new(self.runtime)
     }
@@ -2903,6 +2909,7 @@ impl<'a> UiContext<'a> {
     ///     cx.reactive_text(move || format!("Count: {}", count.get()));
     /// });
     /// ```
+    #[track_caller]
     pub fn use_state<T: 'static>(&mut self, initial: T) -> Signal<T> {
         self.runtime.create_keyed_signal(self.current_parent, initial)
     }
@@ -2960,11 +2967,28 @@ impl<'a> UiContext<'a> {
         drop(replaced);
     }
 
-    /// Names the [`Self::keyed`] child that is being built, first thing in its builder, for one whose key has no text
-    /// of its own. What it kept is found by the name, so the name belongs to the child and not to its place.
+    /// Keeps `signal` out of what comes back with the screen, also when a control is bound to it. For what the app stores
+    /// itself, such as a setting that is written when its switch is turned: another device or a background task may have
+    /// changed it since, and what is stored is right. Call it right after the hook that made the signal.
+    pub fn never_restores<T: 'static>(&self, signal: Signal<T>) {
+        self.runtime.signals.borrow_mut().never_write(signal.id());
+    }
+
+    /// Whether this screen was left with something that did not come back, for the app to say so: a value it starts
+    /// from is another one now, or it was too much to keep. A screen comes back whole or not at all, so this one is as
+    /// new. Ask it while the screen is built.
+    #[must_use]
+    pub fn started_afresh(&self) -> bool {
+        self.runtime.signals.borrow().hook_scope().started_afresh()
+    }
+
+    /// Makes the [`Self::keyed`] child that is being built a screen, first thing in its builder: it comes back whole or
+    /// not at all. What it kept is found by `name`, so the name belongs to the child and not to its place. It is
+    /// written down only while `is_written` says so.
     #[doc(hidden)]
-    pub fn restore_key(&self, name: String) {
+    pub fn restore_screen(&self, name: String, is_written: impl Fn() -> bool + 'static) {
         if let Some(scope) = self.runtime.scope() {
+            scope.set_screen(Rc::new(is_written));
             scope.set_name(name);
         }
     }
@@ -3966,6 +3990,7 @@ impl<'a> NodeBuilder<'a> {
             node.note_masking();
             self.runtime.layout_dirty = true;
         }
+        self.runtime.note_secret(self.id);
         self
     }
 
@@ -4152,14 +4177,19 @@ impl<'a> NodeBuilder<'a> {
         self.edit_font_family(|existing| crate::text_traits::set_content(existing, content))
     }
 
-    /// Marks what this field holds as a secret that the user may see, such as the number of a card. It is not saved
-    /// with the screen when the app leaves it, and no tool repeats it. A field that masks its text, or whose
-    /// [`Self::content_type`] is a password or a code, is one already.
-    #[track_caller]
+    /// Marks what this field holds as a secret that the user may see, such as a tax number. It is not saved with the
+    /// screen when the app leaves it, and no tool repeats it. On a container it marks each field in it, so it can follow
+    /// a component that puts a label over its field. A field that masks its text, or whose [`Self::content_type`] is a
+    /// password, a code or a card, is one already.
     pub fn private(self) -> Self {
-        self.takes(Property::Entry);
-        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.is_secret = true;
+        let mut below = vec![self.id];
+        while let Some(id) = below.pop() {
+            let Some(node) = self.runtime.nodes.get_mut(id) else { continue };
+            below.extend(node.children.iter().copied());
+            if self.runtime.text_bindings.contains_key(&id) {
+                node.is_secret = true;
+                self.runtime.note_secret(id);
+            }
         }
         self
     }

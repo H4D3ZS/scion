@@ -181,17 +181,20 @@ pub struct Field {
     /// An error the application set itself, which outranks the rules.
     external: Signal<Option<String>>,
     rules: Signal<Rc<Vec<Rule>>>,
+    is_private: bool,
 }
 
 impl Field {
     /// A field starting at `initial` that has to meet `rules`.
     #[must_use]
+    #[track_caller]
     pub fn new(cx: &UiContext<'_>, initial: impl Into<String>, rules: Vec<Rule>) -> Self {
         let field = Self {
             value: cx.create_signal(initial.into()),
             showing: cx.create_signal(false),
             external: cx.create_signal(None),
             rules: cx.create_signal(Rc::new(rules)),
+            is_private: false,
         };
         // Also for a field that chips fill in, and with its error, if one was shown.
         cx.restores(field.value);
@@ -201,8 +204,34 @@ impl Field {
 
     /// A field with no rules, for a value that only needs storing.
     #[must_use]
+    #[track_caller]
     pub fn plain(cx: &UiContext<'_>, initial: impl Into<String>) -> Self {
         Self::new(cx, initial, Vec::new())
+    }
+
+    /// A field that starts empty, for a secret the user may see, such as a tax number. It is never saved with the
+    /// screen, and no tool repeats it. A password, a code and the number of a card are secrets already:
+    /// [`Self::mount_password`], [`Self::mount_for`].
+    ///
+    /// ```
+    /// use scion_ui::prelude::*;
+    /// let mut rt = Runtime::new();
+    /// rt.build(|cx| {
+    ///     let tax = Field::private(cx, vec![Rule::required("Your tax number")]);
+    ///     cx.screen(|cx| {
+    ///         tax.mount(cx, "Tax number", "", Theme::light());
+    ///     });
+    ///     tax.value.set("12/345/67890".into());
+    /// });
+    /// let saved = rt.snapshot_state(|_| None).to_bytes();
+    /// assert!(!String::from_utf8_lossy(&saved).contains("12/345/67890"));
+    /// ```
+    #[must_use]
+    #[track_caller]
+    pub fn private(cx: &UiContext<'_>, rules: Vec<Rule>) -> Self {
+        let field = Self::new(cx, "", rules);
+        cx.never_restores(field.value);
+        Self { is_private: true, ..field }
     }
 
     /// The first rule this field breaks, whether or not errors are being shown.
@@ -312,13 +341,16 @@ impl Field {
                 // belongs on a wrapper. Checked when the user leaves the field, not on every
                 // keystroke: a half-typed address is not yet a mistake.
                 let blur = Box::new(move || self.show_error());
-                match content {
+                let input = match content {
                     Some(content @ (TextContent::Password | TextContent::NewPassword)) => {
                         secure_input_control(cx, name, placeholder, self.value, theme, content, Some(blur))
                     }
                     _ => text_input_control(cx, name, placeholder, self.value, theme, content, Some(blur)),
                 }
                 .width(Dimension::Percent(100.0));
+                if self.is_private {
+                    input.private();
+                }
             },
         )
     }

@@ -64,14 +64,14 @@ fn a_half_filled_form_comes_back_without_its_secrets() {
     let first = form(&mut rt);
     first.name.set("Grace".into());
     first.password.set("hunter2".into());
-    first.code.set("4711".into());
-    first.card.set("4242".into());
+    first.code.set("code-4711".into());
+    first.card.set("card-4242".into());
     first.news.set(true);
     first.volume.set(0.8);
     first.computed.set(0.9);
     first.chosen.set(Some(7));
     let saved = String::from_utf8_lossy(&rt.snapshot_state(|_| None).to_bytes()).into_owned();
-    for secret in ["hunter2", "4711", "4242"] {
+    for secret in ["hunter2", "code-4711", "card-4242"] {
         assert!(!saved.contains(secret), "{secret} is on the disk");
     }
 
@@ -159,48 +159,214 @@ fn a_child_is_found_by_its_key_and_one_that_opens_later_finds_its_state_then() {
     assert_eq!((id, note.get_untracked()), (2, String::new()), "what the user closed came back");
 }
 
+/// The reader's case: a switch that was turned on elsewhere puts a field in front of the others. The amount went into the
+/// voucher, and the recipient into the amount.
 #[test]
-fn a_place_that_is_not_the_same_one_keeps_what_the_app_gave_it() {
-    let app = |rt: &mut Runtime, tasks: &[(&str, bool)], name: &str| {
-        let tasks: Vec<_> = tasks.iter().map(|(_, done)| *done).collect();
+fn a_field_in_front_moves_no_value_to_another_one() {
+    let app = |rt: &mut Runtime, with_voucher: bool| {
         let made = rt.build(|cx| {
-            let done: Vec<_> = tasks.into_iter().map(|done| cx.use_state(done)).collect();
-            let name = cx.use_state(name.to_owned());
+            let voucher = with_voucher.then(|| cx.use_state(String::new()));
+            let amount = cx.use_state(String::new());
+            let to = cx.use_state(String::new());
             cx.screen(|cx| {
-                for done in &done {
-                    cx.switch(*done);
+                for field in voucher.into_iter().chain([amount, to]) {
+                    cx.text_input(field);
                 }
-                cx.text_input(name);
             });
-            (done, name)
+            (voucher, amount, to)
         });
         rt.flush_mutations();
         made
     };
-    let first = || {
-        let mut rt = Runtime::new();
-        let (done, name) = app(&mut rt, &[("a", false), ("b", false)], "Trip");
-        done[1].set(true);
-        name.set("Trip to Oslo".into());
-        rt
+    let mut rt = Runtime::new();
+    let (_, amount, to) = app(&mut rt, false);
+    amount.set("50".into());
+    to.set("DE89 ADA".into());
+    let mut rt = killed(rt);
+    let (voucher, amount, to) = app(&mut rt, true);
+    let texts = [voucher.unwrap(), amount, to].map(Signal::get_untracked);
+    assert_eq!(texts, ["", "50", "DE89 ADA"]);
+}
+
+/// An amount for each person, made in a loop, and a note. One person went and another came.
+#[test]
+fn a_loop_gives_nothing_back_and_the_screen_starts_afresh() {
+    let app = |rt: &mut Runtime, people: &[&str]| {
+        let made = rt.build(|cx| {
+            let amounts: Vec<_> = people.iter().map(|_| cx.use_state(String::new())).collect();
+            let note = cx.use_state(String::new());
+            let rows = amounts.clone();
+            cx.screen(move |cx| {
+                for amount in rows {
+                    cx.text_input(amount);
+                }
+                cx.text_input(note);
+            });
+            (amounts, note)
+        });
+        rt.flush_mutations();
+        made
     };
-    let states = |(done, name): (Vec<Signal<bool>>, Signal<String>)| {
-        (done.iter().map(|done| done.get_untracked()).collect::<Vec<_>>(), name.get_untracked())
+    // From three to three, and from one to three: the second time the loop shows only when it is built again.
+    for before in [&["Ada", "Bob", "Cy"][..], &["Ada"]] {
+        let mut rt = Runtime::new();
+        let (amounts, note) = app(&mut rt, before);
+        amounts[0].set("500".into());
+        note.set("for the trip".into());
+        let mut rt = killed(rt);
+        let (amounts, note) = app(&mut rt, &["Bob", "Cy", "Dan"]);
+        assert!(amounts.iter().all(|amount| amount.get_untracked().is_empty()), "Ada's money is somebody else's");
+        assert_eq!(note.get_untracked(), "", "half of the form came back");
+        assert!(rt.started_afresh(), "and nobody was told");
+    }
+    // Rows that nobody touched cost nothing.
+    let mut rt = Runtime::new();
+    app(&mut rt, &["Ada", "Bob"]).1.set("for the trip".into());
+    let mut rt = killed(rt);
+    assert_eq!(app(&mut rt, &["Ada", "Bob"]).1.get_untracked(), "for the trip");
+    assert!(!rt.started_afresh());
+}
+
+/// What a screen was built with: its two fields, and whether it said that it starts afresh.
+type Built = Rc<RefCell<Vec<(u32, Signal<String>, Signal<String>, bool)>>>;
+
+/// Screens as a router makes them: a merchant, and in a part of its own a date that starts as `today`.
+fn screens(rt: &mut Runtime, open: &[u32], today: &str) -> (Signal<Vec<u32>>, Built) {
+    let built = Built::default();
+    let (out, today) = (Rc::clone(&built), today.to_owned());
+    let open = rt.build(|cx| {
+        let open = cx.use_state(open.to_vec());
+        cx.keyed(ContainerKind::ZStack, move || open.get(), move |cx, id: &u32| {
+            cx.restore_screen(format!("0.{id}"), || true);
+            let afresh = cx.started_afresh();
+            let merchant = cx.use_state(String::new());
+            let (out, today, id) = (Rc::clone(&out), today.clone(), *id);
+            cx.vstack(move |cx| {
+                cx.text_input(merchant);
+                cx.dynamic(ContainerKind::VStack, || 0_u32, move |cx, _| {
+                    let date = cx.use_state(today.clone());
+                    out.borrow_mut().push((id, merchant, date, afresh));
+                    cx.text_input(date)
+                });
+            })
+        });
+        open
+    });
+    rt.flush_mutations();
+    (open, built)
+}
+
+/// The date was chosen before midnight, and starts from another day now. Merchant and amount came back, and today's date.
+#[test]
+fn a_screen_comes_back_whole_or_not_at_all_and_says_so() {
+    let mut rt = Runtime::new();
+    let (_, built) = screens(&mut rt, &[1, 2], "12 December");
+    for (id, merchant, date, _) in &*built.borrow() {
+        merchant.set(format!("Blue Bottle {id}"));
+        if *id == 1 {
+            date.set("2 January".into());
+        }
+    }
+    let saved = rt.snapshot_state(|_| None);
+    drop(rt);
+    let last = |built: &Built, id: u32| {
+        let built = built.borrow();
+        let (_, merchant, date, afresh) = built.iter().rev().find(|screen| screen.0 == id).unwrap();
+        (merchant.get_untracked(), date.get_untracked(), *afresh)
     };
 
-    let mut rt = killed(first());
-    assert_eq!(states(app(&mut rt, &[("a", false), ("b", false)], "Trip")), (vec![false, true], "Trip to Oslo".into()));
-    // A task was added in between, so what comes after the list is not where it was. (Rows in a loop are counted, as
-    // hooks are. Give them a key, as `notes` does, when others can come between them.)
-    let mut rt = killed(first());
-    let (_, name) = app(&mut rt, &[("a", false), ("b", false), ("new", false)], "Trip");
-    assert_eq!(name.get_untracked(), "Trip");
-    // The second task was done on another phone, and undone here. It is done.
-    let mut rt = killed(first());
-    assert_eq!(states(app(&mut rt, &[("a", false), ("b", true)], "Trip")).0, [false, true]);
-    // The trip was renamed on another phone. The form starts from what it is called now.
-    let mut rt = killed(first());
-    assert_eq!(states(app(&mut rt, &[("a", false), ("b", false)], "Norway")), (vec![false, true], "Norway".into()));
+    let mut rt = Runtime::new();
+    rt.restore_state(&saved);
+    let (_, built) = screens(&mut rt, &[1, 2], "12 December");
+    assert_eq!(last(&built, 1), ("Blue Bottle 1".into(), "2 January".into(), false));
+    drop(rt);
+
+    let mut rt = Runtime::new();
+    rt.restore_state(&saved);
+    let (open, built) = screens(&mut rt, &[1], "13 December");
+    assert_eq!(last(&built, 1), (String::new(), "13 December".into(), true));
+    let fields = rt.nodes().filter(|(_, node)| node.kind == scion_core::WidgetKind::TextInput).count();
+    assert_eq!(fields, 2, "the first try is still there");
+    // The other screen started from nothing that changed, and is opened later.
+    open.set(vec![1, 2]);
+    rt.flush_mutations();
+    assert_eq!(last(&built, 2), ("Blue Bottle 2".into(), "13 December".into(), false));
+}
+
+/// Off at first, turned on and stored. A refresh in the background stored off again.
+#[test]
+fn a_setting_the_app_stores_is_what_is_stored() {
+    let stored = Rc::new(Cell::new(false));
+    let app = |rt: &mut Runtime| {
+        let (start, write) = (stored.get(), Rc::clone(&stored));
+        let on = rt.build(|cx| {
+            let on = cx.use_state(start);
+            cx.never_restores(on);
+            cx.switch(on);
+            cx.use_effect(move || write.set(on.get()));
+            on
+        });
+        rt.flush_mutations();
+        on
+    };
+    let mut rt = Runtime::new();
+    let on = app(&mut rt);
+    on.set(true);
+    rt.flush_mutations();
+    assert!(stored.get());
+    let mut rt = killed(rt);
+    stored.set(false);
+    assert!(!app(&mut rt).get_untracked() && !stored.get(), "the old one was put over it, and stored");
+}
+
+struct Cart;
+impl scion_core::Bloc for Cart {
+    type State = String;
+    type Event = ();
+    fn reduce(_: &mut String, (): ()) -> scion_core::Effect<()> {
+        scion_core::Effect::none()
+    }
+}
+
+/// Android ends an app that hands over more than a megabyte, whatever part of it is large.
+#[test]
+fn too_much_of_one_thing_costs_that_thing_and_the_app_hears_of_it() {
+    let app = |rt: &mut Runtime, text: usize| {
+        let cart = rt.create_store::<Cart>("x".repeat(text));
+        rt.persist_store("cart", cart, String::clone, |saved| Some(saved.to_owned()));
+        notes(rt, &[1, 2]).1
+    };
+    let mut rt = Runtime::new();
+    let made = app(&mut rt, 2_000_000);
+    made.borrow()[0].1.set("short".into());
+    let size = rt.snapshot_state(|_| None).to_bytes().len();
+    assert!(size < 1000, "{size} bytes");
+    let mut rt = killed(rt);
+    assert_eq!(rt.left_out(), ["cart"]);
+    assert_eq!(app(&mut rt, 1).borrow()[0].1.get_untracked(), "short");
+}
+
+/// A long text that was made short: what it started as does not count, and costs its neighbour nothing.
+#[test]
+fn what_a_long_text_started_as_is_not_written() {
+    let app = |rt: &mut Runtime| {
+        rt.build(|cx| {
+            let novel = cx.use_state("n".repeat(300_000));
+            let name = cx.use_state(String::new());
+            cx.screen(|cx| {
+                cx.rich_text_input(novel);
+                cx.text_input(name);
+            });
+            (novel, name)
+        })
+    };
+    let mut rt = Runtime::new();
+    let (novel, name) = app(&mut rt);
+    novel.set("short".into());
+    name.set("Ada".into());
+    let mut rt = killed(rt);
+    let (novel, name) = app(&mut rt);
+    assert_eq!((novel.get_untracked(), name.get_untracked()), ("short".into(), "Ada".into()));
 }
 
 /// A builder computes from what it has just made: a calendar opens at the month of the day that is chosen.

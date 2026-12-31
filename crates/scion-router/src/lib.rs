@@ -130,6 +130,11 @@ thread_local! {
     static PENDING_RESULTS: RefCell<HashMap<EntryId, ResultCallback>> = RefCell::new(HashMap::new());
 }
 
+/// Whether somebody waits for what the screen of `entry` answers ([`Router::push_for_result`]).
+fn waits_for_a_result(entry: EntryId) -> bool {
+    PENDING_RESULTS.with(|map| map.borrow().contains_key(&entry))
+}
+
 fn settle_dropped(dropped: &[EntryId], resolved: Option<(EntryId, Box<dyn Any>)>) {
     let mut resolved = resolved;
     for &id in dropped {
@@ -277,6 +282,15 @@ pub trait Route: Clone + PartialEq + Eq + 'static {
         Self::parse_deep_link(route_id)
     }
 
+    /// Whether this screen comes back after the system ended the app in the background. Its [`Self::route_id`] is then on
+    /// the disk of the phone, in plain text. `false` for one whose id is a secret, such as a link to set a new password,
+    /// and for one that must not be opened twice. What was opened from it stays away with it.
+    ///
+    /// A route that [`Self::from_route_id`] does not make again from its id, just as it was, is never written.
+    fn comes_back(&self) -> bool {
+        true
+    }
+
     /// Every screen of the app, so that `scion verify` can open each one: tab roots, pushed and modal
     /// routes, routes with parameters and the values to open them with, what someone signed out sees,
     /// and the empty, loading and error states. See [`RouteFixture`].
@@ -292,7 +306,8 @@ pub trait Route: Clone + PartialEq + Eq + 'static {
 /// Active native bottom sheet presentation state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SheetPresentation {
-    /// Stable identifier of the currently presented bottom sheet.
+    /// Stable identifier of the currently presented bottom sheet. It is saved with the screens, in plain text: a name
+    /// such as `"share"`, and no place for data.
     pub id: String,
     /// Normalized detent heights in `(0.0, 1.0]` (e.g., `vec![0.5, 1.0]`).
     pub detents: Vec<f32>,
@@ -350,6 +365,9 @@ pub struct RouterState<R: Route> {
     revision: u64,
     dropped_entries: Vec<EntryId>,
     saved: SavedNames,
+    /// The id of the route each tab was made with, which names the tab in saved state: an update may put another
+    /// tab before it.
+    tab_ids: Vec<String>,
     /// What was open over the gate in an earlier process, such as the second step of a sign-up, until this one
     /// installs its gate.
     over_gate: Vec<SavedEntry>,
@@ -433,6 +451,7 @@ impl<R: Route> RouterState<R> {
     /// Creates a single-tab router state rooted at `initial_route`.
     pub fn single(initial_route: R) -> Self {
         Self {
+            tab_ids: vec![initial_route.route_id()],
             tabs: vec![EntryStack::single(initial_route)],
             active_tab: 0,
             active_sheet: None,
@@ -458,6 +477,7 @@ impl<R: Route> RouterState<R> {
             "RouterState::with_tabs requires at least one root route"
         );
         Self {
+            tab_ids: tab_roots.iter().map(Route::route_id).collect(),
             tabs: tab_roots.into_iter().map(EntryStack::single).collect(),
             active_tab: 0,
             active_sheet: None,
@@ -537,6 +557,19 @@ impl<R: Route> RouterState<R> {
     #[inline]
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Whether the screen of `entry` is written down now: its route may be, and so may all below it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_written(&self, entry: EntryId) -> bool {
+        let gate = self.gate.as_ref().filter(|gate| gate.active);
+        let over_gate = gate.map(|gate| (&gate.stack, gate.fallback.route_id()));
+        let tabs = self.tabs.iter().zip(self.tab_ids.iter().cloned());
+        tabs.chain(over_gate).any(|(stack, root)| {
+            let entries = stack.entries();
+            entries.iter().take(nav_state::written(entries, Some(&root))).any(|written| written.id == entry)
+        })
     }
 
     /// What the screen of `entry` is called in saved state. `RouterHost` keeps the state of the screen under it.
@@ -957,19 +990,56 @@ impl<R: Route> Eq for Router<R> {}
 /// Where the app is, as text: every tab's stack, the tab that is open and the sheet. It is part of
 /// [`Runtime::snapshot_state`], and the same text `scion dev` carries a router across a hot reload.
 mod nav_state {
-    use super::{EntryStack, MutationOp, Route, RouteEntry, RouterState, SavedEntry, SavedNames, SheetPresentation, TransitionKind};
+    use super::{
+        EntryStack, MutationOp, Route, RouteEntry, RouterState, SavedEntry, SavedNames, SheetPresentation, TransitionKind,
+        waits_for_a_result,
+    };
     use scion_core::Restore;
 
-    /// The process and the open tab, the sheet, the stack over a closed gate, and those of the tabs.
-    type Saved = ((u32, usize), (Option<(String, Vec<f32>)>, (Vec<SavedEntry>, Vec<Vec<SavedEntry>>)));
+    /// The process and the id of the open tab, the sheet, the stack over a closed gate, and those of the tabs by id.
+    type Saved = ((u32, (String, u32)), (Option<(String, Vec<f32>)>, (Vec<SavedEntry>, Vec<(String, Vec<SavedEntry>)>)));
+
+    /// The id of tab `index`, and which one of that id it is.
+    fn tab_name<R: Route>(state: &RouterState<R>, index: usize) -> (String, u32) {
+        let id = state.tab_ids.get(index).cloned().unwrap_or_default();
+        let before = state.tab_ids.iter().take(index).filter(|other| **other == id).count();
+        (id, u32::try_from(before).unwrap_or(u32::MAX))
+    }
+
+    /// How many screens of a stack are written down, from the bottom: up to the first that must not be, or that nothing
+    /// could be made of again. `root` is what the app itself puts at the bottom.
+    pub(super) fn written<R: Route>(entries: &[RouteEntry<R>], root: Option<&str>) -> usize {
+        let goes = |(depth, entry): (usize, &RouteEntry<R>)| {
+            let id = entry.route.route_id();
+            let is_made_again = (depth == 0 && root == Some(id.as_str())) || R::from_route_id(&id).as_ref() == Some(&entry.route);
+            // The one who waits for its answer is gone when the app comes back.
+            entry.route.comes_back() && is_made_again && !waits_for_a_result(entry.id)
+        };
+        entries.iter().enumerate().take_while(|entry| goes(*entry)).count()
+    }
 
     pub(super) fn encode<R: Route>(state: &RouterState<R>) -> String {
+        encode_with(state, written)
+    }
+
+    /// Everything, for a hot reload: it stays in the memory of the app.
+    #[cfg(debug_assertions)]
+    pub(super) fn encode_all<R: Route>(state: &RouterState<R>) -> String {
+        encode_with(state, |entries, _| entries.len())
+    }
+
+    fn encode_with<R: Route>(state: &RouterState<R>, written: fn(&[RouteEntry<R>], Option<&str>) -> usize) -> String {
         let entry = |entry: &RouteEntry<R>| (state.saved.of(entry.id), (entry.modal, entry.route.route_id()));
-        let stack = |stack: &EntryStack<R>| stack.entries().iter().map(entry).collect::<Vec<_>>();
-        let over_gate = state.gate.as_ref().filter(|gate| gate.active).map(|gate| stack(&gate.stack));
+        let stack = |stack: &EntryStack<R>, root: Option<&str>| {
+            let entries = stack.entries();
+            entries.iter().take(written(entries, root)).map(entry).collect::<Vec<_>>()
+        };
+        let gate = state.gate.as_ref().filter(|gate| gate.active);
+        let over_gate = gate.map(|gate| stack(&gate.stack, Some(&gate.fallback.route_id())));
         let sheet = state.active_sheet.as_ref().map(|sheet| (sheet.id.clone(), sheet.detents.clone()));
-        let stacks = (over_gate.unwrap_or_else(|| state.over_gate.clone()), state.tabs.iter().map(stack).collect());
-        let saved: Saved = ((state.saved.process, state.active_tab), (sheet, stacks));
+        let tabs = state.tabs.iter().zip(&state.tab_ids).map(|(tab, id)| (id.clone(), stack(tab, Some(id)))).collect();
+        let stacks = (over_gate.unwrap_or_else(|| state.over_gate.clone()), tabs);
+        let saved: Saved = ((state.saved.process, tab_name(state, state.active_tab)), (sheet, stacks));
         saved.save()
     }
 
@@ -978,13 +1048,15 @@ mod nav_state {
     ///
     /// `None` for a text that [`encode`] did not write.
     pub(super) fn decode<R: Route>(state: &RouterState<R>, raw: &str) -> Option<(RouterState<R>, Vec<String>)> {
-        let ((process, active), (sheet, (over_gate, tabs))) = Saved::restore(raw)?;
+        let ((process, active), (sheet, (over_gate, mut tabs))) = Saved::restore(raw)?;
         let mut next = state.clone();
         let mut missing = Vec::new();
         next.saved = SavedNames { process: process.wrapping_add(1), ..SavedNames::default() };
         next.over_gate = over_gate;
-        // A tab the app no longer has is left out, and a new one is at its root.
-        for (stack, saved) in next.tabs.iter_mut().zip(tabs) {
+        // By the id of the tab. One the app no longer has is left out, and a new one is at its root.
+        for (stack, id) in next.tabs.iter_mut().zip(&state.tab_ids) {
+            let Some(at) = tabs.iter().position(|(saved, _)| saved == id) else { continue };
+            let (_, saved) = tabs.remove(at);
             let (restored, unknown) = EntryStack::restored(saved, stack.routes().first(), &mut next.saved);
             missing.extend(unknown);
             if restored.len() > 0 {
@@ -997,8 +1069,8 @@ mod nav_state {
                 *stack = restored;
             }
         }
-        if active < next.tabs.len() {
-            next.active_tab = active;
+        if let Some(index) = (0..next.tabs.len()).find(|index| tab_name(state, *index) == active) {
+            next.active_tab = index;
         }
         next.active_sheet = sheet.map(|(id, detents)| SheetPresentation { id, detents });
         next.last_transition = TransitionKind::Replace;
@@ -1023,7 +1095,7 @@ mod hot {
     pub(super) fn parts<R: Route>(router: Router<R>) -> Parts {
         (
             format!("router:{}", std::any::type_name::<R>()),
-            Box::new(move || Some(router.store.with_state(nav_state::encode))),
+            Box::new(move || Some(router.store.with_state(nav_state::encode_all))),
             Box::new(move |rt, raw| {
                 rt.enter(|| {
                     let decoded = router.store.with_state(|state| nav_state::decode(state, raw));
@@ -1044,10 +1116,11 @@ impl<R: Route> Router<R> {
     /// brought back is where it was as soon as it is made, so that a gate and a link that come next find it there.
     fn lasting(self, rt: &Runtime) -> Self {
         let made = rt.enter(|| self.store.with_state(RouterState::clone));
-        rt.persist_store(Self::saved_as(), self.store, nav_state::encode, Self::reader(made));
+        rt.persist_store(rt.free_key(&Self::saved_as()), self.store, nav_state::encode, Self::reader(made));
         self.hot(rt)
     }
 
+    /// A second router of the same routes gets a key of its own, by the order they are made in.
     fn saved_as() -> String {
         format!("scion:router:{}", std::any::type_name::<R>())
     }
@@ -1093,7 +1166,7 @@ impl<R: Route> Router<R> {
     pub fn create(cx: &mut UiContext<'_>, initial_route: R) -> Self {
         let made = RouterState::single(initial_route);
         let store = cx.create_store::<RouterBloc<R>>(made.clone());
-        cx.persist_store(Self::saved_as(), store, nav_state::encode, Self::reader(made));
+        cx.persist_store(cx.free_key(&Self::saved_as()), store, nav_state::encode, Self::reader(made));
         let router = Self { store };
         #[cfg(debug_assertions)]
         {
@@ -1108,7 +1181,7 @@ impl<R: Route> Router<R> {
     pub fn create_with_tabs(cx: &mut UiContext<'_>, tab_roots: Vec<R>) -> Self {
         let made = RouterState::with_tabs(tab_roots);
         let store = cx.create_store::<RouterBloc<R>>(made.clone());
-        cx.persist_store(Self::saved_as(), store, nav_state::encode, Self::reader(made));
+        cx.persist_store(cx.free_key(&Self::saved_as()), store, nav_state::encode, Self::reader(made));
         let router = Self { store };
         #[cfg(debug_assertions)]
         {

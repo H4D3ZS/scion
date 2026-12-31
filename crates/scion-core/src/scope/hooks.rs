@@ -6,7 +6,9 @@
 //! not ask for again has nobody left who could read it, and is disposed.
 
 use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::panic::Location;
 
 use super::Scope;
 use crate::id::{SignalId, StoreId};
@@ -26,8 +28,8 @@ pub(crate) enum HookKind {
 pub(super) struct Hooks {
     signals: Vec<(HookKind, TypeId, SignalId)>,
     stores: Vec<(TypeId, StoreId)>,
-    /// The place of the last signal.
-    place: u64,
+    /// How many signals each place made. See [`Scope::made_signal`].
+    places: HashMap<u64, u32>,
     /// How many keyed containers were made.
     containers: u32,
     children: Vec<KeyedScope>,
@@ -48,16 +50,23 @@ fn take_first<I, K>(items: &mut Vec<I>, matches: impl Fn(&I) -> bool, id: impl F
 }
 
 impl Scope {
-    /// Remembers the signal a hook made. The answer stands for the place of the hook: which hooks ran before it, in
-    /// order, and what it is itself. In another process the same place has the same number, and one that a list of
-    /// another length has moved has another.
-    pub(crate) fn made_signal(&self, kind: HookKind, of: TypeId, id: SignalId) -> u64 {
+    /// Remembers the signal a hook made. The answer stands for the place of the hook: the line of the app that called
+    /// it, and what it makes. It is the same in another process of this build, whatever was made before it. A line that
+    /// makes another signal in the same scope is a loop, and then [`Self::is_repeated`].
+    pub(crate) fn made_signal(&self, kind: HookKind, of: TypeId, id: SignalId, at: &Location<'_>) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (kind, of, at.file(), at.line(), at.column()).hash(&mut hasher);
+        let place = hasher.finish();
         let mut hooks = self.0.hooks.borrow_mut();
         hooks.signals.push((kind, of, id));
-        let mut hasher = DefaultHasher::new();
-        (hooks.place, kind, of).hash(&mut hasher);
-        hooks.place = hasher.finish();
-        hooks.place
+        *hooks.places.entry(place).or_default() += 1;
+        place
+    }
+
+    /// Whether `place` made more than one signal here. Nobody can say which row of a loop is which in another process:
+    /// one may have gone and another come.
+    pub(crate) fn is_repeated(&self, place: u64) -> bool {
+        self.0.hooks.borrow().places.get(&place).is_some_and(|times| *times > 1)
     }
 
     pub(crate) fn made_store(&self, of: TypeId, id: StoreId) {

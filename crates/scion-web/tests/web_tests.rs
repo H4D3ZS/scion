@@ -1190,6 +1190,8 @@ fn a_password_is_masked_and_a_field_says_what_it_is_for() {
         ("scion:fill=one-time-code,kb=text", "text one-time-code none off false"),
         ("scion:fill=street-address", "text street-address words off false"),
         ("scion:fill=postal-code", "text postal-code characters off false"),
+        ("scion:fill=card-number", "numeric cc-number none off false"),
+        ("scion:fill=card-security-code", "numeric cc-csc none off false"),
         ("scion:caps=all,fix=off", "text - characters off false"),
         ("scion:fill=name,fix=on", "text name words on true"),
         // A name that no host knows asks for nothing.

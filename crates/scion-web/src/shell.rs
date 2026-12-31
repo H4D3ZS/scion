@@ -469,10 +469,11 @@ const CONTENTS = {
   "name": "name", "given-name": "given-name", "family-name": "family-name", "email": "email", "phone": "tel",
   "url": "url", "username": "username", "password": "current-password", "new-password": "new-password",
   "one-time-code": "one-time-code", "street-address": "street-address", "postal-code": "postal-code",
+  "card-number": "cc-number", "card-security-code": "cc-csc",
 };
 const CAPITALS = { never: "none", words: "words", sentences: "sentences", all: "characters" };
 // What a content asks for where the field does not say.
-const CONTENT_KEYBOARDS = { "email": "email", "phone": "phone", "url": "url", "one-time-code": "number" };
+const CONTENT_KEYBOARDS = { "email": "email", "phone": "phone", "url": "url", "one-time-code": "number", "card-number": "number", "card-security-code": "number" };
 const CONTENT_CAPITALS = { "name": "words", "given-name": "words", "family-name": "words", "street-address": "words", "postal-code": "all" };
 
 function describeEntry(el, family) {

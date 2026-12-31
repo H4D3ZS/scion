@@ -2332,7 +2332,7 @@ impl<'s> SegmentedControl<'s> {
         cx: &'a mut UiContext<'_>,
         selected: Signal<usize>,
     ) -> NodeBuilder<'a> {
-        cx.restores(selected);
+        crate::controls::restores_choice(cx, selected, self.segments.iter().copied());
         let theme = self.theme;
         let labels: Vec<String> = self.segments.iter().map(|s| (*s).to_string()).collect();
         let count = labels.len().max(1);

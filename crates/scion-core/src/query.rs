@@ -136,6 +136,7 @@ impl<T: Clone + 'static> Clone for Query<T> {
 
 impl<T: Clone + 'static> Query<T> {
     /// Creates a new idle query backed by reactive signals in `rt`.
+    #[track_caller]
     pub fn new(rt: &Runtime) -> Self {
         Self {
             state: rt.create_signal(QueryState::Idle),
@@ -146,6 +147,7 @@ impl<T: Clone + 'static> Query<T> {
 
     /// Creates a new idle query scoped to the current [`UiContext`] (survives hot reloads and is
     /// disposed automatically when its [`UiContext::keyed`] screen pops).
+    #[track_caller]
     pub fn create(cx: &mut UiContext<'_>) -> Self {
         Self {
             state: cx.use_state(QueryState::Idle),

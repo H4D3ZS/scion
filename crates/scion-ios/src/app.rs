@@ -1346,11 +1346,8 @@ define_class!(
             // First, so that the app is built for what it was opened with.
             crate::launch::arrive_connection(connection_options);
             if let Some(window_scene) = scene.downcast_ref::<UIWindowScene>() {
-                let left = crate::restoration::take(session);
+                crate::restoration::take(session);
                 let window = bootstrap_window_for_scene(window_scene, mtm);
-                if left.is_some() {
-                    session.setStateRestorationActivity(left.as_deref());
-                }
                 SCENE_WINDOW.with(|cell| {
                     *cell.borrow_mut() = Some(window);
                 });

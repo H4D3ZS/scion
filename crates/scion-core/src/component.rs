@@ -221,6 +221,9 @@ impl TextContent {
             Self::OneTimeCode => entry("UITextContentTypeOneTimeCode", Some("smsOTPCode"), "one-time-code"),
             Self::StreetAddress => entry("UITextContentTypeFullStreetAddress", None, "street-address"),
             Self::PostalCode => entry("UITextContentTypePostalCode", None, "postal-code"),
+            Self::CardNumber => entry("UITextContentTypeCreditCardNumber", Some("creditCardNumber"), "cc-number"),
+            // Of iOS 17, so that host does not ask for it.
+            Self::CardSecurityCode => entry("UITextContentTypeCreditCardSecurityCode", Some("creditCardSecurityCode"), "cc-csc"),
         }
     }
 }

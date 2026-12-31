@@ -95,25 +95,44 @@ where
         let (around, number) = &self.place;
         let kept = around.kept_child(*number, |k: &dyn Any| k.downcast_ref::<K>() == Some(key));
         let is_kept = kept.is_some();
-        let scope = kept.unwrap_or_default();
-        // A kept one was in the container of the tree before, whose id means something else in this one.
-        scope.put_in(container, around, *number);
+        let mut scope = kept.unwrap_or_default();
         if is_kept {
             scope.begin_again();
-        } else if let Some(name) = crate::restore::key_text(key) {
-            scope.set_name(name);
         }
-        around.made_child(*number, Box::new(key.clone()), scope.clone());
-        {
-            let _scope = enter_scope(&scope);
-            (self.build)(&mut UiContext { runtime: rt, current_parent: Some(container) }, key);
+        let mut nodes = self.build_in(rt, container, key, &scope, !is_kept, before);
+        // What was saved of it does not fit any more. Half of a form is worse than none.
+        if scope.is_refused() {
+            for id in nodes {
+                rt.remove_node(id);
+            }
+            rt.end_scope(&scope);
+            scope = Scope::default();
+            scope.start_afresh();
+            nodes = self.build_in(rt, container, key, &scope, true, before);
         }
         if is_kept {
             rt.dispose_leftovers(&scope);
         }
         rt.children_added = true;
-        let nodes = rt.nodes.get(container).map(|node| node.children[before..].to_vec()).unwrap_or_default();
         Child { key: key.clone(), nodes, scope }
+    }
+
+    /// Runs the builder in `scope` and answers with the nodes it made.
+    fn build_in(&self, rt: &mut Runtime, container: NodeId, key: &K, scope: &Scope, is_new: bool, before: usize) -> Vec<NodeId> {
+        let (around, number) = &self.place;
+        // A kept one was in the container of the tree before, whose id means something else in this one.
+        scope.put_in(container, around, *number);
+        if is_new && let Some(name) = crate::restore::key_text(key) {
+            scope.set_name(name);
+        }
+        around.made_child(*number, Box::new(key.clone()), scope.clone());
+        scope.set_building(true);
+        {
+            let _scope = enter_scope(scope);
+            (self.build)(&mut UiContext { runtime: rt, current_parent: Some(container) }, key);
+        }
+        scope.set_building(false);
+        rt.nodes.get(container).map(|node| node.children[before..].to_vec()).unwrap_or_default()
     }
 }
 

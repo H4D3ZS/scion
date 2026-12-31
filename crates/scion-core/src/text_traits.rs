@@ -126,11 +126,15 @@ pub enum TextContent {
     StreetAddress,
     /// A postal code.
     PostalCode,
+    /// The number of a payment card. A secret, though it is not masked: it is never saved with the screen.
+    CardNumber,
+    /// The few digits on the back of a payment card. A secret, as [`Self::CardNumber`] is.
+    CardSecurityCode,
 }
 
 impl TextContent {
     /// Every kind of content.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Name,
         Self::GivenName,
         Self::FamilyName,
@@ -143,6 +147,8 @@ impl TextContent {
         Self::OneTimeCode,
         Self::StreetAddress,
         Self::PostalCode,
+        Self::CardNumber,
+        Self::CardSecurityCode,
     ];
 
     /// The value written after `fill=`.
@@ -161,6 +167,8 @@ impl TextContent {
             Self::OneTimeCode => "one-time-code",
             Self::StreetAddress => "street-address",
             Self::PostalCode => "postal-code",
+            Self::CardNumber => "card-number",
+            Self::CardSecurityCode => "card-security-code",
         }
     }
 
@@ -177,7 +185,7 @@ impl TextContent {
             Self::Email => Keyboard::Email,
             Self::Phone => Keyboard::Phone,
             Self::Url => Keyboard::Url,
-            Self::OneTimeCode => Keyboard::Number,
+            Self::OneTimeCode | Self::CardNumber | Self::CardSecurityCode => Keyboard::Number,
             // A postal code has letters in much of the world.
             _ => Keyboard::Text,
         }
@@ -350,11 +358,12 @@ pub(crate) fn is_masked(family: Option<&str>) -> bool {
     family.and_then(|f| f.strip_prefix(TEXT_TRAITS_PREFIX)).is_some_and(|list| list.split(',').any(|item| item.trim() == "secure"))
 }
 
-/// Whether what is typed into a field of this family is a secret: it is masked, or the field asks for a password or
-/// a code. A field of boxes for a passcode shows its digits and masks nothing.
+/// Whether what is typed into a field of this family is a secret: it is masked, or the field asks for a password, a
+/// code or a card. A field of boxes for a passcode shows its digits and masks nothing.
 pub(crate) fn takes_a_secret(family: Option<&str>) -> bool {
-    use TextContent::{NewPassword, OneTimeCode, Password};
-    is_masked(family) || matches!(TextEntry::parse(family).content, Some(Password | NewPassword | OneTimeCode))
+    use TextContent::{CardNumber, CardSecurityCode, NewPassword, OneTimeCode, Password};
+    let secrets = [Password, NewPassword, OneTimeCode, CardNumber, CardSecurityCode];
+    is_masked(family) || TextEntry::parse(family).content.is_some_and(|content| secrets.contains(&content))
 }
 
 /// `existing` with one item set, everything else kept.

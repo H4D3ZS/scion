@@ -5,22 +5,26 @@
 //! it to [`Runtime::restore_state`](crate::Runtime::restore_state) before the app is built again.
 //!
 //! **What is kept is what the user put there**: the text of a field, a switch, a choice, an open sheet, how far a
-//! page is scrolled, and the router's stacks. What the app worked out itself is worked out again. A value has its
-//! place in the tree for a name (which screen, and which of its hooks), as in
-//! [`Runtime::successor`](crate::Runtime::successor), and is only put back when that place is what it was:
+//! page is scrolled, and the router's stacks. What the app worked out itself is worked out again. A value has the
+//! line of the app that made its signal for a name, and is only put back when:
 //!
 //! - the app is the same build,
-//! - the screen called the same hooks before it, in the same order,
+//! - that line makes one signal of its screen, and not one for each row of a loop: rows have no name without a key,
 //! - the signal starts from the same value. A form about a record that has changed since starts from the record.
 //!
-//! It is put back as soon as its control is made, so what the builder computes from it afterwards is right. A screen
-//! that is not open yet, such as one in another tab or behind a lock, finds its state when it is built.
+//! **A screen comes back whole or not at all.** When one of its values is refused, the screen is built once more as if
+//! nothing had been left, and [`UiContext::started_afresh`](crate::UiContext::started_afresh) says so. A screen is what
+//! the router opens; without a router it is the whole app.
 //!
-//! **A secret is never in it**: a field that masks its text or takes a password or a code, and any other marked
-//! [`NodeBuilder::private`](crate::NodeBuilder::private).
+//! A value is put back as soon as its control is made, so what the builder computes from it afterwards is right. A
+//! screen that is not open yet, such as one in another tab or behind a lock, finds its state when it is built.
+//!
+//! **A secret is never in it**: a field that masks its text or takes a password, a code or a card, and any other marked
+//! [`NodeBuilder::private`](crate::NodeBuilder::private). The signal is one from the moment its field is, and for life.
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use crate::id::NodeId;
@@ -33,11 +37,12 @@ pub(crate) const BUILD: &str = "scion:build";
 /// The key of the mark a host puts in, of the person who used the app. See [`crate::account`].
 pub(crate) const PERSON: &str = "scion:person";
 
-/// How much the screens may come to. Android passes the state of an app through a buffer of one megabyte that all of
-/// its processes share, and ends an app that sends more.
-const MOST_BYTES: usize = 200 * 1024;
-/// What a single value may have when all of them are too much together.
-const LONG_VALUE: usize = 8 * 1024;
+/// The key of the names of what was too much.
+pub(crate) const LEFT_OUT: &str = "scion:left-out";
+
+/// How much a state may come to in all. Android passes the state of an app through a buffer of one megabyte that all
+/// of its processes share, and ends an app that sends more.
+pub(crate) const MOST_BYTES: usize = 200 * 1024;
 
 /// A value that can be written down as text and read again: what [`UiContext::restores`](crate::UiContext::restores)
 /// asks of a signal. Numbers, `bool`, `char`, `String`, and an `Option`, `Vec` or pair of them have it.
@@ -133,19 +138,34 @@ type Write = dyn Fn(&dyn Any) -> Option<String>;
 #[derive(Clone)]
 pub(crate) struct Kept {
     write: Rc<Write>,
-    /// What it held when it was first asked for, which is what the screen starts from.
-    initial: String,
+    /// Stands for what it held when it was first asked for, which is what the screen starts from.
+    initial: u64,
+    /// The tree in which it was asked for last. The first who asks in a tree says how it is written.
+    pub(crate) tree: u32,
+}
+
+fn stands_for(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Kept {
-    pub(crate) fn new<T: 'static>(starts_as: &T, save: impl Fn(&T) -> String + 'static) -> Self {
-        Self { initial: save(starts_as), write: Rc::new(move |value| value.downcast_ref::<T>().map(&save)) }
+    pub(crate) fn new<T: 'static>(starts_as: &T, tree: u32, save: impl Fn(&T) -> String + 'static) -> Self {
+        let initial = stands_for(&save(starts_as));
+        Self { initial, tree, write: Rc::new(move |value| value.downcast_ref::<T>().map(&save)) }
+    }
+
+    /// The same signal in a tree that is built again: written as that tree says, and started where it started.
+    pub(crate) fn asked_again<T: 'static>(&mut self, tree: u32, save: impl Fn(&T) -> String + 'static) {
+        self.tree = tree;
+        self.write = Rc::new(move |value| value.downcast_ref::<T>().map(&save));
     }
 
     /// The value as it has to be saved, or `None` when it is still what the screen starts from.
     pub(crate) fn saved(&self, value: &dyn Any) -> Option<SavedValue> {
-        let text = (self.write)(value).filter(|text| *text != self.initial)?;
-        Some(SavedValue { initial: self.initial.clone(), text })
+        let text = (self.write)(value).filter(|text| stands_for(text) != self.initial)?;
+        Some(SavedValue { initial: self.initial, text })
     }
 
     /// The text to put back, if the screen starts from where it started then.
@@ -157,13 +177,17 @@ impl Kept {
 /// What a signal held, and what it had started from.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SavedValue {
-    initial: String,
+    initial: u64,
     text: String,
 }
 
 /// What was kept of one scope: a screen, or what is around the screens.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SavedScope {
+    /// Whether it is a screen, which comes back whole or not at all.
+    pub(crate) is_screen: bool,
+    /// It could not be kept whole, so it starts afresh and says so.
+    pub(crate) starts_afresh: bool,
     /// By the place of the hook that made the signal ([`Scope::made_signal`](crate::scope::Scope::made_signal)).
     pub(crate) values: BTreeMap<u64, SavedValue>,
     /// How far its scrollers are scrolled, by the order they were made in.
@@ -173,30 +197,116 @@ pub(crate) struct SavedScope {
 }
 
 impl SavedScope {
+    /// In the place of one that cannot be kept whole.
+    pub(crate) fn afresh(is_screen: bool) -> Self {
+        Self { is_screen, starts_afresh: true, ..Self::default() }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.scrolls.is_empty() && self.children.is_empty()
+        !self.starts_afresh && self.values.is_empty() && self.scrolls.is_empty() && self.children.is_empty()
     }
 
-    fn drop_long_values(&mut self) {
-        self.values.retain(|_, value| value.text.len() <= LONG_VALUE);
-        self.children.values_mut().for_each(Self::drop_long_values);
+    /// Whether its children are screens. Then it is what is around them, and its own values are independent.
+    pub(crate) fn has_screens(&self) -> bool {
+        self.children.values().any(|child| child.is_screen || child.has_screens())
     }
 
-    /// As text, without the longest values when it would be too much. `None` when it still is.
-    pub(crate) fn to_text(&self) -> Option<String> {
-        let text = self.save();
-        if text.len() <= MOST_BYTES {
-            return Some(text);
+    /// How much it takes, about.
+    fn size(&self) -> usize {
+        let values: usize = self.values.values().map(|value| value.text.len() + 50).sum();
+        let children: usize = self.children.iter().map(|((_, key), child)| key.len() + 30 + child.size()).sum();
+        values + children + self.scrolls.len() * 40 + 20
+    }
+
+    /// The parts that can be left out one by one, with their sizes: every screen, and for what is no screen its own
+    /// values and each container of children.
+    fn parts(&self) -> Vec<(usize, Part)> {
+        let mut parts = Vec::new();
+        let own: usize = self.values.values().map(|value| value.text.len() + 50).sum();
+        parts.push((own, Part::Values));
+        let mut groups = BTreeMap::<u32, usize>::new();
+        for ((container, key), child) in &self.children {
+            if child.is_screen {
+                parts.push((child.size(), Part::Screen(*container, key.clone())));
+            } else if child.has_screens() {
+                let inside = child.parts().into_iter();
+                parts.extend(inside.map(|(size, part)| (size, Part::Inside(*container, key.clone(), Box::new(part)))));
+            } else {
+                *groups.entry(*container).or_default() += child.size();
+            }
         }
-        let mut short = self.clone();
-        short.drop_long_values();
-        Some(short.save()).filter(|text| text.len() <= MOST_BYTES)
+        parts.extend(groups.into_iter().map(|(container, size)| (size, Part::Children(container))));
+        parts
+    }
+
+    fn leave_out(&mut self, part: &Part) {
+        match part {
+            Part::Values => self.values.clear(),
+            Part::Children(container) => self.children.retain(|(at, _), child| at != container || child.has_screens()),
+            Part::Screen(container, key) => {
+                self.children.insert((*container, key.clone()), Self::afresh(true));
+            }
+            Part::Inside(container, key, part) => {
+                if let Some(child) = self.children.get_mut(&(*container, key.clone())) {
+                    child.leave_out(part);
+                }
+            }
+        }
+        self.starts_afresh |= matches!(part, Part::Values | Part::Children(_));
+    }
+}
+
+/// A part of a [`SavedScope`] that can be left out.
+enum Part {
+    Values,
+    Children(u32),
+    Screen(u32, String),
+    Inside(u32, String, Box<Part>),
+}
+
+impl Part {
+    fn name(&self) -> String {
+        match self {
+            Self::Values => "values outside of the screens".to_owned(),
+            Self::Children(_) => "a list outside of the screens".to_owned(),
+            Self::Screen(_, name) => format!("screen {name}"),
+            Self::Inside(_, _, part) => part.name(),
+        }
+    }
+}
+
+/// Leaves out the largest of `stores` and `screens`, one by one, until all of it fits. The answer names them.
+pub(crate) fn fit(stores: &mut BTreeMap<String, String>, screens: &mut SavedScope) -> Vec<String> {
+    let mut left_out = Vec::new();
+    loop {
+        let all = screens.save().len() + stores.iter().map(|(key, text)| key.len() + text.len() + 8).sum::<usize>();
+        if all <= MOST_BYTES {
+            return left_out;
+        }
+        let store = stores.iter().max_by_key(|(_, text)| text.len()).map(|(key, text)| (text.len(), key.clone()));
+        let part = screens.parts().into_iter().max_by_key(|(size, _)| *size);
+        match (store, part) {
+            (Some((size, key)), part) if part.as_ref().is_none_or(|(other, _)| *other <= size) => {
+                stores.remove(&key);
+                left_out.push(key);
+            }
+            (_, Some((size, part))) if size > 0 => {
+                screens.leave_out(&part);
+                left_out.push(part.name());
+            }
+            // Names and marks alone are too much.
+            _ => {
+                *screens = SavedScope::afresh(false);
+                left_out.push("every screen".to_owned());
+                return left_out;
+            }
+        }
     }
 }
 
 impl Restore for SavedValue {
     fn save(&self) -> String {
-        vec![self.initial.clone(), self.text.clone()].save()
+        vec![self.initial.save(), self.text.clone()].save()
     }
     fn restore(saved: &str) -> Option<Self> {
         let (initial, text) = Restore::restore(saved)?;
@@ -205,7 +315,11 @@ impl Restore for SavedValue {
 }
 
 fn save_map<K: Restore + Clone, V: Restore + Clone>(map: &BTreeMap<K, V>) -> String {
-    map.iter().map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>().save()
+    let mut out = String::new();
+    for (key, value) in map {
+        put(&mut out, &vec![key.save(), value.save()].save());
+    }
+    out
 }
 
 fn restore_map<K: Restore + Ord, V: Restore>(saved: &str) -> Option<BTreeMap<K, V>> {
@@ -214,11 +328,15 @@ fn restore_map<K: Restore + Ord, V: Restore>(saved: &str) -> Option<BTreeMap<K, 
 
 impl Restore for SavedScope {
     fn save(&self) -> String {
-        vec![save_map(&self.values), save_map(&self.scrolls), save_map(&self.children)].save()
+        let what = (self.is_screen, self.starts_afresh).save();
+        vec![what, save_map(&self.values), save_map(&self.scrolls), save_map(&self.children)].save()
     }
     fn restore(mut saved: &str) -> Option<Self> {
         let saved = &mut saved;
+        let (is_screen, starts_afresh) = Restore::restore(take(saved)?)?;
         Some(Self {
+            is_screen,
+            starts_afresh,
             values: restore_map(take(saved)?)?,
             scrolls: restore_map(take(saved)?)?,
             children: restore_map(take(saved)?)?,
@@ -230,7 +348,7 @@ impl Restore for SavedScope {
 pub(crate) type ScrollBacks = Vec<(NodeId, f32, f32)>;
 
 /// The text of a key of [`UiContext::keyed`](crate::UiContext::keyed), when it is of a type that has one. What is under
-/// another key is not kept, unless it says what it is ([`UiContext::restore_key`](crate::UiContext::restore_key)).
+/// another key is not kept, unless it says what it is ([`UiContext::restore_screen`](crate::UiContext::restore_screen)).
 pub(crate) fn key_text(key: &dyn Any) -> Option<String> {
     macro_rules! first_of {
         ($($t:ty),*) => { None$(.or_else(|| key.downcast_ref::<$t>().map(Restore::save)))* };
@@ -293,9 +411,9 @@ mod tests {
 
     fn page(text: &str) -> SavedScope {
         SavedScope {
-            values: BTreeMap::from([(7, SavedValue { initial: String::new(), text: text.to_owned() })]),
+            values: BTreeMap::from([(7, SavedValue { initial: 1, text: text.to_owned() })]),
             scrolls: BTreeMap::from([(0, (0.0, 120.5))]),
-            children: BTreeMap::new(),
+            ..SavedScope::default()
         }
     }
 
@@ -307,18 +425,39 @@ mod tests {
         round_trip(root);
     }
 
-    #[test]
-    fn a_novel_in_one_field_does_not_cost_the_others() {
-        let mut root = page("kept");
-        root.children.insert((1, "novel".into()), page(&"x".repeat(MOST_BYTES)));
-        let saved = SavedScope::restore(&root.to_text().unwrap()).unwrap();
-        assert_eq!(saved.values, root.values);
-        assert!(saved.children[&(1, "novel".to_owned())].values.is_empty());
-
-        for n in 0..100 {
-            root.children.insert((2, n.to_string()), page(&"x".repeat(LONG_VALUE)));
+    /// Three screens with this much text each, and one store.
+    fn app(screens: [usize; 3], store: usize) -> (BTreeMap<String, String>, SavedScope) {
+        let mut root = page("root");
+        for (n, size) in screens.into_iter().enumerate() {
+            root.children.insert((1, n.to_string()), SavedScope { is_screen: true, ..page(&"x".repeat(size)) });
         }
-        assert_eq!(root.to_text(), None);
+        (BTreeMap::from([("cart".to_owned(), "x".repeat(store))]), root)
+    }
+
+    #[test]
+    fn what_is_largest_goes_first_and_nothing_else() {
+        let (mut stores, mut screens) = app([10, MOST_BYTES, 20], 30);
+        assert_eq!(fit(&mut stores, &mut screens), ["screen 1"]);
+        assert_eq!(screens.children[&(1, "1".to_owned())], SavedScope::afresh(true), "it says that it was there");
+        assert_eq!((stores.len(), screens.children[&(1, "2".to_owned())].values.len()), (1, 1));
+
+        let (mut stores, mut screens) = app([10, 20, 30], 2_000_000);
+        assert_eq!(fit(&mut stores, &mut screens), ["cart"]);
+        assert!(!screens.starts_afresh && screens.children.values().all(|screen| !screen.starts_afresh));
+
+        let (mut stores, mut screens) = app([10, 20, 30], 40);
+        let before = screens.clone();
+        assert!(fit(&mut stores, &mut screens).is_empty() && screens == before, "it fits");
+    }
+
+    #[test]
+    fn ten_thousand_rows_do_not_cost_the_fields_beside_them() {
+        let mut root = page("typed");
+        for row in 0..10_000 {
+            root.children.insert((1, row.to_string()), page("true"));
+        }
+        assert_eq!(fit(&mut BTreeMap::new(), &mut root), ["a list outside of the screens"]);
+        assert_eq!((root.values.len(), root.children.len(), root.starts_afresh), (1, 0, true));
     }
 
     #[test]
