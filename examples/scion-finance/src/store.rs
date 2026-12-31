@@ -232,6 +232,12 @@ impl Store {
         security::unlock(&self.profile(), &*security::device(), entered)
     }
 
+    /// Whether the phone may open the lock by recognising its owner.
+    #[must_use]
+    pub fn may_recognise(self) -> bool {
+        security::may_recognise(&self.profile(), &*security::device())
+    }
+
     /// Carries out `request` on this device: the digits in its secure store, the rest in the ledger.
     /// Says which way the lock now is.
     ///

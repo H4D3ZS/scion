@@ -7,6 +7,7 @@ use crate::data::{Appearance, Category};
 use crate::domain::budget::Standing;
 use crate::domain::passcode::{DIGITS, Refusal, Request};
 use crate::routes::Route;
+use crate::security;
 use crate::ui::{App, budget_bar, card, category_badge, tile_colours};
 use crate::unlock;
 
@@ -232,6 +233,8 @@ pub fn profile_setup(cx: &mut UiContext<'_>, app: App) {
 pub fn security_setup(cx: &mut UiContext<'_>, app: App) {
     let (theme, router) = (app.theme, app.router);
     let wants_lock = cx.create_signal(true);
+    let wants_face = cx.create_signal(true);
+    let sensor = security::recognises_by();
     let pin = cx.create_signal(String::new());
     let toasts = app.toasts;
 
@@ -249,6 +252,10 @@ pub fn security_setup(cx: &mut UiContext<'_>, app: App) {
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0))
             .reactive(move |patch| patch.set_hidden(!wants_lock.get()));
+            if let Some(sensor) = sensor {
+                toggle_switch(cx, format!("Open with {sensor}"), wants_face, theme)
+                    .reactive(move |patch| patch.set_hidden(!wants_lock.get()));
+            }
         })
         .gap(theme.m);
         button(cx, "Finish setup", ButtonVariant::Primary, theme)
@@ -260,6 +267,7 @@ pub fn security_setup(cx: &mut UiContext<'_>, app: App) {
                     toasts.show(StatusKind::Danger, refusal.message());
                     return;
                 }
+                app.store.update_profile(|p| p.recognise = sensor.is_some() && wants_lock.get() && wants_face.get());
                 app.warn_if_unsaved();
                 unlock();
                 router.refresh_gate();
@@ -334,6 +342,28 @@ pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
                 .max_width(Dimension::Px(320.0))
                 .haptic(HapticStyle::Light)
                 .on_tap(attempt);
+            if let Some(sensor) = security::recognises_by().filter(|_| store.may_recognise()) {
+                let recognised = cx.create_signal(false);
+                let to_screen = cx.ui_poster();
+                let look = move || {
+                    let to_screen = to_screen.clone();
+                    security::recognise(move || to_screen(Box::new(move || recognised.set(true))));
+                };
+                cx.use_effect(move || {
+                    if recognised.get() {
+                        scion::scion_core::after_ms(0, move || {
+                            unlock();
+                            router.refresh_gate();
+                        });
+                    }
+                });
+                // It looks by itself once the lock is there, and again when it is asked to.
+                scion::scion_core::after_ms(400, look.clone());
+                button(cx, format!("Use {sensor}"), ButtonVariant::Secondary, theme)
+                    .width(Dimension::Percent(100.0))
+                    .max_width(Dimension::Px(320.0))
+                    .on_tap(look);
+            }
             // A ledger restored to another phone says it is locked, and the passcode stayed behind.
             // Nothing opens that one, so the way out is the way that shows nothing: a new ledger.
             button(cx, "Start over", ButtonVariant::Destructive, theme)

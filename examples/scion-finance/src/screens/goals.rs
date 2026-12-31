@@ -234,9 +234,11 @@ fn projection(cx: &mut UiContext<'_>, app: App, id: u32) {
         .a11y_label("What has been put aside, and the way to the goal");
         cx.hstack(move |cx| {
             let ends = TextStyle::caption(theme).color(theme.ink_secondary);
-            cx.text(short_date(start)).text_style(ends).flex_grow(1.0);
+            cx.text(short_date(start)).text_style(ends);
             cx.text(short_date(due)).text_style(ends);
         })
+        // One at each end of the line, whichever way one reads.
+        .justify_content(Justify::SpaceBetween)
         .flex_wrap(true)
         .gap(theme.s)
         .width(Dimension::Percent(100.0));

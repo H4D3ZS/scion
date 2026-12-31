@@ -240,7 +240,6 @@ impl RouteTrait for Route {
             gone(Self::Goal(GONE)),
             blank(Self::Dashboard),
             blank(Self::Notifications),
-            blank(Self::Search),
             blank(Self::Accounts),
             blank(Self::Transactions),
             blank(Self::Analytics),
@@ -362,7 +361,7 @@ mod tests {
         // The three forms are each one screen used twice (new and edit), and four screens are also shown
         // for something that has gone.
         assert_eq!(ids.len(), SCREENS + 3 + 4);
-        assert_eq!(<Route as RouteTrait>::every_route().len(), ids.len() + 13, "and these in another state");
+        assert_eq!(<Route as RouteTrait>::every_route().len(), ids.len() + 12, "and these in another state");
         assert_eq!(Route::tab_roots().len(), Route::TABS.len());
     }
 }

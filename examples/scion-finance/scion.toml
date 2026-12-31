@@ -1,0 +1,10 @@
+[app]
+name = "Finance Lab"
+bundle_id = "com.scion.scion-finance"
+
+# What the app asks the phone for, which goes into the bundle and the manifest. iOS ends an app that uses Face ID without a reason.
+[sdk]
+enabled = ["biometrics"]
+
+[sdk.usage]
+NSFaceIDUsageDescription = "Face ID opens your ledger in place of the passcode."

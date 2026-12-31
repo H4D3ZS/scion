@@ -5,6 +5,7 @@ use scion::prelude::*;
 use crate::data::Appearance;
 use crate::format::initials;
 use crate::routes::Route;
+use crate::security;
 use crate::ui::{App, card, fills, live, section_heading};
 
 /// The currencies the settings screen offers, matching the onboarding list.
@@ -60,6 +61,18 @@ pub fn profile(cx: &mut UiContext<'_>, app: App) {
                         .trailing_text(if locked { "On" } else { "Off" })
                         .grouped(true)
                         .mount(cx, move || router.present(Route::PinManagement));
+                    if let Some(sensor) = security::recognises_by().filter(|_| locked) {
+                        let by_face = cx.create_signal(store.profile().recognise);
+                        cx.use_effect(move || {
+                            let wanted = by_face.get();
+                            if store.profile().recognise != wanted {
+                                store.update_profile(|p| p.recognise = wanted);
+                            }
+                        });
+                        divider(cx, theme);
+                        // In line with the rows around it, which keep a little room of their own.
+                        toggle_switch(cx, format!("Open with {sensor}"), by_face, theme).padding(Insets::symmetric(0.0, theme.xs));
+                    }
                     divider(cx, theme);
                     ListRow::new("Alerts", theme)
                         .icon("bell")

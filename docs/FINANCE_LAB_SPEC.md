@@ -45,6 +45,10 @@ synthetic and generated locally.
 4. **Lock** — shown on cold start when the lock is on: biometric prompt, PIN keypad fallback, error shake.
 5. **PIN management** — change the PIN, turn the lock off; requires the current PIN.
 
+**Amendment, 2026-12-31 (screens 3 and 4).** Face ID, Touch ID or a fingerprint opens the lock where the owner said so in screen 3
+or under "You". It is asked for by itself, and the passcode stays beside it. The passcode of the phone is not taken for an answer, and
+a phone that does not hold the passcode of the ledger is not asked at all: see the next amendment.
+
 **Amendment, 2026-12-28 (screen 4).** The passcode digits live in `SecureStorage` — the iOS Keychain
 and the Android KeyStore — while the ledger records only that the lock is on. Those two can come
 apart: a ledger restored onto another phone says it is locked and the passcode did not travel with

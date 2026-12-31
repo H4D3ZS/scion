@@ -11,6 +11,7 @@
 
 use scion::scion_platform::secure::{self, BoxedSecureStorage};
 use scion::scion_platform::{PlatformError, SecureStorage};
+use scion::sdk::biometrics::{self, BiometricKind, BiometricOutcome, BiometricPromptOptions};
 
 use crate::data::Profile;
 use crate::domain::passcode::{self, Change, Lock, Passcode, Refusal, Request};
@@ -59,6 +60,43 @@ pub fn in_force(profile: &Profile, secrets: &Secrets) -> Lock {
         Ok(None) | Err(_) => profile.legacy_pin.clone(),
     };
     Passcode::typed(&held).map_or(Lock::Unreadable, Lock::On)
+}
+
+/// What this phone can recognise its owner by at this moment, in the word the phone has for it.
+#[must_use]
+pub fn recognises_by() -> Option<&'static str> {
+    let sensor = biometrics::availability();
+    match sensor.kind {
+        _ if !sensor.can_authenticate => None,
+        BiometricKind::FaceId => Some("Face ID"),
+        BiometricKind::TouchId => Some("Touch ID"),
+        BiometricKind::Fingerprint => Some("your fingerprint"),
+        BiometricKind::Iris => Some("your eyes"),
+        BiometricKind::None => None,
+    }
+}
+
+/// Whether the phone may open the lock in place of the passcode: the owner said so, and the passcode is on this phone. A ledger
+/// that was restored to another one is not opened by whoever that one recognises.
+#[must_use]
+pub fn may_recognise(profile: &Profile, secrets: &Secrets) -> bool {
+    profile.recognise && matches!(in_force(profile, secrets), Lock::On(_))
+}
+
+/// Has the phone look, and calls `recognised` if it is its owner, on whatever thread the answer comes. The passcode of the phone
+/// itself is not taken for an answer: others may know it.
+pub fn recognise(recognised: impl FnOnce() + Send + 'static) {
+    let options = BiometricPromptOptions {
+        reason: "Open your ledger".into(),
+        title: "Open your ledger".into(),
+        ..BiometricPromptOptions::default()
+    };
+    let answer = move |answer| {
+        if matches!(answer, Ok(BiometricOutcome::Authenticated)) {
+            recognised();
+        }
+    };
+    biometrics::authenticate(options, Box::new(answer));
 }
 
 /// Whether `entered` opens the app.

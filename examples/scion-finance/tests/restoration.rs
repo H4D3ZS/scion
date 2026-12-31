@@ -27,7 +27,7 @@ fn alone() -> MutexGuard<'static, ()> {
 fn launch(root: &Path, left: Option<&[u8]>) -> (Harness, App) {
     set_today(TODAY);
     let vp = viewport(375.0, false);
-    let canvas = Preset::Fintech.theme(false).surface;
+    let canvas = scion_finance::ui::theme_for(false).surface;
     let mut app = None;
     let h = Harness::mount(vp, canvas, |rt| {
         if let Some(left) = left {
@@ -98,7 +98,7 @@ const AFTERNOON: &[Step] = &[
     ("a text to filter by", |h, _| assert!(h.enter("Merchant or note", "a"))),
     ("a category", |h, _| press(h, "Dining")),
     ("an amount", |h, _| assert!(h.enter("At least", "5"))),
-    ("a period", |h, _| press(h, "Last 6")),
+    ("a period", |h, _| press(h, "6 months")),
     ("the filtered list", |h, _| press(h, "Apply")),
     ("an empty form", |h, app| go(h, app, Route::TransactionForm(None))),
     ("a merchant", |h, _| assert!(h.enter("Merchant", "Blue Bottle"))),
@@ -119,7 +119,7 @@ const AFTERNOON: &[Step] = &[
     ("the goal after it was paid in", |h, _| press(h, "Pay in")),
     ("a transaction and the sheet to move it", |h, app| {
         go(h, app, Route::Transaction(1));
-        press(h, "Recategorize");
+        press(h, "Category, Income, change");
     }),
     ("the search, with something in it", |h, app| {
         go(h, app, Route::Search);

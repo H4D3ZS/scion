@@ -638,6 +638,9 @@ pub struct Profile {
     /// Whether the app asks for a passcode on launch. The passcode itself is not in the ledger: see
     /// [`crate::passcode`].
     pub lock: bool,
+    /// Whether the phone may recognise its owner in place of the passcode.
+    #[serde(default)]
+    pub recognise: bool,
     /// The passcode of a ledger saved when it was kept here, until it has been moved out. Never
     /// written once it is empty, and nothing puts one in.
     #[serde(default, rename = "pin", skip_serializing_if = "String::is_empty")]
@@ -654,6 +657,7 @@ impl Default for Profile {
             currency: "USD".to_string(),
             appearance: Appearance::System,
             lock: false,
+            recognise: false,
             legacy_pin: String::new(),
             onboarded: false,
         }

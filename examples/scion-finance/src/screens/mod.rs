@@ -124,14 +124,16 @@ pub fn root(cx: &mut UiContext<'_>, app: App, title: &str, actions: Vec<Action>,
 
 /// A screen about one thing of the ledger, built again when that thing is renamed or gone, because its bar says its name.
 /// `name` is `None` once it has gone.
-pub fn about<K: Clone + PartialEq + 'static>(
+pub fn about<K: std::fmt::Debug + 'static>(
     cx: &mut UiContext<'_>,
     name: impl Fn() -> K + 'static,
     build: impl Fn(&mut UiContext<'_>, &K) + 'static,
 ) {
-    let build = Rc::new(build);
-    cx.dynamic(ContainerKind::VStack, name, move |cx, name| {
-        let (build, name) = (Rc::clone(&build), name.clone());
+    let (build, name) = (Rc::new(build), Rc::new(name));
+    let asked = Rc::clone(&name);
+    // By its text: what somebody left on the page, such as an open sheet, is found again under a key that can be written down.
+    cx.dynamic(ContainerKind::VStack, move || format!("{:?}", asked()), move |cx, _| {
+        let (build, name) = (Rc::clone(&build), name());
         cx.vstack(move |cx| build(cx, &name)).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0))
     })
     .width(Dimension::Percent(100.0))

@@ -10,10 +10,14 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use common::{Harness, Scratch, viewport};
 use scion::scion_platform::secure;
+use scion::sdk::biometrics::{
+    self, AuthCallback, BiometricAvailability, BiometricKind, BiometricOutcome, BiometricPromptOptions, BiometricProvider, SdkError,
+};
 use scion_finance::data::Day;
 use scion_finance::routes::Route;
 use scion_finance::store::Store;
@@ -149,9 +153,10 @@ fn an_open_app_stays_open_when_the_phone_turns_dark() {
 
     let (mut h, _) = launch(&dir, None);
     let again = |h: &mut Harness, is_open: bool| {
+        let is_dark = h.rt.viewport().dark_mode;
+        h.rt.set_viewport(viewport(375.0, !is_dark));
         let mut dark = h.rt.successor();
         assert!(dark.is_restyling());
-        dark.set_viewport(viewport(375.0, true));
         dark.build(|cx| {
             let store = Store::at(cx, TODAY, &*dir);
             mount_over(cx, store, is_open);
@@ -166,6 +171,68 @@ fn an_open_app_stays_open_when_the_phone_turns_dark() {
     assert!(h.tap_text("Unlock"));
     again(&mut h, true);
     assert!(h.shows("Net worth") && !h.shows("Enter your passcode"), "{:?}", h.texts());
+}
+
+/// A phone that recognises its owner, or somebody else, and counts how often it was asked to look.
+#[derive(Clone)]
+struct Sensor {
+    is_owner: Arc<AtomicBool>,
+    looks: Arc<AtomicUsize>,
+    is_there: bool,
+}
+
+impl BiometricProvider for Sensor {
+    fn availability(&self) -> BiometricAvailability {
+        BiometricAvailability { kind: if self.is_there { BiometricKind::FaceId } else { BiometricKind::None }, can_authenticate: self.is_there }
+    }
+
+    fn authenticate(&self, options: &BiometricPromptOptions, callback: AuthCallback) {
+        assert!(!options.fallback_to_passcode, "the passcode of the phone is not the one of the ledger");
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        let is_owner = self.is_owner.load(Ordering::Relaxed);
+        std::thread::spawn(move || callback(if is_owner { Ok(BiometricOutcome::Authenticated) } else { Err(SdkError::Cancelled) })).join().unwrap();
+    }
+}
+
+#[test]
+fn the_phone_may_recognise_its_owner_in_place_of_the_passcode() {
+    let _turn = alone();
+    let dir = dir("face");
+    let sensor = Sensor { is_owner: Arc::new(AtomicBool::new(false)), looks: Arc::default(), is_there: true };
+    biometrics::install(sensor.clone());
+    let wait = |h: &mut Harness| {
+        for _ in 0..3 {
+            h.rt.advance_clock(500);
+            // What came from another thread, which the host fetches when it is woken.
+            h.rt.drain_inbox();
+            h.relayout();
+        }
+    };
+    let (mut h, store) = launch(&dir, Some(&Route::SecuritySetup));
+    assert!(h.shows("Open with Face ID"), "it is not offered: {:?}", h.texts());
+    type_code(&mut h, 0, "7391");
+    assert!(h.tap_text("Finish setup"));
+    assert!(store.profile().recognise && store.profile().lock);
+
+    // Somebody else: the lock stays, and the passcode still opens it.
+    let (mut h, _) = launch(&dir, None);
+    wait(&mut h);
+    assert_eq!(sensor.looks.load(Ordering::Relaxed), 1, "it looks once by itself");
+    assert!(h.shows("Enter your passcode"), "{:?}", h.texts());
+
+    sensor.is_owner.store(true, Ordering::Relaxed);
+    assert!(h.tap_text("Use Face ID"));
+    wait(&mut h);
+    assert!(h.shows("Net worth"), "{:?}", h.texts());
+
+    // On another phone the passcode is not there, and nobody that phone knows opens the ledger.
+    secure::open().unwrap().delete(KEY).unwrap();
+    let before = sensor.looks.load(Ordering::Relaxed);
+    let (mut h, _) = launch(&dir, None);
+    wait(&mut h);
+    assert!(h.shows("Enter your passcode") && !h.shows("Use Face ID"), "{:?}", h.texts());
+    assert_eq!(sensor.looks.load(Ordering::Relaxed), before);
+    biometrics::install(Sensor { is_there: false, ..sensor });
 }
 
 #[test]

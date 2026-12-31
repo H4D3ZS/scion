@@ -16,7 +16,8 @@ devtools = ["scion/devtools"]
 
 [dependencies]
 finance-domain = { path = "domain" }
-scion.workspace = true
+# Face ID, Touch ID or a fingerprint in place of the passcode.
+scion = { workspace = true, features = ["sdk-biometrics"] }
 serde.workspace = true
 
 [dev-dependencies]
