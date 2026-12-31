@@ -20,16 +20,22 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/scion-plugins.XXXXXX"); failed=0
 on() { adb -s "$serial" "$@"; }
 # One string, as the shell of the device reads it.
 sh() { on shell "$1" </dev/null | tr -d '\r'; }
-[ "$(sh 'getprop ro.kernel.qemu')" = 1 ] || { echo "$serial is no emulator, and this writes contacts and events"; exit 2; }
+# Newer images have only the second.
+[[ "$(sh 'getprop ro.kernel.qemu; getprop ro.boot.qemu')" = *1* ]] || { echo "$serial is no emulator, and this writes contacts and events"; exit 2; }
 [ "$(sh 'getprop ro.build.version.sdk')" -ge 35 ] || { echo "$serial is older than Android 15, which has no text of a PDF"; exit 2; }
 
+# Root may write what a provider keeps for its own kind. An image with Play has none, and the shell may do most of it too.
+on root >/dev/null 2>&1; on wait-for-device
+
 check() { if [ "$2" = 0 ]; then echo "passed    $1"; else echo "failed    $1"; failed=1; fi; }
-said() { on logcat -d -v raw -s PluginTour:'*' | tr -d '\r'; }
+# What it said since it was opened last. The log is not cleared: that can fail, and then an old line would pass for a new one.
+opened=0
+said() { on logcat -d -v raw -s 'PluginTour:*' | tr -d '\r' | awk -v mark="=== opened $$ $opened" '$0 == mark { n = 0; on = 1; next } on { line[++n] = $0 } END { for (i = 1; i <= n; i++) print line[i] }'; }
 # Whether the app said a line that begins with $1, within $2 seconds.
 heard() { for _ in $(seq "${2:-15}"); do said | grep -qF -- "$1" && return 0; sleep 1; done; return 1; }
 says() { heard "$1"; check "$1" $?; }
 measured() { heard "$1:"; said | grep -F -- "$1:" | head -1 | sed 's/^/measured  /'; }
-open_app() { on logcat -c; sh "am force-stop $app; am start -W -n $app/dev.scion.runner.ScionActivity" >/dev/null; }
+open_app() { opened=$((opened + 1)); sh "am force-stop $app; log -t PluginTour '=== opened $$ $opened'; am start -W -n $app/dev.scion.runner.ScionActivity" >/dev/null; }
 may() { for one in READ_CONTACTS WRITE_CONTACTS READ_CALENDAR WRITE_CALENDAR; do sh "pm $1 $app android.permission.$one" >/dev/null 2>&1; done; }
 fresh() { sh "pm clear $app" >/dev/null; may revoke; }
 rows() { sh "content query --uri $1 --projection $2 ${3:+--where \"$3\"}" | sed 's/^Row: [0-9]* //' | grep '=' | sort; }
@@ -112,7 +118,7 @@ others() {
 
 # The middle of the first thing on the screen that has $1 in it.
 where() {
-  sh 'uiautomator dump /sdcard/scion.xml >/dev/null 2>&1; cat /sdcard/scion.xml' | tr '>' '\n' | grep -F -- "$1" | head -1 |
+  sh 'uiautomator dump /sdcard/scion.xml >/dev/null 2>&1; cat /sdcard/scion.xml' | tr '>' '\n' | grep -iF -- "$1" | head -1 |
     sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}'
 }
 # Taps it, after going down the screen to it.
@@ -134,13 +140,16 @@ asked() {
   tap "Pick a contact"; says "contacts.pick_contact: unsupported"
   tap "Ask for the calendar"; answer permission_allow_button; says "calendar.request_calendar: passed Granted"
   tap "Sign in with a passkey"; measured "passkeys.authenticate (no challenge)"; measured "passkeys.authenticate"
-  sh 'input keyevent BACK'; tap "Ask for a rating"; measured "rating-prompt.request_review"
+  # Only what the system laid over the app. Without that, Back would leave it.
+  sh 'dumpsys window' | grep mCurrentFocus | grep -q "$app/" || sh 'input keyevent BACK'; tap "Ask for a rating"; measured "rating-prompt.request_review"
   on exec-out screencap -p >"$out/asked.png"
 }
 
 cd "$root" || exit 2
 export ANDROID_SERIAL=$serial
-cargo run -q -p scion-cli --bin scion -- dev --once --platform android --package plugin-tour || exit 2
+# With `--dir`: the name of the app, its plugins and its locked libraries are in its own directory.
+cargo run -q -p scion-cli --bin scion -- dev --once --platform android --dir examples/plugin-tour --package plugin-tour || exit 2
+[ -n "$(sh "pm path $app")" ] || { echo "$app was not installed on $serial"; exit 2; }
 for part in $parts; do
   echo "--- $part"; "$part" || true; said >"$out/$part.log"
   on logcat -d -b crash | grep -q "$app"; [ $? != 0 ]; check "nothing crashed" $?; on logcat -b crash -c
