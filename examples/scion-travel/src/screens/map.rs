@@ -263,7 +263,8 @@ fn cards(cx: &mut UiContext<'_>, app: App, sights: Vec<Attraction>, chosen: Sign
     let height = card_height(viewport, theme, app, &sights);
     let fit = Fit::of(viewport);
     let width = fit.room().min(420.0);
-    let page = cx.create_signal(0usize);
+    // The one that was chosen when the application was ended is chosen still.
+    let page = cx.create_signal(chosen.get_untracked().unwrap_or(0));
     let (count, margin) = (sights.len(), fit.margin());
     // A card that is turned to is the one that is chosen. The first one is not, until somebody moves the cards.
     cx.use_effect(move || {

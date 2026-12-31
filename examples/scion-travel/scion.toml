@@ -2,6 +2,10 @@
 name = "Travel Lab"
 bundle_id = "dev.scion.scion-travel"
 
+# The colour of the clock over a picture.
+[sdk]
+enabled = ["system-ui"]
+
 [ota.allowed_plugins]
 apple-mapkit = true
 

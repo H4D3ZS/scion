@@ -124,14 +124,16 @@ pub fn root(cx: &mut UiContext<'_>, app: App, title: &str, actions: Vec<Action>,
 }
 
 /// Builds the screen again when `key` changes, bar and all: for a name in the bar, or a thing that can be gone.
-pub fn keyed<K: Clone + PartialEq + 'static>(
+pub fn keyed<K: std::fmt::Debug + 'static>(
     cx: &mut UiContext<'_>,
     key: impl Fn() -> K + 'static,
     build: impl Fn(&mut UiContext<'_>, &K) + 'static,
 ) {
-    let build = Rc::new(build);
-    cx.dynamic(ContainerKind::VStack, key, move |cx, key| {
-        let (build, key) = (Rc::clone(&build), key.clone());
+    let (build, key) = (Rc::new(build), Rc::new(key));
+    let asked = Rc::clone(&key);
+    // By its text: what somebody left on the page, such as an open sheet, is found again under a key that can be written down.
+    cx.dynamic(ContainerKind::VStack, move || format!("{:?}", asked()), move |cx, _| {
+        let (build, key) = (Rc::clone(&build), key());
         cx.vstack(move |cx| build(cx, &key)).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0))
     })
     .width(Dimension::Percent(100.0))

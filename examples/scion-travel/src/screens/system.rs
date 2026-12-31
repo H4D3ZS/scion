@@ -234,10 +234,10 @@ pub fn settings(cx: &mut UiContext<'_>, app: App) {
 
         section_heading(cx, "About", theme, None);
         card(cx, theme, move |cx| {
-            key_value_row(cx, "Application", "Travel Lab", false, theme);
+            key_value_row(cx, "App", "Travel Lab", false, theme);
             key_value_row(cx, "Made with", format!("Scion {}", env!("CARGO_PKG_VERSION")), false, theme);
             divider(cx, theme);
-            ListRow::new("Photographs", theme)
+            ListRow::new("Pictures", theme)
                 .subtitle("And who took them")
                 .grouped(true)
                 .mount(cx, move || router.push(Route::Credits));

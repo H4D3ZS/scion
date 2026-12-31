@@ -85,7 +85,7 @@ const PLANNING: &[Step] = &[
     ("discovery", |_, _| {}),
     ("the filters", |h, app| go(h, app, Route::Filters)),
     ("a season", |h, _| press_named(h, "Spring")),
-    ("three days at least", |h, _| (0..3).for_each(|_| press_named(h, "Increase"))),
+    ("three days at least", |h, _| (0..3).for_each(|_| press_named(h, "Increase, At least this many days"))),
     ("what the filter leaves", |h, _| press_named(h, "Show places")),
     ("a place to file, and the sheet that asks where", |h, app| {
         h.rt.enter(|| app.filing.set(Some(scion_travel::data::PlaceRef { kind: scion_travel::data::PlaceKind::City, id: 2 })));
@@ -96,7 +96,14 @@ const PLANNING: &[Step] = &[
         h.relayout();
     }),
     ("a new journey", |h, app| go(h, app, Route::JourneyForm(None))),
-    ("one more traveller", |h, _| press_named(h, "Increase")),
+    ("one more traveller", |h, _| press_named(h, "Increase, Travelling")),
+    ("a stop to add, at the first free time", |h, app| go(h, app, Route::AddStop(1, 0))),
+    ("a place for it", |h, _| press_named(h, "Lagos, Portugal")),
+    ("another time", |h, _| press_named(h, "30 minutes")),
+    ("a pin on the plan", |h, app| {
+        go(h, app, Route::Map(1));
+        press_named(h, "Ribeira Market, pin 2 of 3");
+    }),
 ];
 
 #[test]

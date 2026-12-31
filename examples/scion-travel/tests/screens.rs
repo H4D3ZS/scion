@@ -326,7 +326,7 @@ fn the_pictures_are_photographs_with_a_name_under_them() {
         let h = screen(&route, viewport(375.0, false));
         for (id, n) in h.rt.nodes() {
             let Some((ImageSource::Asset(name), _)) = &n.image else { continue };
-            let Some(key) = name.strip_prefix("assets/pictures/").and_then(|file| file.strip_suffix(".jpg")) else { continue };
+            let Some(key) = name.strip_suffix(".jpg").and_then(|path| path.rsplit('/').next()) else { continue };
             let picture = scion_travel::media::picture(key);
             assert_eq!(picture.key, key, "{route:?}: {key} is not in the table");
             if !h.rt.is_a11y_hidden(id) {

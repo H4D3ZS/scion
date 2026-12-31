@@ -267,7 +267,6 @@ impl RouteTrait for Route {
             gone(Self::JourneyForm(Some(GONE))),
             gone(Self::Checklist(GONE)),
             gone(Self::Budget(GONE)),
-            blank(Self::Discover),
             blank(Self::Search),
             blank(Self::Saved),
             blank(Self::Lists),
@@ -412,7 +411,7 @@ mod tests {
         // The journey form is one screen used twice (new and edit), and thirteen screens are also shown for
         // something that has gone.
         assert_eq!(ids.len(), SCREENS + 1 + 13);
-        assert_eq!(<Route as RouteTrait>::every_route().len(), ids.len() + 14, "and these in another state");
+        assert_eq!(<Route as RouteTrait>::every_route().len(), ids.len() + 13, "and these in another state");
         assert_eq!(Route::tab_roots().len(), Route::TABS.len());
     }
 }

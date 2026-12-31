@@ -281,10 +281,10 @@ fn a_stop_is_added_from_the_day_it_is_for_and_lands_in_time_order() {
     assert!(h.tap("Senhora do Monte, Lisbon", A11yRole::Button), "{:?}", h.texts());
     // Belém Tower is planned from nine to ten, so ten is what it offers.
     assert!(!h.shows("is planned from"), "{:?}", h.texts());
-    assert!(h.tap("Decrease hour", A11yRole::None), "no way to set the hour");
+    assert!(press(&mut h, "Decrease hour"), "no way to set the hour: {:?}", h.texts());
     assert!(h.shows("Belém Tower is planned from 09:00 to 10:00"), "{:?}", h.texts());
-    assert!(h.tap("Increase hour", A11yRole::None) && !h.shows("is planned from"));
-    assert!(h.tap("30 minutes", A11yRole::None), "nor the minute");
+    assert!(press(&mut h, "Increase hour") && !h.shows("is planned from"));
+    assert!(press(&mut h, "30 minutes"), "nor the minute");
     assert!(h.enter("Note", "Bring water") && h.tap_text("Add it"));
 
     assert_eq!(app.router.current(), Route::Day(1, 0), "adding it goes back to the day");
@@ -292,6 +292,15 @@ fn a_stop_is_added_from_the_day_it_is_for_and_lands_in_time_order() {
     let added = store.journey_day(1, 0).expect("the day").stops[1].clone();
     assert_eq!((added.place, added.note.as_str()), (PlaceRef::new(PlaceKind::Attraction, 3), "Bring water"));
     assert!(h.shows("10:30") && h.shows("Bring water"), "it is not on the day: {:?}", h.texts());
+}
+
+/// Presses the control called `name`, of whatever kind it is, as a finger does.
+fn press(h: &mut Harness, name: &str) -> bool {
+    let is_it = |(id, n): &(NodeId, &UiNode)| n.a11y_label.as_deref() == Some(name) && !h.hidden(*id);
+    let found = h.rt.nodes().find(is_it).map(|(id, _)| id);
+    let pressed = found.is_some_and(|id| h.rt.tap(id));
+    h.relayout();
+    pressed
 }
 
 #[test]

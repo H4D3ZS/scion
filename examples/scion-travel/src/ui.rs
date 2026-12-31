@@ -220,25 +220,26 @@ pub fn stage<'a>(
     let dark = picture.dark;
     cx.zstack(move |cx| {
         photo(cx, picture);
-        cx.vstack(move |cx| {
-            // Three stops and not two: a straight run of alpha looks like a line where it begins.
+        let fade = (height * 0.36).clamp(56.0, 170.0).round();
+        cx.zstack(move |cx| {
+            // Three stops and not two: a straight run of alpha looks like a line where it begins. It goes on under the words for a
+            // point, or a height that is no whole pixel leaves a line of the picture between the two.
             let clear = dark & 0xFFFF_FF00;
             cx.view(|_| {})
                 .width(Dimension::Percent(100.0))
-                .height(Dimension::Px((height * 0.36).clamp(56.0, 170.0)))
+                .height(Dimension::Px(fade + 1.0))
+                .align_self(Align::Start)
                 .gradient(Gradient::with_stops(GradientShape::Linear { angle_deg: 90.0 }, [(clear, 0.0), (clear | 0x73, 0.5), (dark, 1.0)]))
-                // Under the band by a point, or a height that is no whole pixel leaves a line of the picture between the two.
-                .margin(Insets { bottom: -1.0, ..Insets::ZERO })
                 .a11y_hidden(true);
             cx.vstack(caption)
                 .gap(2.0)
                 .padding(Insets { top: 0.0, bottom: theme.l, left: theme.l, right: theme.l })
+                .margin(Insets { top: fade, ..Insets::ZERO })
                 .width(Dimension::Percent(100.0))
                 .background(dark);
         })
         .width(Dimension::Percent(100.0))
-        .align_self(Align::End)
-        .justify_content(Justify::End);
+        .align_self(Align::End);
     })
     .width(Dimension::Percent(100.0))
     .height(Dimension::Px(height))
