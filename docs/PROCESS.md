@@ -1,6 +1,7 @@
 # How your project works: records a tool can check
 
-> **New on 31 December 2026.** Its author has tested it, and no independent reading has confirmed yet that a signed approval cannot be made up.
+> **To try, not to rely on, 31 December 2026.** An independent reading found five ways to make an approval look present without the key of anybody on
+> the list, and five to make a criterion look tested. The signature itself holds. It is being corrected, and this note goes when a second reader has said yes.
 
 An app needs none of this. Without `[sdlc]` in `scion.toml` there is no file, no rule and no line in the output.
 

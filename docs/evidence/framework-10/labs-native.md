@@ -1,5 +1,10 @@
 # Finance and Travel beside the best app of their kind
 
+> **31 December 2026, afterwards.** An independent tester used both apps as an accountant and a traveller would, and none of the checks below had seen
+> what they found: Finance counts a refund as income, loses money in a transfer, ignores "carry what is left" and moves a bill from the 31st to the
+> 28th; in Travel every new journey begins in Lisbon, and its budget takes no entry. What is below is about how the apps look and what was touched,
+> and it stands. The rest is being corrected, and another tester follows.
+
 31 December 2026, on `0d8c80ad`. Tiers: **headless** (`scion verify`, 24 scenarios a screen, text measured by a mock), **catalyst**
 (`scion verify --native`, eleven looks a screen, UIKit in a window of a Mac), **simulator** (iPhone 17 Pro, iOS 26.3, by hand). No phone was used.
 
