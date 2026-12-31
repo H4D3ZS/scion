@@ -122,10 +122,17 @@ define_class!(
     }
 );
 
-fn session() -> &'static NSURLSession {
+/// The one session of the app, for `scion::net` and for pictures. It keeps nothing: Apple's default one has a cookie store
+/// and a disk cache for the whole app, so the requests of the next person would carry the cookies of the one before. A
+/// server that wants a cookie sends it, and the app sends it back in a header.
+pub(crate) fn session() -> &'static NSURLSession {
     static SESSION: OnceLock<Retained<NSURLSession>> = OnceLock::new();
     SESSION.get_or_init(|| {
         let config = NSURLSessionConfiguration::defaultSessionConfiguration();
+        config.setHTTPCookieStorage(None);
+        config.setHTTPShouldSetCookies(false);
+        config.setURLCache(None);
+        config.setURLCredentialStorage(None);
         let delegate: Retained<ScionNetDelegate> = {
             let this = ScionNetDelegate::alloc().set_ivars(());
             // SAFETY: plain `-[NSObject init]` on a freshly allocated instance.

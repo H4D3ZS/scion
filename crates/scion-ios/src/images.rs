@@ -23,6 +23,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
@@ -30,10 +31,10 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
 use objc2_core_foundation::{CGFloat, CGSize};
 use objc2_foundation::{
-    NSData, NSError, NSHTTPURLResponse, NSString, NSURL, NSURLResponse, NSURLSession,
+    NSData, NSError, NSHTTPURLResponse, NSString, NSURL, NSURLResponse,
 };
 use objc2_ui_kit::{UIColor, UIImage, UIImageView, UIView, UIViewAnimationOptions};
-use scion_core::{ContentMode, ImageSource};
+use scion_core::{ContentMode, Failure, ImageSource};
 
 use crate::image_requests::ImageRequests;
 use crate::picture_cache::{Decoded, Kept, Place, PictureCache};
@@ -137,6 +138,22 @@ fn disk_dir() -> Option<PathBuf> {
 
 fn disk_path(url: &str) -> Option<PathBuf> {
     Some(disk_dir()?.join(format!("{:016x}", fnv(url.as_bytes()))))
+}
+
+/// Counts the sign-outs. A picture that was asked for before the last one is not kept.
+static PEOPLE: AtomicU64 = AtomicU64::new(0);
+
+/// Has a sign-out delete the pictures that were loaded, in memory and on the disk.
+pub(crate) fn install() {
+    scion_core::forgets("the pictures that were loaded", || {
+        PEOPLE.fetch_add(1, Ordering::SeqCst);
+        PIPELINE.with(|cell| cell.borrow_mut().memory.clear());
+        let Some(dir) = disk_dir() else { return Ok(()) };
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::Failed(e.to_string())),
+            _ => Ok(()),
+        }
+    });
 }
 
 /// Deletes the oldest cached files until the directory fits [`DISK_BUDGET_BYTES`].
@@ -277,12 +294,13 @@ fn work(origin: Origin, job: Job, prune: bool) {
     });
 }
 
-/// Fetches `url` with the shared `NSURLSession`; `done` runs on the session's delegate queue
+/// Fetches `url` with the session of `scion::net`; `done` runs on the session's delegate queue
 /// (a background thread) with the body of a 2xx response, which is also written to disk.
 fn fetch(url: String, done: impl Fn(Option<Vec<u8>>) + 'static) {
     let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(&url)) else {
         return done(None);
     };
+    let person = PEOPLE.load(Ordering::SeqCst);
     let handler = RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
         // SAFETY: NSURLSession passes either null or valid objects that outlive this callback.
         let (data, response) = unsafe { (data.as_ref(), response.as_ref()) };
@@ -290,15 +308,20 @@ fn fetch(url: String, done: impl Fn(Option<Vec<u8>>) + 'static) {
             .and_then(|r| r.downcast_ref::<NSHTTPURLResponse>())
             .is_none_or(|http| (200..300).contains(&http.statusCode()));
         let body = data.filter(|_| error.is_null() && ok_status).map(|d| d.to_vec());
-        if let (Some(bytes), Some(path)) = (&body, disk_path(&url)) {
+        let is_theirs = || PEOPLE.load(Ordering::SeqCst) == person;
+        if let (Some(bytes), Some(path)) = (&body, disk_path(&url).filter(|_| is_theirs())) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(path, bytes);
+            let _ = std::fs::write(&path, bytes);
+            // Somebody signed out while it was written.
+            if !is_theirs() {
+                let _ = std::fs::remove_file(path);
+            }
         }
         done(body);
     });
-    let session = NSURLSession::sharedSession();
+    let session = crate::net::session();
     // SAFETY: the completion block is copied by NSURLSession and only touches Send data.
     let task = unsafe { session.dataTaskWithURL_completionHandler(&ns_url, &handler) };
     task.resume();
@@ -306,14 +329,16 @@ fn fetch(url: String, done: impl Fn(Option<Vec<u8>>) + 'static) {
 
 /// Where the bytes of `source` come from, and what the cache calls it. `None` for a symbol and for a picture that only UIKit finds.
 fn origin(source: &ImageSource) -> Option<(Origin, String)> {
-    Some(match source {
+    let (origin, name) = match source {
         ImageSource::Url(url) => match url.strip_prefix("file://") {
             Some(path) => (Origin::File(PathBuf::from(path)), url.clone()),
             None => (Origin::Remote(url.clone()), url.clone()),
         },
         ImageSource::Bytes(bytes) => (Origin::Bytes(Arc::new(bytes.clone())), format!("b{:x}-{:016x}", bytes.len(), digest(bytes))),
         ImageSource::Asset(name) => (Origin::File(bundled(name)?), name.clone()),
-    })
+    };
+    // One that is still on its way when somebody signs out is not found again.
+    Some((origin, format!("{}|{name}", PEOPLE.load(Ordering::SeqCst))))
 }
 
 /// Decodes the pictures in `root` in the size of a page, because a finger has just been put on it and the next screen may show

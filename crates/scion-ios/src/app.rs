@@ -1637,6 +1637,7 @@ fn boot_state(
     crate::net::install();
     crate::secure_storage::KeychainStorage::install();
     crate::restoration::install();
+    crate::images::install();
     crate::embed::plugins::install();
     scion_core::crash::install_panic_hook();
     #[cfg(any(
