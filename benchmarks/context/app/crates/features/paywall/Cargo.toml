@@ -1,0 +1,11 @@
+[package]
+name = "feature-paywall"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "feature_paywall"
+
+[dependencies]
+scion = { workspace = true, features = ["sdk-browser"] }
+scion-plugin-store.workspace = true

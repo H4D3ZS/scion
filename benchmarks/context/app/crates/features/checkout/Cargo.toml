@@ -1,0 +1,10 @@
+[package]
+name = "feature-checkout"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "feature_checkout"
+
+[dependencies]
+scion.workspace = true

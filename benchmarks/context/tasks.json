@@ -1,0 +1,626 @@
+[
+ {
+  "id": "signup",
+  "task": "Add a sign up screen with name, email and password. Show what is wrong under each field, and only let a valid form through.",
+  "solution": [
+   "crates/features/signup/src/screens/signup.rs",
+   "crates/features/signup/tests/signup_screen.rs"
+  ],
+  "verify": [
+   "scion new feature signup",
+   "cargo test -p feature-signup",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "orders",
+  "task": "Show the list of my orders. A tap on an order opens its details with a way back.",
+  "solution": [
+   "crates/features/orders/src/screens/orders.rs",
+   "crates/features/orders/tests/orders_screen.rs",
+   {
+    "file": "crates/app-shell/src/lib.rs",
+    "lines": "[Oo]rders?\\\\b"
+   }
+  ],
+  "verify": [
+   "scion new feature orders",
+   "cargo test -p feature-orders",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "offline",
+  "task": "Load the orders from https://api.example.com/orders. Show a loading, an empty and an error state with a retry button, and the last saved orders when there is no network.",
+  "solution": [
+   "crates/features/offline/src/screens/offline.rs",
+   "crates/features/offline/tests/offline_screen.rs"
+  ],
+  "facts": [
+   {
+    "what": "serde has to be a dependency of the crate",
+    "find": "serde = \\{ version",
+    "else": [
+     "docs",
+     "--section",
+     "fetch"
+    ]
+   }
+  ],
+  "asked": [
+   {
+    "what": "`scion api show ErrorState`",
+    "run": [
+     "api",
+     "show",
+     "ErrorState"
+    ],
+    "leads_to": "empty_state"
+   },
+   {
+    "what": "`scion api show skeleton_list`",
+    "run": [
+     "api",
+     "show",
+     "skeleton_list"
+    ],
+    "leads_to": "::skeleton\\b"
+   }
+  ],
+  "verify": [
+   "scion new feature offline",
+   "cargo test -p feature-offline",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "paywall",
+  "task": "Add a paywall with a monthly and a yearly subscription, a buy button and restore purchases.",
+  "solution": [
+   "crates/features/paywall/src/screens/paywall.rs",
+   "crates/features/paywall/tests/paywall_screen.rs",
+   "scion.toml"
+  ],
+  "facts": [
+   {
+    "what": "the package that sells",
+    "find": "scion plugin add store",
+    "else": "docs/COMMERCE.md"
+   },
+   {
+    "what": "how a product is written down",
+    "find": "= \\\"subscription pro P1M",
+    "else": "docs/COMMERCE.md"
+   },
+   {
+    "what": "how the store is opened",
+    "find": "Store::selling\\(cx, include_str!",
+    "else": "docs/COMMERCE.md"
+   },
+   {
+    "what": "the screen that sells",
+    "find": "Paywall::new\\(",
+    "else": "docs/COMMERCE.md"
+   }
+  ],
+  "false": [
+   {
+    "what": "Scion does not have it",
+    "find": "do not use: paywall[^\\n]*\\n?[^\\n]*Scion does not have it|In-app purchases: Scion has no API"
+   }
+  ],
+  "asked": [
+   {
+    "what": "`scion plugin info store`",
+    "run": [
+     "plugin",
+     "info",
+     "store"
+    ],
+    "leads_to": "plugin add store"
+   },
+   {
+    "what": "`scion api search paywall`",
+    "run": [
+     "api",
+     "search",
+     "paywall"
+    ],
+    "leads_to": "plugin add store"
+   }
+  ],
+  "verify": [
+   "scion plugin add store",
+   "scion new feature paywall",
+   "cargo test -p feature-paywall",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "chart",
+  "task": "Show the sales of the last six months as a bar chart.",
+  "solution": [
+   "crates/features/chart/src/screens/chart.rs",
+   "crates/features/chart/tests/chart_screen.rs"
+  ],
+  "verify": [
+   "scion new feature chart",
+   "cargo test -p feature-chart",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "widget",
+  "task": "Add a home screen widget that shows the next delivery.",
+  "solution": [
+   "src/next_delivery.rs",
+   "scion.toml"
+  ],
+  "facts": [
+   {
+    "what": "the command that makes the extension",
+    "find": "scion open ios --new-extension \\S+ --kind widget",
+    "else": "docs/NOTIFICATIONS.md"
+   },
+   {
+    "what": "what it shows is one Rust struct",
+    "find": "state = \\\"",
+    "else": "docs/NOTIFICATIONS.md"
+   },
+   {
+    "what": "how it gets the struct",
+    "find": "app_group::show\\(",
+    "else": "docs/NOTIFICATIONS.md"
+   },
+   {
+    "what": "how it is drawn again",
+    "find": "home-widgets",
+    "else": "docs/NOTIFICATIONS.md"
+   }
+  ],
+  "false": [
+   {
+    "what": "Scion has no widgets",
+    "find": "Home screen widgets: Scion has no API"
+   }
+  ],
+  "asked": [
+   {
+    "what": "`scion api search home screen widget`",
+    "run": [
+     "api",
+     "search",
+     "home",
+     "screen",
+     "widget"
+    ],
+    "leads_to": "app_group::show|--kind widget"
+   }
+  ],
+  "verify": [
+   "scion add app-group",
+   "scion plugin add home-widgets",
+   "scion open ios --new-extension next-delivery --kind widget",
+   "cargo test",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "cut-text",
+  "task": "Bug: on a small phone with large type the price in the order row is cut off. Fix the layout.",
+  "solution": [
+   "crates/features/orders/src/screens/orders.rs"
+  ],
+  "verify": [
+   "cargo test -p feature-orders",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "feature",
+  "task": "Add a Wishlist tab with its own screen.",
+  "solution": [
+   {
+    "file": "crates/app-shell/src/lib.rs",
+    "lines": "[Ww]ishlist"
+   }
+  ],
+  "facts": [
+   {
+    "what": "the command that adds one",
+    "find": "scion new feature",
+    "else": "docs/SETUP.md"
+   }
+  ],
+  "verify": [
+   "scion new feature wishlist",
+   "cargo test -p feature-wishlist",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "settings",
+  "task": "Add a settings screen with a switch for notifications and a choice of light, dark or system appearance, saved across restarts.",
+  "solution": [
+   "crates/features/settings/src/screens/settings.rs",
+   {
+    "file": "crates/app-shell/src/lib.rs",
+    "lines": "[Ss]ettings"
+   }
+  ],
+  "facts": [
+   {
+    "what": "serde has to be a dependency of the crate",
+    "find": "serde = \\{ version",
+    "else": [
+     "docs",
+     "--section",
+     "saved-list"
+    ]
+   }
+  ],
+  "asked": [
+   {
+    "what": "`scion api show native_segmented_control`",
+    "run": [
+     "api",
+     "show",
+     "native_segmented_control"
+    ],
+    "leads_to": "SegmentedControl"
+   }
+  ],
+  "verify": [
+   "scion new feature settings",
+   "cargo test -p feature-settings",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "delete-undo",
+  "task": "Swipe an order to delete it, ask before deleting, and offer undo for five seconds.",
+  "solution": [
+   "crates/features/wishlist/src/screens/wishlist.rs",
+   "crates/features/wishlist/tests/wishlist_screen.rs"
+  ],
+  "asked": [
+   {
+    "what": "`scion api show ToastQueue::new`",
+    "run": [
+     "api",
+     "show",
+     "ToastQueue::new"
+    ],
+    "leads_to": "ToastQueue::create|ToastQueue has:.* create "
+   },
+   {
+    "what": "`scion api show ToastQueue::mount`",
+    "run": [
+     "api",
+     "show",
+     "ToastQueue::mount"
+    ],
+    "leads_to": "toast_host"
+   },
+   {
+    "what": "`scion api show swipeable_row`",
+    "run": [
+     "api",
+     "show",
+     "swipeable_row"
+    ],
+    "leads_to": "swipe_action_row"
+   }
+  ],
+  "verify": [
+   "scion new feature wishlist",
+   "cargo test -p feature-wishlist",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "search",
+  "task": "Filter the products while the user types, 300 ms after the last key, and say so when nothing is found.",
+  "solution": [
+   "crates/features/search/src/screens/search.rs",
+   "crates/features/search/tests/search_screen.rs"
+  ],
+  "asked": [
+   {
+    "what": "`scion api show use_debounced`",
+    "run": [
+     "api",
+     "show",
+     "use_debounced"
+    ],
+    "leads_to": "after_ms|debounce"
+   }
+  ],
+  "verify": [
+   "scion new feature search",
+   "cargo test -p feature-search",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "filter-sheet",
+  "task": "Open a bottom sheet with a price slider and a list of categories to filter the products.",
+  "solution": [
+   "crates/features/filters/src/screens/filters.rs"
+  ],
+  "verify": [
+   "scion new feature filters",
+   "cargo test -p feature-filters",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "sign-in",
+  "task": "Sign in with email and password, keep the token safe, and show the sign in screen until the user is signed in.",
+  "solution": [
+   "crates/features/account/src/screens/account.rs",
+   {
+    "file": "crates/app-shell/src/lib.rs",
+    "lines": "gate|sign_in|SignIn|Redacted"
+   }
+  ],
+  "facts": [
+   {
+    "what": "the module that keeps a secret",
+    "find": "secure_store::set\\(",
+    "else": [
+     "docs",
+     "--section",
+     "native-capabilities"
+    ]
+   },
+   {
+    "what": "the gate of the router",
+    "find": "router\\.gate\\(|Router::gate\\b",
+    "else": [
+     "api",
+     "show",
+     "Router::gate"
+    ]
+   },
+   {
+    "what": "switched on with `scion add`",
+    "find": "(?m)scion add [\\w -]*secure-store|^\\s*secure-store\\b",
+    "else": [
+     "add",
+     "--list"
+    ]
+   }
+  ],
+  "verify": [
+   "scion add secure-store",
+   "scion new feature account",
+   "cargo test -p feature-account",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "deep-link",
+  "task": "Open a product from the link shop://product/42.",
+  "solution": [
+   {
+    "file": "crates/app-shell/src/lib.rs",
+    "lines": "[Pp]roduct|deep_link|every_route|route_id|RouteFixture::new"
+   },
+   "scion.toml"
+  ],
+  "facts": [
+   {
+    "what": "the app has to own the scheme",
+    "find": "\\[links\\]",
+    "else": [
+     "docs",
+     "--llms",
+     "--topic",
+     "navigation"
+    ]
+   },
+   {
+    "what": "what a link opens",
+    "find": "fn parse_deep_link\\(",
+    "else": [
+     "api",
+     "show",
+     "Route::parse_deep_link"
+    ]
+   }
+  ],
+  "false": [
+   {
+    "what": "a link is rebuilt through `from_route_id`",
+    "find": "deep links are rebuilt through this"
+   }
+  ],
+  "verify": [
+   "cargo test",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "photo",
+  "task": "Let the user pick a photo from the library as profile picture, and handle a refused permission.",
+  "solution": [
+   "crates/features/photo/src/screens/photo.rs"
+  ],
+  "facts": [
+   {
+    "what": "switched on with `scion add`",
+    "find": "(?m)scion add [\\w -]*photos|^\\s*photos\\b",
+    "else": [
+     "add",
+     "--list"
+    ]
+   },
+   {
+    "what": "the answer comes on another thread",
+    "find": "another thread|OS thread",
+    "else": [
+     "docs",
+     "--section",
+     "native-capabilities"
+    ]
+   }
+  ],
+  "asked": [
+   {
+    "what": "`scion api show UiContext::image_file`",
+    "run": [
+     "api",
+     "show",
+     "UiContext::image_file"
+    ],
+    "leads_to": "UiContext::image|ImageSource"
+   },
+   {
+    "what": "`scion api show photos::SdkError`",
+    "run": [
+     "api",
+     "show",
+     "photos::SdkError"
+    ],
+    "leads_to": "scion::sdk::SdkError"
+   }
+  ],
+  "verify": [
+   "scion add photos",
+   "scion new feature photo",
+   "cargo test -p feature-photo",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "reminder",
+  "task": "Remind the user of a delivery with a local notification an hour before it.",
+  "solution": [
+   "crates/features/reminder/src/screens/reminder.rs"
+  ],
+  "facts": [
+   {
+    "what": "switched on with `scion add`",
+    "find": "(?m)scion add [\\w -]*notifications|^\\s*notifications\\b",
+    "else": [
+     "add",
+     "--list"
+    ]
+   }
+  ],
+  "false": [
+   {
+    "what": "no phone can show a notification",
+    "find": "Backends: iOS unsupported, Android unsupported|UNSUPPORTED: push: iOS"
+   }
+  ],
+  "asked": [
+   {
+    "what": "`scion api show push::When`",
+    "run": [
+     "api",
+     "show",
+     "push::When"
+    ],
+    "leads_to": "push::Trigger"
+   }
+  ],
+  "verify": [
+   "scion add notifications",
+   "scion new feature reminder",
+   "cargo test -p feature-reminder",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "checkout",
+  "task": "A checkout form with a delivery date and a quantity, and a total in cents that is always right.",
+  "solution": [
+   "crates/features/checkout/src/screens/checkout.rs",
+   "crates/features/checkout/tests/checkout_screen.rs"
+  ],
+  "asked": [
+   {
+    "what": "`scion api show date_picker`",
+    "run": [
+     "api",
+     "show",
+     "date_picker"
+    ],
+    "leads_to": "native_date_picker"
+   },
+   {
+    "what": "`scion api show format_cents`",
+    "run": [
+     "api",
+     "show",
+     "format_cents"
+    ],
+    "leads_to": "cents / 100|fn \\\\w*money|Money"
+   }
+  ],
+  "verify": [
+   "scion new feature checkout",
+   "cargo test -p feature-checkout",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "expand",
+  "task": "Expand a product card with a spring animation to show its description, and respect reduced motion.",
+  "solution": [
+   "crates/features/expand/src/screens/expand.rs",
+   "crates/features/expand/tests/expand_screen.rs"
+  ],
+  "verify": [
+   "scion new feature expand",
+   "cargo test -p feature-expand",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "tablet",
+  "task": "On a tablet show the list of products next to the details; on a phone show one after the other.",
+  "solution": [
+   "crates/features/catalog/src/screens/catalog.rs",
+   "crates/features/catalog/tests/catalog_screen.rs"
+  ],
+  "verify": [
+   "scion new feature catalog",
+   "cargo test -p feature-catalog",
+   "scion check",
+   "scion verify --summary"
+  ]
+ },
+ {
+  "id": "brand",
+  "task": "Use our brand colour #0B6E4F everywhere, in light and dark mode.",
+  "solution": [
+   "crates/design-tokens/src/lib.rs"
+  ],
+  "verify": [
+   "cargo test",
+   "scion check",
+   "scion verify --summary"
+  ]
+ }
+]

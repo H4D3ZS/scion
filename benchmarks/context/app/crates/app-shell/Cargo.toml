@@ -1,0 +1,28 @@
+[package]
+name = "app-shell"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "app_shell"
+
+[dependencies]
+scion.workspace = true
+design-tokens.workspace = true
+feature-home.workspace = true
+feature-wishlist.workspace = true
+feature-signup.workspace = true
+feature-orders.workspace = true
+feature-offline.workspace = true
+feature-paywall.workspace = true
+feature-chart.workspace = true
+feature-settings.workspace = true
+feature-search.workspace = true
+feature-filters.workspace = true
+feature-account.workspace = true
+feature-photo.workspace = true
+feature-reminder.workspace = true
+feature-checkout.workspace = true
+feature-expand.workspace = true
+feature-catalog.workspace = true
+scion-plugin-store.workspace = true

@@ -1,0 +1,54 @@
+# Settings of this app for `scion dev`, `scion deploy` and `scion ship`.
+[app]
+name = "Shop"
+# Yours for good once the app is in a store: put your own domain in it first.
+bundle_id = "com.example.shop"
+version = "0.1.0"
+# Goes up with every upload to a store.
+build = 1
+# A square PNG of 1024 pixels or more. Scion draws an icon if there is none.
+# icon = "icon.png"
+# The colour behind the app while it starts, in light and dark mode.
+# splash_background = "#FFFFFF"
+# splash_dark_background = "#101418"
+
+[sdk]
+enabled = ["app-group", "browser", "photos", "notifications", "secure-store"]
+
+[store.products]
+# What you sell, by the ids of App Store Connect and Play Console. The second word is what it opens, or what is counted.
+pro_monthly = "subscription pro P1M play=pro/monthly"
+pro_yearly = "subscription pro P1Y play=pro/yearly"
+# lifetime = "unlock pro"
+# coins_100 = "consumable coins 100"
+
+[plugins.storekit2]
+crate = "scion-plugin-storekit2"
+tier = "B"
+path = "<scion>/plugins/storekit2"
+
+[ota.allowed_plugins]
+storekit2 = true
+play-billing = true
+home-widgets = true
+
+[plugins.play-billing]
+crate = "scion-plugin-play-billing"
+tier = "B"
+path = "<scion>/plugins/play-billing"
+
+[plugins.play-billing.android]
+permissions = ["com.android.vending.BILLING"]
+
+[links]
+scheme = "shop"
+
+[plugins.home-widgets]
+crate = "scion-plugin-home-widgets"
+tier = "B"
+path = ".scion/plugins/scion-plugin-home-widgets"
+
+[ios.extensions.next-delivery]
+kind = "widget"
+app_groups = ["group.com.example.shop"]
+state = "src/next_delivery.rs::NextDelivery"

@@ -1,0 +1,62 @@
+# `shop`: a Project Scion app. Each screen lives in its own small crate, so editing one
+# rebuilds that crate and relinks the app instead of recompiling everything.
+[workspace]
+members = ["crates/app-shell", "crates/design-tokens", "crates/features/home", "crates/features/wishlist", "crates/features/signup", "crates/features/orders", "crates/features/offline", "crates/features/paywall", "crates/features/chart", "crates/features/settings", "crates/features/search", "crates/features/filters", "crates/features/account", "crates/features/photo", "crates/features/reminder", "crates/features/checkout", "crates/features/expand", "crates/features/catalog"]
+
+[workspace.dependencies]
+scion = { package = "scion-framework", path = "<scion>/crates/scion" }
+scion-plugin-store = { path = "<scion>/plugins/store" }
+app-shell = { path = "crates/app-shell" }
+design-tokens = { path = "crates/design-tokens" }
+feature-home = { path = "crates/features/home" }
+feature-wishlist = { path = "crates/features/wishlist" }
+feature-signup = { path = "crates/features/signup" }
+feature-orders = { path = "crates/features/orders" }
+feature-offline = { path = "crates/features/offline" }
+feature-paywall = { path = "crates/features/paywall" }
+feature-chart = { path = "crates/features/chart" }
+feature-settings = { path = "crates/features/settings" }
+feature-search = { path = "crates/features/search" }
+feature-filters = { path = "crates/features/filters" }
+feature-account = { path = "crates/features/account" }
+feature-photo = { path = "crates/features/photo" }
+feature-reminder = { path = "crates/features/reminder" }
+feature-checkout = { path = "crates/features/checkout" }
+feature-expand = { path = "crates/features/expand" }
+feature-catalog = { path = "crates/features/catalog" }
+
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "shop"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+scion = { workspace = true, features = ["sdk-app-group"] }
+app-shell.workspace = true
+scion-plugin-store.workspace = true
+scion-plugin-storekit2 = { path = "<scion>/plugins/storekit2" }
+scion-plugin-play-billing = { path = "<scion>/plugins/play-billing" }
+scion-plugin-home-widgets = { path = ".scion/plugins/scion-plugin-home-widgets" }
+
+[dev-dependencies]
+feature-account.workspace = true
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 1
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

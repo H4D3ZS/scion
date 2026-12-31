@@ -1,0 +1,164 @@
+{
+ "signup": {
+  "bytes": 26925,
+  "reads": 6,
+  "commands": 7,
+  "failures": 0,
+  "why": []
+ },
+ "orders": {
+  "bytes": 34195,
+  "reads": 10,
+  "commands": 10,
+  "failures": 0,
+  "why": []
+ },
+ "offline": {
+  "bytes": 26730,
+  "reads": 9,
+  "commands": 10,
+  "failures": 1,
+  "why": [
+   "dead end: `scion api show ErrorState`"
+  ]
+ },
+ "paywall": {
+  "bytes": 34586,
+  "reads": 11,
+  "commands": 11,
+  "failures": 4,
+  "why": [
+   "no tool says it: how a product is written down (docs/COMMERCE.md)",
+   "untrue: Scion does not have it",
+   "dead end: `scion plugin info store`",
+   "dead end: `scion api search paywall`"
+  ]
+ },
+ "chart": {
+  "bytes": 21787,
+  "reads": 6,
+  "commands": 7,
+  "failures": 0,
+  "why": []
+ },
+ "widget": {
+  "bytes": 35435,
+  "reads": 8,
+  "commands": 9,
+  "failures": 3,
+  "why": [
+   "no tool says it: the command that makes the extension (docs/NOTIFICATIONS.md)",
+   "untrue: Scion has no widgets",
+   "dead end: `scion api search home screen widget`"
+  ]
+ },
+ "cut-text": {
+  "bytes": 28287,
+  "reads": 7,
+  "commands": 7,
+  "failures": 0,
+  "why": []
+ },
+ "feature": {
+  "bytes": 28134,
+  "reads": 5,
+  "commands": 5,
+  "failures": 0,
+  "why": []
+ },
+ "settings": {
+  "bytes": 30975,
+  "reads": 8,
+  "commands": 8,
+  "failures": 0,
+  "why": []
+ },
+ "delete-undo": {
+  "bytes": 27951,
+  "reads": 19,
+  "commands": 20,
+  "failures": 2,
+  "why": [
+   "dead end: `scion api show ToastQueue::new`",
+   "dead end: `scion api show ToastQueue::mount`"
+  ]
+ },
+ "search": {
+  "bytes": 29272,
+  "reads": 11,
+  "commands": 12,
+  "failures": 0,
+  "why": []
+ },
+ "filter-sheet": {
+  "bytes": 25612,
+  "reads": 7,
+  "commands": 8,
+  "failures": 0,
+  "why": []
+ },
+ "sign-in": {
+  "bytes": 42197,
+  "reads": 16,
+  "commands": 17,
+  "failures": 0,
+  "why": []
+ },
+ "deep-link": {
+  "bytes": 32508,
+  "reads": 8,
+  "commands": 6,
+  "failures": 1,
+  "why": [
+   "untrue: a link is rebuilt through `from_route_id`"
+  ]
+ },
+ "photo": {
+  "bytes": 33882,
+  "reads": 15,
+  "commands": 17,
+  "failures": 1,
+  "why": [
+   "dead end: `scion api show photos::SdkError`"
+  ]
+ },
+ "reminder": {
+  "bytes": 27475,
+  "reads": 14,
+  "commands": 16,
+  "failures": 1,
+  "why": [
+   "untrue: no phone can show a notification"
+  ]
+ },
+ "checkout": {
+  "bytes": 28845,
+  "reads": 12,
+  "commands": 13,
+  "failures": 1,
+  "why": [
+   "dead end: `scion api show format_cents`"
+  ]
+ },
+ "expand": {
+  "bytes": 27257,
+  "reads": 8,
+  "commands": 9,
+  "failures": 0,
+  "why": []
+ },
+ "tablet": {
+  "bytes": 26722,
+  "reads": 8,
+  "commands": 9,
+  "failures": 0,
+  "why": []
+ },
+ "brand": {
+  "bytes": 22766,
+  "reads": 5,
+  "commands": 4,
+  "failures": 0,
+  "why": []
+ }
+}

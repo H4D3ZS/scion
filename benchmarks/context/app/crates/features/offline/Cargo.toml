@@ -1,0 +1,12 @@
+[package]
+name = "feature-offline"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "feature_offline"
+
+[dependencies]
+scion.workspace = true
+serde = { version = "1", features = ["derive"] }
+feature-orders.workspace = true

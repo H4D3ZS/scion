@@ -1,0 +1,10 @@
+[package]
+name = "feature-expand"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "feature_expand"
+
+[dependencies]
+scion.workspace = true
