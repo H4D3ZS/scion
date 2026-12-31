@@ -61,10 +61,21 @@ from UTC, and today. It writes and reads amounts, dates and times by one value. 
 | What means nothing here, or two things, is refused and not guessed at | unit | **passed** |
 | A tree that read it is built again at midnight and for another region, and keeps what is half typed; one that did not is left alone | unit | **passed** |
 | Both apps go over midnight at the end of the year | headless | **passed** |
-| iOS and Android tell it | compiled | the values and the notifications: *not executed* |
+| iOS tells it: on a Mac that is set to the United States both apps begin the week on Sunday, say 9:00 AM and January 24, and have the local day | catalyst | **passed**, by eye |
+| iOS tells it again when the settings, the zone or the day change | compiled | *not executed* |
+| Android tells it, and again | compiled | *not executed* |
 | A browser | | *unsupported*: it has the neutral region |
 | Names of months in other languages, the place of a currency's sign | | *unsupported* |
 
 A fault found by reading and by no test: on Android a flush did not ask whether it is another day, so nothing would have been built again at
 midnight. It asks now. No test here shows it.
 
+## The audits
+
+| What | Tier | State |
+|---|---|---|
+| `scion verify --all-screens`, Finance and Travel | headless | **passed** |
+| `scion verify --native`: 495 pictures of Finance, 594 of Travel, in eleven looks | catalyst | **passed**, no violation |
+
+They ran before the last seven changes of style and before the move to `c4238268`, which touches no crate. Pictures did not find the faults
+above, and they do not prove that there are no others.
