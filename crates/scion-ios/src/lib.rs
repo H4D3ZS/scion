@@ -22,6 +22,7 @@ pub mod edges;
 pub mod glass;
 pub mod hook_bus;
 pub mod image_requests;
+pub mod picture_cache;
 pub mod native;
 pub mod navigation;
 pub mod paging;

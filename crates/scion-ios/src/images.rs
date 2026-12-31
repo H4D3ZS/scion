@@ -10,13 +10,17 @@
 //!   files pruned first, once per launch).
 //! - **Correctness under recycling**: every request carries a per-view token; a completion for a
 //!   view that has since been rebound to another image (a recycled list cell) is dropped. The
-//!   view is cleared while loading, so a recycled cell never flashes the previous item's image.
+//!   view is cleared while loading, so a recycled cell never flashes the previous item's image. The
+//!   same picture in another size is not another image: it stands in, enlarged, until the sharp one is
+//!   there (`picture_cache.rs`).
+//! - **Ahead of time**: a finger on something that answers to touch has its pictures decoded in the
+//!   size of a page, because that is where a tap leads.
 //! - **Placeholder**: `.placeholder_color(..)` fills the view while it has no image (loading or
 //!   failed), in place of the node's own background.
 //! - **Fade**: network/disk loads cross-dissolve in over 220ms; memory-cache hits appear instantly.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,11 +36,14 @@ use objc2_ui_kit::{UIColor, UIImage, UIImageView, UIView, UIViewAnimationOptions
 use scion_core::{ContentMode, ImageSource};
 
 use crate::image_requests::ImageRequests;
+use crate::picture_cache::{Decoded, Kept, Place, PictureCache};
 
 /// Decoded-image memory budget.
 const MEMORY_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 /// Encoded-bytes disk budget.
 const DISK_BUDGET_BYTES: u64 = 128 * 1024 * 1024;
+/// The most pictures one touch has decoded in advance. A card has one, and a whole grid that takes a tap is not a card.
+const MOST_PREPARED: usize = 2;
 /// Cross-dissolve duration for images that were not already in memory.
 const FADE_SECONDS: f64 = 0.22;
 
@@ -54,13 +61,6 @@ enum Origin {
     Bytes(Arc<Vec<u8>>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Target {
-    width: u32,
-    height: u32,
-    mode: ContentMode,
-}
-
 struct Pending {
     token: u64,
     view: Weak<UIImageView>,
@@ -73,48 +73,33 @@ struct Placeholder {
     background: Option<Retained<UIColor>>,
 }
 
-#[derive(Default)]
 struct Pipeline {
     /// Viewport scale factor (pixels per point), published by the mounter every frame.
     screen_scale: CGFloat,
     wanted: ImageRequests,
-    memory: HashMap<String, (Retained<UIImage>, usize)>,
-    order: VecDeque<String>,
-    memory_bytes: usize,
+    /// The view of every node that wants a picture.
+    views: HashMap<u64, Weak<UIImageView>>,
+    memory: PictureCache<Retained<UIImage>>,
     pending: HashMap<u64, Pending>,
+    /// The sources that are being decoded before anybody asked for them.
+    prepared: HashSet<String>,
     placeholders: HashMap<u64, Placeholder>,
     next_token: u64,
     pruned_disk: bool,
 }
 
-impl Pipeline {
-    fn hit(&mut self, key: &str) -> Option<Retained<UIImage>> {
-        let image = self.memory.get(key)?.0.clone();
-        if let Some(pos) = self.order.iter().position(|k| k == key)
-            && let Some(k) = self.order.remove(pos)
-        {
-            self.order.push_back(k);
-        }
-        Some(image)
-    }
-
-    fn insert(&mut self, key: String, image: Retained<UIImage>) {
-        // SAFETY: reading geometry of a valid, immutable image.
-        let (size, scale) = unsafe { (image.size(), image.scale()) };
-        let cost = (size.width * scale * size.height * scale * 4.0).max(1.0) as usize;
-        if let Some((_, old)) = self.memory.insert(key.clone(), (image, cost)) {
-            self.memory_bytes -= old;
-            self.order.retain(|k| k != &key);
-        }
-        self.order.push_back(key);
-        self.memory_bytes += cost;
-        while self.memory_bytes > MEMORY_BUDGET_BYTES {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            if let Some((_, c)) = self.memory.remove(&oldest) {
-                self.memory_bytes -= c;
-            }
+impl Default for Pipeline {
+    fn default() -> Self {
+        Self {
+            screen_scale: 0.0,
+            wanted: ImageRequests::default(),
+            views: HashMap::new(),
+            memory: PictureCache::new(MEMORY_BUDGET_BYTES),
+            pending: HashMap::new(),
+            prepared: HashSet::new(),
+            placeholders: HashMap::new(),
+            next_token: 0,
+            pruned_disk: false,
         }
     }
 }
@@ -126,6 +111,23 @@ thread_local! {
 /// 64-bit FNV-1a, for cache keys and disk file names.
 fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// [`fnv`] by eight bytes at a time, for the bytes of a picture: it runs on the main thread each time a cell shows one.
+fn digest(bytes: &[u8]) -> u64 {
+    let words = bytes.chunks(8).map(|chunk| chunk.iter().rev().fold(0u64, |word, byte| (word << 8) | u64::from(*byte)));
+    words.fold(bytes.len() as u64, |hash, word| (hash.rotate_left(23) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+/// The file of the package that is called `name`. A symbol has none, and neither has a picture of an asset catalog, which only
+/// UIKit can find.
+fn bundled(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.starts_with("sf:") {
+        return None;
+    }
+    let directory = objc2_foundation::NSBundle::mainBundle().resourcePath()?;
+    let file = PathBuf::from(directory.to_string()).join(name);
+    file.is_file().then_some(file)
 }
 
 fn disk_dir() -> Option<PathBuf> {
@@ -165,7 +167,7 @@ fn prune_disk() {
 }
 
 /// Pixel size to decode `natural` (pixels) into for a `target` frame (pixels).
-fn fitted(natural: (f64, f64), target: Target) -> (f64, f64) {
+fn fitted(natural: (f64, f64), target: Place) -> (f64, f64) {
     let (iw, ih) = (natural.0.max(1.0), natural.1.max(1.0));
     let (tw, th) = (f64::from(target.width.max(1)), f64::from(target.height.max(1)));
     let scale = match target.mode {
@@ -178,30 +180,50 @@ fn fitted(natural: (f64, f64), target: Target) -> (f64, f64) {
 }
 
 /// Decodes and downsamples on the calling (worker) thread.
-fn decode(bytes: &[u8], target: Target) -> Option<SendImage> {
+fn decode(bytes: &[u8], target: Place) -> Option<Decoded<SendImage>> {
     let data = NSData::with_bytes(bytes);
     let image = UIImage::imageWithData(&data)?;
     // SAFETY: reading geometry of a valid, immutable image.
     let (size, scale) = unsafe { (image.size(), image.scale()) };
-    let (w, h) = fitted((size.width * scale, size.height * scale), target);
+    let natural = (size.width * scale, size.height * scale);
+    let (w, h) = fitted(natural, target);
     // Data-backed images have scale 1, so the requested size is in pixels.
     let thumb = image.imageByPreparingThumbnailOfSize(CGSize::new(w / scale, h / scale))?;
-    Some(SendImage(thumb))
+    Some(Decoded { picture: SendImage(thumb), width: w, height: h, is_whole: (w, h) == (natural.0.round(), natural.1.round()) })
 }
 
-fn deliver(node: u64, token: u64, key: String, image: Option<SendImage>) {
+/// What a picture is decoded for.
+#[derive(Clone)]
+struct Job {
+    /// The view that waits for it; `None` when it is made before one asks.
+    waits: Option<(u64, u64)>,
+    /// The source, as the cache knows it.
+    id: String,
+    place: Place,
+}
+
+fn deliver(job: Job, image: Option<Decoded<SendImage>>) {
     if MainThreadMarker::new().is_none() {
         return;
     }
     PIPELINE.with(|cell| {
         let mut pipeline = cell.borrow_mut();
-        let Some(SendImage(image)) = image else {
+        let Job { waits, id, place } = job;
+        if waits.is_none() {
+            pipeline.prepared.remove(&id);
+        }
+        let image = image.map(|decoded| {
+            let Decoded { picture: SendImage(picture), width, height, is_whole } = decoded;
+            pipeline.memory.keep(id, place.mode, Decoded { picture: picture.clone(), width, height, is_whole });
+            picture
+        });
+        let Some((node, token)) = waits else { return };
+        let Some(image) = image else {
             if pipeline.pending.get(&node).is_some_and(|p| p.token == token) {
                 pipeline.pending.remove(&node);
             }
             return;
         };
-        pipeline.insert(key, image.clone());
         if !pipeline.pending.get(&node).is_some_and(|p| p.token == token) {
             return;
         }
@@ -224,15 +246,16 @@ fn deliver(node: u64, token: u64, key: String, image: Option<SendImage>) {
     });
 }
 
-fn work(origin: Origin, target: Target, node: u64, token: u64, key: String, prune: bool) {
+fn work(origin: Origin, job: Job, prune: bool) {
     let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInitiated));
     queue.exec_async(move || {
         if prune {
             prune_disk();
         }
-        let main = move |image: Option<SendImage>| {
-            let key = key.clone();
-            DispatchQueue::main().exec_async(move || deliver(node, token, key, image));
+        let target = job.place;
+        let main = move |image: Option<Decoded<SendImage>>| {
+            let job = job.clone();
+            DispatchQueue::main().exec_async(move || deliver(job, image));
         };
         match origin {
             Origin::Bytes(bytes) => main(decode(&bytes, target)),
@@ -281,9 +304,47 @@ fn fetch(url: String, done: impl Fn(Option<Vec<u8>>) + 'static) {
     task.resume();
 }
 
+/// Where the bytes of `source` come from, and what the cache calls it. `None` for a symbol and for a picture that only UIKit finds.
+fn origin(source: &ImageSource) -> Option<(Origin, String)> {
+    Some(match source {
+        ImageSource::Url(url) => match url.strip_prefix("file://") {
+            Some(path) => (Origin::File(PathBuf::from(path)), url.clone()),
+            None => (Origin::Remote(url.clone()), url.clone()),
+        },
+        ImageSource::Bytes(bytes) => (Origin::Bytes(Arc::new(bytes.clone())), format!("b{:x}-{:016x}", bytes.len(), digest(bytes))),
+        ImageSource::Asset(name) => (Origin::File(bundled(name)?), name.clone()),
+    })
+}
+
+/// Decodes the pictures in `root` in the size of a page, because a finger has just been put on it and the next screen may show
+/// one of them large. Does nothing for those that are there in that size.
+pub(crate) fn prepare_in(root: &UIView) {
+    let Some(width) = root.window().map(|window| window.bounds().size.width) else { return };
+    PIPELINE.with(|cell| {
+        let mut pipeline = cell.borrow_mut();
+        let across = (width * pipeline.screen_scale.max(1.0)).round().max(1.0) as u32;
+        let place = Place { width: across, height: across * 3 / 4, mode: ContentMode::Cover };
+        let inside = |view: &Weak<UIImageView>| view.load().is_some_and(|view| view.isDescendantOfView(root));
+        let nodes: Vec<u64> = pipeline.views.iter().filter(|(_, view)| inside(view)).map(|(node, _)| *node).collect();
+        let sources: Vec<ImageSource> = nodes.iter().filter_map(|node| pipeline.wanted.source(*node).cloned()).collect();
+        let mut jobs = Vec::new();
+        for source in sources.iter().take(MOST_PREPARED) {
+            let Some((origin, id)) = origin(source) else { continue };
+            let is_there = matches!(pipeline.memory.find(&id, place), Some(Kept::Sharp(_)));
+            if !is_there && pipeline.prepared.insert(id.clone()) {
+                jobs.push((origin, Job { waits: None, id, place }));
+            }
+        }
+        drop(pipeline);
+        for (origin, job) in jobs {
+            work(origin, job, false);
+        }
+    });
+}
+
 /// Starts (or satisfies from memory) a load of `source` into `view` for a frame of
 /// `width` x `height` points at `scale`. Returns `false` for sources this pipeline does not
-/// handle (bundled assets and SF Symbols load synchronously in the mounter).
+/// handle (SF Symbols and the pictures of an asset catalog load synchronously in the mounter).
 fn load(
     view: &UIImageView,
     node: u64,
@@ -291,38 +352,37 @@ fn load(
     mode: ContentMode,
     (width, height, scale): (CGFloat, CGFloat, CGFloat),
 ) -> bool {
-    let target = Target {
+    let target = Place {
         width: (width * scale).round().max(1.0) as u32,
         height: (height * scale).round().max(1.0) as u32,
         mode,
     };
-    let (origin, id) = match source {
-        ImageSource::Url(url) => match url.strip_prefix("file://") {
-            Some(path) => (Origin::File(PathBuf::from(path)), url.clone()),
-            None => (Origin::Remote(url.clone()), url.clone()),
-        },
-        ImageSource::Bytes(bytes) => (Origin::Bytes(Arc::new(bytes.clone())), format!("b{:016x}", fnv(bytes))),
-        ImageSource::Asset(_) => return false,
-    };
-    let key = format!("{id}|{}x{}|{:?}", target.width, target.height, target.mode);
+    let Some((origin, id)) = origin(source) else { return false };
     PIPELINE.with(|cell| {
         let mut pipeline = cell.borrow_mut();
-        if let Some(image) = pipeline.hit(&key) {
+        // The same picture in another size stays until the sharp one is there. A cell that is used again must not go on showing
+        // the picture it had, so with nothing of this one it is empty meanwhile.
+        let (shown, is_sharp) = match pipeline.memory.find(&id, target) {
+            Some(Kept::Sharp(image)) => (Some(image), true),
+            Some(Kept::StandIn(image)) => (Some(image), false),
+            None => (None, false),
+        };
+        let waits = if is_sharp {
             pipeline.pending.remove(&node);
-            drop(pipeline);
-            view.setImage(Some(&image));
-            refresh_placeholder(view, node);
-            return;
-        }
-        pipeline.next_token += 1;
-        let token = pipeline.next_token;
-        pipeline.pending.insert(node, Pending { token, view: Weak::from(view) });
-        let prune = !std::mem::replace(&mut pipeline.pruned_disk, true);
+            None
+        } else {
+            pipeline.next_token += 1;
+            let token = pipeline.next_token;
+            pipeline.pending.insert(node, Pending { token, view: Weak::from(view) });
+            Some((node, token))
+        };
+        let prune = waits.is_some() && !std::mem::replace(&mut pipeline.pruned_disk, true);
         drop(pipeline);
-        // Clear while loading: a recycled cell must not show its previous item's image.
-        view.setImage(None);
+        view.setImage(shown.as_deref());
         refresh_placeholder(view, node);
-        work(origin, target, node, token, key, prune);
+        if waits.is_some() {
+            work(origin, Job { waits, id, place: target }, prune);
+        }
     });
     true
 }
@@ -331,15 +391,21 @@ fn load(
 /// synchronously by the mounter (bundled assets, SF Symbols). The load itself starts once the
 /// node has a laid-out frame (see [`frame_changed`]), because decoding targets that exact size.
 pub(crate) fn want(view: &UIImageView, node: u64, source: &ImageSource, mode: ContentMode) -> bool {
-    if matches!(source, ImageSource::Asset(_)) {
+    if matches!(source, ImageSource::Asset(name) if bundled(name).is_none()) {
         PIPELINE.with(|cell| {
             let mut pipeline = cell.borrow_mut();
             pipeline.pending.remove(&node);
             pipeline.wanted.forget(node);
+            pipeline.views.remove(&node);
         });
         return false;
     }
-    if PIPELINE.with(|cell| cell.borrow_mut().wanted.want(node, source, mode)) {
+    let is_new = PIPELINE.with(|cell| {
+        let mut pipeline = cell.borrow_mut();
+        pipeline.views.insert(node, Weak::from(view));
+        pipeline.wanted.want(node, source, mode)
+    });
+    if is_new {
         let bounds = view.bounds().size;
         frame_changed(view, node, bounds.width, bounds.height);
     }
@@ -412,6 +478,7 @@ pub(crate) fn forget(node: u64) {
         let mut pipeline = cell.borrow_mut();
         pipeline.pending.remove(&node);
         pipeline.wanted.forget(node);
+        pipeline.views.remove(&node);
         pipeline.placeholders.remove(&node);
     });
 }
@@ -422,12 +489,21 @@ pub(crate) fn is_loading() -> bool {
     PIPELINE.with(|pipeline| !pipeline.borrow().pending.is_empty())
 }
 
+/// Gives back the decoded pictures that are kept for later. A view keeps the one it shows, and any other is read again.
+pub(crate) fn let_go() {
+    PIPELINE.with(|cell| {
+        let mut pipeline = cell.borrow_mut();
+        pipeline.memory.clear();
+    });
+}
+
 /// Forgets every node, before another tree is mounted that uses their numbers again. The pictures stay.
 pub(crate) fn forget_all() {
     PIPELINE.with(|cell| {
         let mut pipeline = cell.borrow_mut();
         pipeline.pending.clear();
         pipeline.wanted = ImageRequests::default();
+        pipeline.views.clear();
         pipeline.placeholders.clear();
     });
 }

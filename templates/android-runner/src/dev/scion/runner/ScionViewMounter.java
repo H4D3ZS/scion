@@ -1918,7 +1918,7 @@ public final class ScionViewMounter {
             v.setForeground(new android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(argb), null, mask));
         } else {
-            v.setForeground(new PressDrawable(style, argb, radiusPx, density));
+            v.setForeground(new PressDrawable(style, argb, radiusPx, density, () -> preparePicturesIn(v)));
         }
     }
 
@@ -1938,7 +1938,11 @@ public final class ScionViewMounter {
         private float level;
         private ValueAnimator anim;
 
-        PressDrawable(int style, int argb, float radius, float density) {
+        /** Runs each time a finger is put on the view. */
+        private final Runnable onPress;
+
+        PressDrawable(int style, int argb, float radius, float density, Runnable onPress) {
+            this.onPress = onPress;
             this.style = style;
             this.argb = argb;
             this.radius = radius;
@@ -1968,6 +1972,9 @@ public final class ScionViewMounter {
                 return false;
             }
             pressed = now;
+            if (now) {
+                onPress.run();
+            }
             Callback cb = getCallback();
             if (style == 1 && cb instanceof View) {
                 animate((View) cb).scaleX(now ? 0.97f : 1f).scaleY(now ? 0.97f : 1f)
@@ -4029,8 +4036,9 @@ public final class ScionViewMounter {
             keepImageInsideItsFrame(img, sized.width, sized.height);
         }
 
-        if ((srcKind == 0 || srcKind == 2) && !payload.isEmpty()) {
-            // Encoded bytes and URLs: off-main decode, downsampled to this node's frame.
+        boolean isSymbol = srcKind == 1 && payload.startsWith("sf:");
+        if (!isSymbol && !payload.isEmpty()) {
+            // Every picture is decoded off the main thread, in the size of this node's frame.
             WantedImage prev = wantedImages.get(id);
             if (prev == null || prev.kind != srcKind || prev.mode != contentMode
                     || !prev.payload.equals(payload)) {
@@ -4040,23 +4048,12 @@ public final class ScionViewMounter {
             return;
         }
         wantedImages.remove(id);
-        if (srcKind == 1 && payload.startsWith("sf:")) {
+        if (isSymbol) {
             ScionSymbol symbol = symbol(id);
             if (!symbol.show(payload.substring(3))) {
                 Log.w(TAG, "no drawing for the system symbol \"" + payload + "\"");
             }
             img.setImageDrawable(symbol);
-            return;
-        }
-        if (srcKind == 1 && !payload.isEmpty()) {
-            try (InputStream is = activity.getAssets().open(payload)) {
-                Bitmap bmp = BitmapFactory.decodeStream(is);
-                if (bmp != null) {
-                    img.setImageBitmap(bmp);
-                }
-            } catch (Exception ignored) {
-                // Asset may not exist in minimal runner bundle.
-            }
         }
     }
 
@@ -4099,6 +4096,11 @@ public final class ScionViewMounter {
                 }
             };
 
+    /** Gives back the decoded pictures that are kept for later. A view keeps the one it shows. */
+    void letPicturesGo() {
+        imageMemory.evictAll();
+    }
+
     /** Starts the load once the view has a frame; re-requests if it grew by more than 10%. */
     /**
      * Clips a cropping image to its own frame.
@@ -4128,9 +4130,8 @@ public final class ScionViewMounter {
         }
         wanted.reqW = wPx;
         wanted.reqH = hPx;
-        final String key = (wanted.kind == 2 ? wanted.payload : "b" + wanted.payload.hashCode())
-                + "|" + wPx + "x" + hPx + "|" + wanted.mode;
-        Bitmap hit = imageMemory.get(key);
+        final String name = pictureName(wanted);
+        Bitmap hit = keptPicture(name, wPx, hPx, wanted.mode, true);
         if (hit != null) {
             imageTokens.remove(id);
             view.setImageBitmap(hit);
@@ -4138,45 +4139,151 @@ public final class ScionViewMounter {
         }
         final long token = ++nextImageToken;
         imageTokens.put(id, token);
-        view.setImageDrawable(null);
+        // The same picture in another size stays until the sharp one is there. A cell that is used
+        // again must not go on showing the picture it had, so without one of this it is empty.
+        final Bitmap standIn = keptPicture(name, wPx, hPx, wanted.mode, false);
+        view.setImageBitmap(standIn);
+        final java.lang.ref.WeakReference<ImageView> weakView = new java.lang.ref.WeakReference<>(view);
+        decodeOffMain(wanted, name, wPx, hPx, wanted.mode, bmp -> {
+            Long current = imageTokens.get(id);
+            if (current == null || current != token) {
+                return;
+            }
+            imageTokens.remove(id);
+            ImageView target = weakView.get();
+            if (target == null || bmp == null) {
+                return;
+            }
+            target.setImageBitmap(bmp);
+            if (standIn == null) {
+                target.setAlpha(0f);
+                animate(target).alpha(1f).setDuration(220).start();
+            }
+        });
+    }
+
+    /** What the cache calls the picture. */
+    private static String pictureName(WantedImage wanted) {
+        switch (wanted.kind) {
+            case 2:
+                return wanted.payload;
+            case 1:
+                return "a" + wanted.payload;
+            default:
+                return "b" + wanted.payload.length() + ":" + wanted.payload.hashCode();
+        }
+    }
+
+    /**
+     * A kept version of the picture for a place. A {@code sharp} one is large enough for it and not
+     * more than twice as large; otherwise it is the largest there is, to stand in until the right one
+     * has come. One that was stretched has lost its proportions and serves only where it is stretched.
+     */
+    private Bitmap keptPicture(String name, int wPx, int hPx, int mode, boolean sharp) {
+        Bitmap best = imageMemory.get(name + "|" + wPx + "x" + hPx + "|" + mode);
+        if (best != null) {
+            return best;
+        }
+        for (java.util.Map.Entry<String, Bitmap> kept : imageMemory.snapshot().entrySet()) {
+            String key = kept.getKey();
+            if (!key.startsWith(name + "|") || key.endsWith("|2") != (mode == 2)) {
+                continue;
+            }
+            Bitmap picture = kept.getValue();
+            float across = picture.getWidth() / (float) wPx;
+            float down = picture.getHeight() / (float) hPx;
+            float covers = mode == 1 ? Math.max(across, down) : Math.min(across, down);
+            boolean fits = !sharp || (covers >= 0.9f && covers <= 2f);
+            if (fits && (best == null || picture.getWidth() > best.getWidth())) {
+                best = picture;
+            }
+        }
+        return best;
+    }
+
+    private interface PictureReady {
+        void ready(Bitmap picture);
+    }
+
+    /** Reads and decodes a picture for a place on a worker, keeps it, and tells {@code then} on the main thread. */
+    private void decodeOffMain(
+            WantedImage wanted, String name, final int tw, final int th, final int mode, final PictureReady then) {
         final int kind = wanted.kind;
         final String payload = wanted.payload;
-        final int mode = wanted.mode;
-        final int tw = wPx;
-        final int th = hPx;
         final File cacheDir = new File(activity.getCacheDir(), "scion-images");
+        final android.content.res.AssetManager assets = activity.getAssets();
         final boolean prune = !prunedImageDisk;
         prunedImageDisk = true;
-        final java.lang.ref.WeakReference<ImageView> weakView = new java.lang.ref.WeakReference<>(view);
         IMAGE_POOL.execute(() -> {
             if (prune) {
                 pruneImageDisk(cacheDir);
             }
-            byte[] bytes = kind == 0 ? decodeBase64(payload) : readImageSource(payload, cacheDir);
+            byte[] bytes =
+                    kind == 0
+                            ? decodeBase64(payload)
+                            : kind == 1 ? readAsset(assets, payload) : readImageSource(payload, cacheDir);
             final Bitmap bmp = bytes == null ? null : decodeSampled(bytes, tw, th, mode);
             mainHandler.post(() -> {
-                Long current = imageTokens.get(id);
                 if (bmp != null) {
-                    imageMemory.put(key, bmp);
+                    imageMemory.put(name + "|" + tw + "x" + th + "|" + mode, bmp);
                 }
-                if (current == null || current != token) {
-                    return;
-                }
-                imageTokens.remove(id);
-                ImageView target = weakView.get();
-                if (target != null && bmp != null) {
-                    target.setAlpha(0f);
-                    target.setImageBitmap(bmp);
-                    animate(target).alpha(1f).setDuration(220).start();
-                }
+                then.ready(bmp);
             });
         });
+    }
+
+    /** The most pictures one touch has decoded in advance. */
+    private static final int MOST_PREPARED = 2;
+    private final java.util.HashSet<String> preparedPictures = new java.util.HashSet<>();
+
+    /**
+     * Decodes the pictures in {@code root} in the size of a page, because a finger has just been put on
+     * it and the next screen may show one of them large.
+     */
+    private void preparePicturesIn(View root) {
+        final int across = rootContainer.getWidth();
+        if (across < 1) {
+            return;
+        }
+        final int down = across * 3 / 4;
+        int left = MOST_PREPARED;
+        for (java.util.Map.Entry<Long, WantedImage> one : wantedImages.entrySet()) {
+            View view = views.get(one.getKey());
+            if (view == null || !isInside(view, root)) {
+                continue;
+            }
+            final String name = pictureName(one.getValue());
+            if (keptPicture(name, across, down, 0, true) == null && preparedPictures.add(name)) {
+                decodeOffMain(one.getValue(), name, across, down, 0, bmp -> preparedPictures.remove(name));
+            }
+            if (--left == 0) {
+                return;
+            }
+        }
+    }
+
+    private static boolean isInside(View view, View root) {
+        for (Object at = view; at instanceof View; at = ((View) at).getParent()) {
+            if (at == root) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static byte[] decodeBase64(String payload) {
         try {
             return Base64.decode(payload, Base64.DEFAULT);
         } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** A picture of the package, or null where the package has none of that name. */
+    private static byte[] readAsset(android.content.res.AssetManager assets, String name) {
+        try {
+            return readAll(assets.open(name));
+        } catch (IOException | RuntimeException e) {
             return null;
         }
     }

@@ -193,6 +193,7 @@ impl ScionFeedbackRecognizer {
 
     fn press(&self, view: &UIView, point: CGPoint) {
         self.release();
+        crate::images::prepare_in(view);
         let ivars = self.ivars();
         let (style, color) = (ivars.style.get(), ivars.color.get());
         let bounds = view.bounds();

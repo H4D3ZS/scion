@@ -40,6 +40,12 @@ impl ImageRequests {
         Some((wanted.source.clone(), wanted.mode))
     }
 
+    /// What `node` shows.
+    #[must_use]
+    pub fn source(&self, node: u64) -> Option<&ImageSource> {
+        self.0.get(&node).map(|wanted| &wanted.source)
+    }
+
     /// The view of `node` is gone.
     pub fn forget(&mut self, node: u64) {
         self.0.remove(&node);

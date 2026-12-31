@@ -1273,6 +1273,43 @@ fn a_cropping_image_is_clipped_to_its_own_frame() {
         .contains("keepImageInsideItsFrame(img, sized.width, sized.height)"));
 }
 
+/// A bundled picture was decoded on the main thread, in its full size and again for every cell that showed it: three megabytes
+/// and tens of milliseconds for a photograph in a small card.
+#[test]
+fn no_picture_is_decoded_on_the_main_thread() {
+    let mounter = java("ScionViewMounter");
+    let image = section(&mounter, "private void setImage(", "\n    }\n");
+    assert!(!image.contains("BitmapFactory") && !image.contains("getAssets()"), "only a symbol is drawn there");
+    let load = section(&mounter, "private void decodeOffMain(", "\n    }\n");
+    let (_, worker) = load.split_once("IMAGE_POOL.execute(").expect("a worker");
+    assert!(worker.contains("readAsset(assets, payload)") && worker.contains("decodeSampled(bytes, tw, th, mode)"));
+    assert_eq!(mounter.matches("BitmapFactory.decode").count(), 2, "the size and the picture, both in decodeSampled");
+}
+
+/// A picture that grew from a card into its page left an empty frame there until it was decoded in the new size.
+#[test]
+fn a_picture_that_grows_is_never_away_in_between() {
+    let mounter = java("ScionViewMounter");
+    let load = section(&mounter, "private void imageFrameChanged(", "\n    }\n");
+    let stands_in = load.find("view.setImageBitmap(standIn);").expect("the size that is there");
+    assert!(stands_in < load.find("decodeOffMain(").expect("the size that is asked for"));
+    assert!(!load.contains("setImageDrawable(null)"));
+    // And the size of a page is decoded from the moment a finger is on the card.
+    assert!(section(&mounter, "private void applyTouchFeedback(", "\n    }\n").contains("() -> preparePicturesIn(v)"));
+    let press = section(&mounter, "private static final class PressDrawable", "\n    }\n");
+    assert!(press.contains("if (now) {\n                onPress.run();"));
+}
+
+/// What the system asks for when memory runs out, and when nobody sees the app: up to 48 MB of pictures stayed.
+#[test]
+fn pictures_are_given_back_when_memory_is_short() {
+    let host = java("ScionHost");
+    for asked in ["public void lowMemory() {", "public void trimMemory(int level) {"] {
+        assert!(section(&host, asked, "\n    }\n").contains("letPicturesGo();"), "{asked}");
+    }
+    assert!(section(&java("ScionViewMounter"), "void letPicturesGo() {", "\n    }\n").contains("imageMemory.evictAll()"));
+}
+
 /// A runner that reads another version of the stream must say so, not guess at it.
 #[test]
 fn java_reads_the_wire_version_rust_writes() {

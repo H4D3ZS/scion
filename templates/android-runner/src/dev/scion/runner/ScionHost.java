@@ -349,6 +349,7 @@ public final class ScionHost extends ContextWrapper {
 
     /** {@code onLowMemory} of the owner. */
     public void lowMemory() {
+        letPicturesGo();
         if (initialized) {
             nativeOnLifecycle(LIFECYCLE_LOW_MEMORY);
         }
@@ -357,11 +358,21 @@ public final class ScionHost extends ContextWrapper {
     /** {@code onTrimMemory} of the owner. */
     @SuppressWarnings("deprecation")
     public void trimMemory(int level) {
+        // An app nobody sees is ended the sooner the more it holds.
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            letPicturesGo();
+        }
         // UI_HIDDEN only says the app left the screen, which onStop already reports.
         if (initialized
                 && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 && level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             nativeOnLifecycle(LIFECYCLE_LOW_MEMORY);
+        }
+    }
+
+    private void letPicturesGo() {
+        if (mounter != null) {
+            mounter.letPicturesGo();
         }
     }
 

@@ -175,6 +175,15 @@ fn the_same_node_of_another_mount_asks_for_its_picture_again() {
     assert!(requests.want(1, &picture, ContentMode::Cover), "nor when only its view went");
 }
 
+/// Up to 48 MB of decoded pictures stayed when the system asked for memory, and while nobody saw the app.
+#[test]
+fn pictures_are_given_back_when_memory_is_short() {
+    let app = include_str!("../src/app.rs");
+    let lifecycle = app.split_once("fn apply_lifecycle(").unwrap().1.split_once("\n    }\n").unwrap().0;
+    let (_, asked) = lifecycle.split_once("LifecycleEvent::LowMemory | LifecycleEvent::Background").expect("both");
+    assert!(asked.split_once('}').unwrap().0.contains("images::let_go()"));
+}
+
 /// Every table on this thread that is kept by node has to be in here, or a second mount inherits it.
 #[test]
 fn a_mounter_starts_without_what_the_last_one_left() {
@@ -195,7 +204,7 @@ fn a_mounter_starts_without_what_the_last_one_left() {
     }
     let images = include_str!("../src/images.rs");
     let all = images.split_once("fn forget_all() {").unwrap().1.split_once("\n}\n").unwrap().0;
-    for table in ["pending", "wanted", "placeholders"] {
+    for table in ["pending", "wanted", "views", "placeholders"] {
         assert!(all.contains(&format!("pipeline.{table}")), "{table}");
     }
     let text = include_str!("../src/mounter/async_text.rs");
