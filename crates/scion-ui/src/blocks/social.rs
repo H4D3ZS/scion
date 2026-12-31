@@ -363,6 +363,7 @@ pub struct Lightbox {
 
 impl Lightbox {
     /// Creates closed lightbox state for a media set of `count` photos.
+    #[track_caller]
     pub fn new(cx: &mut UiContext<'_>, count: usize) -> Self {
         Self::from_signals(cx.create_signal(false), cx.create_signal(0), count)
     }

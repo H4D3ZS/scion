@@ -63,6 +63,7 @@ pub fn row_order(columns: &[TableColumn], rows: &[Vec<String>], sort: Option<(us
 }
 
 /// A responsive data table over `columns` / `rows` (`rows[r][c]` is a cell).
+#[track_caller]
 pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[TableColumn], rows: &[Vec<String>], theme: Theme) -> NodeBuilder<'a> {
     let columns = Rc::new(columns.to_vec());
     let rows = Rc::new(rows.to_vec());

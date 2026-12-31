@@ -314,7 +314,8 @@ impl BottomSheet {
         visible: Signal<bool>,
         children: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
-        cx.restores(visible);
+        // It may follow something else that comes back, such as the row it was opened for.
+        cx.restores_if_it_fits(visible);
         if !native::supports(native::SHEET) {
             return self.mount(cx, visible, children);
         }
@@ -570,7 +571,9 @@ fn drawn_calendar<'a>(
     // Nobody here knows what day it is where the user is, so the month marks none as today.
     const NO_DAY: CalendarDate = CalendarDate { year: i32::MIN, month: 1, day: 1 };
     cx.vstack(move |cx| {
+        cx.restores(value);
         let picked = cx.create_signal(value.get_untracked());
+        cx.never_restores(picked);
         cx.use_effect(move || {
             picked.set_if_changed(value.get());
         });

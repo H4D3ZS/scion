@@ -451,7 +451,7 @@ pub fn select_picker<'a>(
     let label = label.into();
     let options: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
     let expanded = cx.create_signal(false);
-    cx.restores(expanded);
+    cx.restores_if_it_fits(expanded);
     let shown = options.clone();
     let a11y = label.clone();
     cx.vstack(move |cx| {
@@ -700,7 +700,7 @@ pub fn date_picker_row<'a>(
     cx.restores(value);
     let label = label.into();
     let expanded = cx.create_signal(false);
-    cx.restores(expanded);
+    cx.restores_if_it_fits(expanded);
     let a11y = label.clone();
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
@@ -1012,7 +1012,7 @@ pub fn calendar_picker_marked<'a>(
     // The month somebody turned to. Until then it is the one that is chosen, so it starts from the same thing in every
     // process.
     let turned_to = cx.use_state(None::<CalendarDate>);
-    cx.restores(turned_to);
+    cx.restores_if_it_fits(turned_to);
     let month = move || {
         turned_to.get().unwrap_or_else(|| {
             let chosen = selected.get();

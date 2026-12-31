@@ -1977,7 +1977,8 @@ impl BottomSheet {
         visible: Signal<bool>,
         children: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
-        cx.restores(visible);
+        // It may follow something else that comes back, such as the row it was opened for.
+        cx.restores_if_it_fits(visible);
         let theme = self.theme;
         let title = self.title;
         let dismiss = self.dismiss_on_backdrop;

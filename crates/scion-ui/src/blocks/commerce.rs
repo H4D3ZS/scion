@@ -971,6 +971,7 @@ pub struct ProductDetail {
 
 impl ProductDetail {
     /// Creates closed detail state for `count` listings.
+    #[track_caller]
     pub fn new(cx: &mut UiContext<'_>, count: usize) -> Self {
         Self::from_signals(cx.create_signal(false), cx.create_signal(0), count)
     }

@@ -14,7 +14,8 @@ categories = ["os::ios-apis", "os::android-apis"]
 rqrr.workspace = true
 scion-core.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# A number that is read back is the number that was written, to the last bit: a document must not change because it was opened.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 
 [features]

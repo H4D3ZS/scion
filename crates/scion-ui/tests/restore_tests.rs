@@ -87,3 +87,43 @@ fn the_number_of_a_card_is_never_written_down() {
         assert!(rt.nodes().all(|(_, node)| node.shown_text() != Some(number)), "way {n}: a tool repeats it");
     }
 }
+
+/// Two dates, picked in the evening for a form that is opened again on the next day. A calendar that was turned to another
+/// month is nobody's loss, and must not cost the form.
+#[test]
+fn two_calendars_on_one_form_come_back_with_it() {
+    let day = |day: u8| CalendarDate::new(2026, 12, day);
+    let app = |rt: &mut Runtime, today: CalendarDate| {
+        let form = rt.build(|cx| {
+            let note = Field::plain(cx, "");
+            let (from, to) = (cx.use_state(today), cx.use_state(today));
+            cx.restores_over(from, today);
+            cx.restores_over(to, today);
+            cx.vstack(|cx| {
+                note.mount(cx, "Note", "", Theme::light());
+                for (name, on) in [("From", from), ("To", to)] {
+                    native_date_picker(cx, name, on, CalendarDate::new(2026, 1, 1)..=CalendarDate::new(2027, 12, 31), Theme::light());
+                }
+            });
+            (note.value, from, to)
+        });
+        rt.flush_mutations();
+        form
+    };
+    let mut rt = Runtime::new();
+    let (note, from, _) = app(&mut rt, day(12));
+    note.set("two nights".into());
+    from.set(day(20));
+    rt.flush_mutations();
+    let turns: Vec<NodeId> =
+        rt.nodes().filter(|(_, node)| node.a11y_label.as_deref() == Some("Next month")).map(|(id, _)| id).collect();
+    assert_eq!(turns.len(), 2);
+    for button in turns {
+        assert!(rt.tap(button));
+    }
+    let mut rt = killed(rt);
+    let (note, from, to) = app(&mut rt, day(13));
+    assert_eq!(note.get_untracked(), "two nights");
+    assert_eq!((from.get_untracked(), to.get_untracked()), (day(20), day(13)), "one was picked, and the other is today's");
+    assert!(!rt.started_afresh());
+}

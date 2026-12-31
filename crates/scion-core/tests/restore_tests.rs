@@ -538,3 +538,32 @@ fn what_was_chosen_over_a_suggestion_outlives_the_suggestion() {
     assert_eq!(evening(None), (13, "lunch".into()), "nobody chose a day, so it is today's");
     assert_eq!(evening(Some(3)), (3, "lunch".into()));
 }
+
+/// Which one is chosen, and a panel over all screens that is open while one is. The app keeps no screen with anything in
+/// it, and what is around the screens is still no form.
+#[test]
+fn what_is_around_the_screens_stands_for_itself() {
+    let app = |rt: &mut Runtime| {
+        rt.build(|cx| {
+            let (chosen, open) = (cx.use_state(None::<u32>), cx.use_state(false));
+            cx.restores(chosen);
+            if chosen.get_untracked().is_some() {
+                open.set(true);
+            }
+            cx.restores(open);
+            cx.keyed(ContainerKind::VStack, || vec![1_u32], |cx, _| {
+                cx.restore_screen("home".into(), || true);
+                cx.text("Home")
+            });
+            (chosen, open)
+        })
+    };
+    let mut rt = Runtime::new();
+    let (chosen, open) = app(&mut rt);
+    rt.flush_mutations();
+    chosen.set(Some(2));
+    open.set(true);
+    let mut rt = killed(rt);
+    let (chosen, open) = app(&mut rt);
+    assert_eq!((chosen.get_untracked(), open.get_untracked()), (Some(2), true));
+}

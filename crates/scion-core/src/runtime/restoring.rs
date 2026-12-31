@@ -162,6 +162,7 @@ impl Runtime {
         for (container, name, child) in scope.named_children() {
             let place = (container, name);
             saved.children.remove(&place);
+            saved.is_around |= child.is_screen();
             if !child.is_written() {
                 continue;
             }
@@ -169,6 +170,7 @@ impl Runtime {
             if child.is_screen() && !all {
                 kept = SavedScope::afresh(true);
             }
+            saved.is_around |= kept.is_around;
             is_whole &= all || child.is_screen();
             if !kept.is_empty() {
                 saved.children.insert(place, kept);
@@ -178,6 +180,9 @@ impl Runtime {
         for id in scope.hook_signals() {
             let Some((place, value)) = store.saved_value(id) else { continue };
             if scope.is_repeated(place) {
+                if store.is_light(id) {
+                    continue;
+                }
                 #[cfg(debug_assertions)]
                 if let Some(at) = store.made_at(id) {
                     eprintln!("[scion] {at} makes a signal for each of several rows, so none comes back. Build the rows with cx.keyed");

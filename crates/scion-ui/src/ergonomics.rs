@@ -309,7 +309,8 @@ impl Modal {
         visible: Signal<bool>,
         children: impl FnOnce(&mut UiContext<'_>) + 'static,
     ) -> NodeBuilder<'a> {
-        cx.restores(visible);
+        // It may follow something else that comes back, such as the row it was opened for.
+        cx.restores_if_it_fits(visible);
         let Self { theme, dismissible, max_width } = self;
         cx.overlay(visible, dismissible, move |cx| {
             cx.vstack(move |cx| {

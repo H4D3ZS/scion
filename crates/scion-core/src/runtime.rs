@@ -2962,8 +2962,17 @@ impl<'a> UiContext<'a> {
         save: impl Fn(&T) -> String + 'static,
         read: impl FnOnce(&str) -> Option<T>,
     ) {
-        let replaced = self.runtime.signals.borrow_mut().keep(signal, save, read);
+        let replaced = self.runtime.signals.borrow_mut().keep(signal, save, read, false);
         // Outside the borrow: a value may hold what writes a signal when it goes.
+        drop(replaced);
+    }
+
+    /// [`Self::restores`] for what a component keeps for itself and nobody would miss, such as the month a calendar was
+    /// turned to. When it does not fit, or the component is there more than once, it is left out and the screen comes
+    /// back all the same.
+    #[doc(hidden)]
+    pub fn restores_if_it_fits<T: Restore>(&self, signal: Signal<T>) {
+        let replaced = self.runtime.signals.borrow_mut().keep(signal, T::save, T::restore, true);
         drop(replaced);
     }
 

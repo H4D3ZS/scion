@@ -75,3 +75,34 @@ The headless walk began behind it. They are saved now, and come back only over a
 
 **Declined.** A driver for the queue: the loop is five lines, and what an answer means is the app's. The ledger of purchases was read and not moved
 down: "given once, written down, then finished" is about money. What is general in it, one document in one write, the queue does already.
+
+# Part two: twenty points of an independent reader
+
+31 December 2026. The reader proved three critical points and eleven major ones against part one, and was right in every one that was looked at.
+Each has a test that failed before. What the first part says above about a value's place, about secrets and about iOS "while it is built" was not
+true as it stood; this is.
+
+| Point | Now |
+|---|---|
+| 1. A passcode is written down after a switch to dark | A signal is a secret from the moment its field is, for life: after the field closed, in a tab that waits, in a tree that is built again. 1,500 random lives of an app with secrets in it |
+| 2. One account's text is shown to the next | `signed_out()`, for the whole framework: the app starts over, and what the system still holds is nobody's |
+| 3. A SQLite step deletes the rows that point to its table | The keys are off outside of the transaction, and a step that leaves a row pointing at nothing is taken back |
+| 4. A value moves to another field, or to another row | The place is the line that made the signal. Rows of a loop have no name and do not come back |
+| 5. A choice is a number | It is what was chosen |
+| 6. Half a form comes back | A screen comes back whole or not at all, and `started_afresh` says so |
+| 7. An old value over a stored one | `never_restores`, and both apps use it for their settings |
+| 8. A card number cannot be kept out | `Field::private`, `.private()` on any box around a field, content types for the number and the security code |
+| 9. Every route is written down | Not one that `from_route_id` refuses, nor one whose `comes_back` says no, nor what was opened from it |
+| 10, 11. Too much ends the app, or loses everything | 200 KiB for everything, the largest first. A debug build says what went, and `left_out` tells the app |
+| 12. A crash just after the start repeats | iOS holds nothing for the scene from its start until it next leaves the screen |
+| 13. A new tab shows another tab's screen | A tab is found by its first screen |
+| 14, 15, 16. The queue loses a correction, asks about one's own change, shows an old value | `settle` takes what was sent; a decision counts for the later changes it covers; a repeated answer changes nothing |
+| 17, 18. Two handles, and an upgrade that panics | `StorageFault::ChangedElsewhere`; the example of an upgrade answers `None` |
+| 19. A result that nobody waits for | The screen does not come back; its caller does |
+| 20. Changes that wait at a sign-out | The guide: a document for each account |
+
+**Found on the way.** The order test of the queue has sixteen events now, five deep, and found one more: a conflict that the app's own rule
+settles left the next change to meet its own predecessor. Calendars copied the chosen day into a signal of their own and saved that one. A
+start that moves by itself, such as today, refused every form after midnight: `restores_over`.
+
+## What ran, part two

@@ -385,10 +385,9 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
         }
         // A second row. The first may have been given what another row held.
         if scope.is_repeated(place) {
-            let rows = scope.hook_signals().into_iter();
-            let mut same = rows.filter_map(|id| store.slots.get(id)).filter(|slot| slot.place == place);
-            if same.any(|slot| slot.started_as.is_some()) {
-                store.refuse(&scope);
+            let is_given = |row: &SignalId| store.slots.get(*row).is_some_and(|slot| slot.place == place && slot.started_as.is_some());
+            if let Some(first) = scope.hook_signals().into_iter().find(is_given) {
+                store.does_not_fit(first, &scope);
             }
         }
         if let Some(scope) = store.scopes.last() {
@@ -531,6 +530,7 @@ impl SignalStore {
         signal: Signal<T>,
         save: impl Fn(&T) -> String + 'static,
         read: impl FnOnce(&str) -> Option<T>,
+        is_light: bool,
     ) -> Option<Rc<dyn Any>> {
         let tree = self.tree;
         let slot = self.slots.get_mut(signal.id).filter(|slot| !slot.is_never_written)?;
@@ -540,27 +540,37 @@ impl SignalStore {
             }
             return None;
         }
-        let kept = Kept::new(slot.value.as_deref()?.downcast_ref::<T>()?, tree, save);
-        #[cfg(debug_assertions)]
-        let made_at = slot.made_at;
+        let mut kept = Kept::new(slot.value.as_deref()?.downcast_ref::<T>()?, tree, save);
+        kept.is_light = is_light;
         let scope = slot.made_in.clone();
         let saved = scope.take_saved_value(slot.place);
         let (is_loop, restored) = (scope.is_repeated(slot.place), saved.map(|saved| kept.restored(saved)));
         slot.kept = Some(kept);
         let value = restored?.filter(|_| !is_loop).and_then(|text| read(&text));
         let Some(value) = value else {
-            // What is around screens is no form: each of its values stands for itself.
-            if !scope.is_around_screens() {
-                #[cfg(debug_assertions)]
-                eprintln!("[scion] {made_at} starts from something else than when this screen was left, or cannot read it: the screen starts afresh");
-                self.refuse(&scope);
-            }
+            self.does_not_fit(signal.id, &scope);
             return None;
         };
         let old = slot.value.replace(Rc::new(value));
         slot.started_as.clone_from(&old);
         self.mark_subscribers_dirty(signal.id);
         old
+    }
+
+    /// What was saved for `id` belongs to something else, or cannot be read.
+    fn does_not_fit(&mut self, id: SignalId, scope: &Scope) {
+        let Some(slot) = self.slots.get_mut(id) else { return };
+        // What is around screens is no form: each of its values stands for itself.
+        if scope.is_around_screens() || slot.kept.as_ref().is_some_and(|kept| kept.is_light) {
+            if let Some(start) = slot.started_as.take() {
+                slot.value = Some(start);
+                self.mark_subscribers_dirty(id);
+            }
+            return;
+        }
+        #[cfg(debug_assertions)]
+        eprintln!("[scion] {} starts from something else than when this screen was left, or cannot read it: the screen starts afresh", slot.made_at);
+        self.refuse(scope);
     }
 
     /// Something saved does not fit in `scope`. A child is built once more; what is outside of every child cannot be,
@@ -596,6 +606,11 @@ impl SignalStore {
     pub(crate) fn saved_value(&self, id: SignalId) -> Option<(u64, SavedValue)> {
         let slot = self.slots.get(id).filter(|slot| !slot.is_never_written)?;
         Some((slot.place, slot.kept.as_ref()?.saved(slot.value.as_deref()?)?))
+    }
+
+    /// Whether nobody would miss `id`.
+    pub(crate) fn is_light(&self, id: SignalId) -> bool {
+        self.slots.get(id).and_then(|slot| slot.kept.as_ref()).is_some_and(|kept| kept.is_light)
     }
 
     /// The line of the app that made `id`.

@@ -219,3 +219,24 @@ fn a_handle_that_has_not_seen_the_last_save_may_not_save() {
     first.save(&vec![1u32]).unwrap();
     assert_eq!(second.save(&vec![2u32]), Err(StorageFault::ChangedElsewhere));
 }
+
+/// A place on the map has more digits than most. Read back one bit off, the document would be another one than was
+/// saved: refused here, and drifting a little with each start.
+#[test]
+fn a_number_is_read_back_as_it_was_written() {
+    let dir = dir("places");
+    let mut seed = 7_u64;
+    let places: Vec<f64> = (0..5_000)
+        .map(|_| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64 * 360.0 - 180.0
+        })
+        .collect();
+    let file = open(&dir);
+    file.save(&places).unwrap();
+    // A setting beside it writes the whole file again, twice.
+    kv_at(&*dir).set("other", &0.1_f32).unwrap();
+    kv_at(&*dir).set("other", &0.2_f32).unwrap();
+    file.save(&places).unwrap();
+    assert_eq!(open(&dir).load(), Loaded::Found(places));
+}

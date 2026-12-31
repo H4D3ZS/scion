@@ -142,6 +142,9 @@ pub(crate) struct Kept {
     initial: u64,
     /// The tree in which it was asked for last. The first who asks in a tree says how it is written.
     pub(crate) tree: u32,
+    /// Nobody would miss it, such as the month a calendar was turned to: when it does not fit it is left out, and the
+    /// screen comes back all the same.
+    pub(crate) is_light: bool,
 }
 
 fn stands_for(text: &str) -> u64 {
@@ -153,7 +156,7 @@ fn stands_for(text: &str) -> u64 {
 impl Kept {
     pub(crate) fn new<T: 'static>(starts_as: &T, tree: u32, save: impl Fn(&T) -> String + 'static) -> Self {
         let initial = stands_for(&save(starts_as));
-        Self { initial, tree, write: Rc::new(move |value| value.downcast_ref::<T>().map(&save)) }
+        Self { initial, tree, is_light: false, write: Rc::new(move |value| value.downcast_ref::<T>().map(&save)) }
     }
 
     /// The same signal in a tree that is built again: written as that tree says, and started where it started.
@@ -188,6 +191,8 @@ pub(crate) struct SavedScope {
     pub(crate) is_screen: bool,
     /// It could not be kept whole, so it starts afresh and says so.
     pub(crate) starts_afresh: bool,
+    /// It is what is around the screens of a router, whether or not one of them has anything to keep.
+    pub(crate) is_around: bool,
     /// By the place of the hook that made the signal ([`Scope::made_signal`](crate::scope::Scope::made_signal)).
     pub(crate) values: BTreeMap<u64, SavedValue>,
     /// How far its scrollers are scrolled, by the order they were made in.
@@ -208,7 +213,7 @@ impl SavedScope {
 
     /// Whether its children are screens. Then it is what is around them, and its own values are independent.
     pub(crate) fn has_screens(&self) -> bool {
-        self.children.values().any(|child| child.is_screen || child.has_screens())
+        self.is_around || self.children.values().any(|child| child.is_screen || child.has_screens())
     }
 
     /// How much it takes, about.
@@ -328,15 +333,16 @@ fn restore_map<K: Restore + Ord, V: Restore>(saved: &str) -> Option<BTreeMap<K, 
 
 impl Restore for SavedScope {
     fn save(&self) -> String {
-        let what = (self.is_screen, self.starts_afresh).save();
+        let what = ((self.is_screen, self.starts_afresh), self.is_around).save();
         vec![what, save_map(&self.values), save_map(&self.scrolls), save_map(&self.children)].save()
     }
     fn restore(mut saved: &str) -> Option<Self> {
         let saved = &mut saved;
-        let (is_screen, starts_afresh) = Restore::restore(take(saved)?)?;
+        let ((is_screen, starts_afresh), is_around) = Restore::restore(take(saved)?)?;
         Some(Self {
             is_screen,
             starts_afresh,
+            is_around,
             values: restore_map(take(saved)?)?,
             scrolls: restore_map(take(saved)?)?,
             children: restore_map(take(saved)?)?,

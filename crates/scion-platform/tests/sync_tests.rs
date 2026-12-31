@@ -387,7 +387,7 @@ fn nobody_is_asked_about_their_own_change() {
     assert_eq!(server.rows[&1].0.amount, 30);
 
     // The other change is about something else. Whoever kept their note was not asked about the amount.
-    let mut note = |replica: &mut Replica<Edit>| replica.change(Edit::Amount { id: 1, amount: 1 }, NOW);
+    let note = |replica: &mut Replica<Edit>| replica.change(Edit::Amount { id: 1, amount: 1 }, NOW);
     let first = note(&mut replica);
     replica.change(Edit::AutoNote { id: 1, note: "a guess".into() }, NOW);
     server.put(1, row(500, "typed by hand"));

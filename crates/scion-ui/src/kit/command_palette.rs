@@ -69,6 +69,7 @@ pub fn filter_commands(commands: &[Command], query: &str) -> Vec<usize> {
 
 /// A modal command palette over `commands`, shown while `open` is `true`. `on_select(id)` runs
 /// when a command is chosen; the palette then closes and clears its query.
+#[track_caller]
 pub fn command_palette<'a>(
     cx: &'a mut UiContext<'_>,
     open: Signal<bool>,

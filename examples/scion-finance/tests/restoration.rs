@@ -46,12 +46,12 @@ fn passes(h: &Harness, id: NodeId) -> bool {
     std::iter::successors(h.rt.get_node(id), |n| h.rt.get_node(n.parent?)).any(|n| n.tag.as_deref() == Some("toast-host"))
 }
 
-/// Everything there is to see and hear, in no order.
+/// Everything there is to see and hear, in no order. What is kept from a reader is a picture, or a figure on its way out.
 fn shown(h: &Harness) -> Vec<String> {
     let mut all: Vec<String> = h
         .rt
         .nodes()
-        .filter(|(id, _)| !h.hidden(*id) && !passes(h, *id))
+        .filter(|(id, _)| !h.hidden(*id) && !h.rt.is_a11y_hidden(*id) && !passes(h, *id))
         .filter(|(_, n)| n.text.is_some() || n.control.is_some() || n.a11y_state != A11yState::default())
         .map(|(_, n)| format!("{:?} {:?} {:?} {:?}", n.text, n.a11y_label, n.a11y_state, n.control.map(|c| c.value)))
         .collect();
@@ -237,7 +237,7 @@ fn signed_up(root: &Path) -> (Harness, App) {
 /// [`launch`] on another day.
 fn launch_on(day: Day, root: &Path, left: &[u8]) -> Harness {
     set_today(day);
-    let canvas = Preset::Fintech.theme(false).surface;
+    let canvas = scion_finance::ui::theme_for(false).surface;
     let h = Harness::mount(viewport(375.0, false), canvas, |rt| {
         rt.restore_state(&StateSnapshot::from_bytes(left).expect("what was saved"));
         rt.build(|cx| {
@@ -264,14 +264,12 @@ fn a_form_begun_before_midnight_is_the_same_form_after_it() {
     assert!(shows(&after, "Blue Bottle") && shows(&after, "6.50"), "{:?}", after.texts());
     drop(after);
 
-    h.tap("Date", A11yRole::Button);
-    let label = "Thu, Jan 2, 2025";
-    let day = h.rt.nodes().find(|(id, n)| !h.hidden(*id) && n.a11y_label.as_deref() == Some(label)).map(|(id, _)| id);
-    assert!(h.rt.tap(day.expect("a day to pick")));
-    h.relayout();
+    press(&mut h, "Date");
+    let label = CalendarDate { year: 2026, month: 12, day: 1 }.display();
+    press(&mut h, &label);
     let left = h.rt.snapshot_state(|_| None).to_bytes();
     let after = launch_on(next_day, &root, &left);
-    assert!(shows(&after, label) && shows(&after, "Blue Bottle"), "{:?}", after.texts());
+    assert!(shows(&after, &label) && shows(&after, "Blue Bottle"), "{:?}", after.texts());
 }
 
 #[test]

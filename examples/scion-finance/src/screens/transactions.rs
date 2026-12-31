@@ -662,16 +662,15 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     );
     // The segmented control owns the index; the sign of the amount is derived from it on save.
     let kind = cx.create_signal(usize::from(existing.as_ref().is_some_and(|t| t.amount > 0)));
-    let seed_date = CalendarDate { year: seed_date.year, month: seed_date.month as u8, day: seed_date.day as u8 };
-    let date = cx.create_signal(seed_date);
+    let calendar = |day: Day| CalendarDate { year: day.year, month: day.month as u8, day: day.day as u8 };
+    let date = cx.create_signal(calendar(seed_date));
     if existing.is_none() {
         // The form of yesterday evening is as good after midnight.
-        cx.restores_over(date, seed_date);
+        cx.restores_over(date, calendar(seed_date));
     }
     let cleared = cx.create_signal(existing.as_ref().is_none_or(|t| t.cleared));
     let repeats = cx.create_signal(existing.as_ref().is_some_and(|t| t.recurring));
     let title = if id.is_some() { "Edit transaction" } else { "New transaction" };
-    let calendar = |day: Day| CalendarDate { year: day.year, month: day.month as u8, day: day.day as u8 };
     // A bill can be written down before it is due, and nothing here is older than two years.
     let (earliest, latest) = (Day::new(store.today.year - 2, 1, 1), Day::new(store.today.year + 1, 12, 31));
     let (earliest, latest) = (calendar(earliest.min(seed_date)), calendar(latest.max(seed_date)));
