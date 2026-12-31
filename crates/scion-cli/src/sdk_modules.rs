@@ -699,6 +699,47 @@ fn write_enabled_block(existing: &str, modules: &[String]) -> String {
     text
 }
 
+/// `cargo` with `features` turned on in the line the whole app has Scion from: the one of `[workspace.dependencies]`, or that of a
+/// package without a workspace. `None` when there is no such line that can be read as one.
+fn switch_on(cargo: &str, features: &[&str]) -> Option<String> {
+    let of_table = |table: &str| {
+        let mut current = None;
+        let mut offset = 0;
+        for line in cargo.split_inclusive('\n') {
+            let at = offset;
+            offset += line.len();
+            if let Some(header) = crate::plugin::table_header(line) {
+                current = Some(header);
+            } else if current == Some(table)
+                && line.split_once('=').is_some_and(|(key, value)| key.trim() == "scion" && value.trim_start().starts_with('{'))
+                && crate::plugin::strip_toml_comment(line).trim_end().ends_with('}')
+            {
+                return Some((at, line));
+            }
+        }
+        None
+    };
+    let (at, line) = of_table("workspace.dependencies").or_else(|| of_table("dependencies"))?;
+    let missing: Vec<String> = features.iter().map(|f| format!("\"{f}\"")).filter(|f| !line.contains(f.as_str())).collect();
+    if missing.is_empty() {
+        return Some(cargo.to_string());
+    }
+    let missing = missing.join(", ");
+    let changed = match line.split_once("features = [") {
+        Some((before, rest)) => {
+            let (own, after) = rest.split_once(']')?;
+            let own = own.trim().trim_end_matches(',');
+            let between = if own.is_empty() { "" } else { ", " };
+            format!("{before}features = [{own}{between}{missing}]{after}")
+        }
+        None => {
+            let end = line.rfind('}')?;
+            format!("{}, features = [{missing}] {}", line[..end].trim_end(), &line[end..])
+        }
+    };
+    Some(format!("{}{changed}{}", &cargo[..at], &cargo[at + line.len()..]))
+}
+
 /// Runs `scion add <module...>` / `scion add --list`.
 ///
 /// Enables each named Wave 1 module: unions it into `scion.toml`'s `[sdk] enabled` list and prints
@@ -753,11 +794,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         println!("Enabled SDK module(s): {}", added.join(", "));
     }
-    println!("\nAdd these Cargo features to your app crate (scion = {{ ..., features = [...] }}):");
-    for m in &known {
-        if let Some(module) = module(m) {
-            println!("  scion/{}", module.feature);
+    let features: Vec<&str> = known.iter().filter_map(|m| module(m)).map(|module| module.feature).collect();
+    let cargo_path = project_root.join("Cargo.toml");
+    let cargo = std::fs::read_to_string(&cargo_path).unwrap_or_default();
+    match switch_on(&cargo, &features) {
+        Some(changed) => {
+            if changed != cargo {
+                std::fs::write(&cargo_path, changed).map_err(|e| format!("failed to write {}: {e}", cargo_path.display()))?;
+            }
+            println!("Turned on in Cargo.toml, for every crate of the app that has `scion.workspace = true`: {}", features.join(", "));
         }
+        None => {
+            println!("\nAdd these Cargo features to your app crate (scion = {{ ..., features = [...] }}):");
+            for feature in &features {
+                println!("  scion/{feature}");
+            }
+        }
+    }
+    for m in &known {
+        println!("Call it as `scion::sdk::{}::..`", m.replace('-', "_"));
     }
     for m in &known {
         let Some(module) = module(m) else { continue };
@@ -791,6 +846,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The code of a module and its permission are two switches, and a person used to throw the first by hand in the right crate.
+    #[test]
+    fn a_module_is_turned_on_where_the_whole_app_has_scion_from() {
+        let on = |cargo: &str| switch_on(cargo, &["sdk-photos", "sdk-push"]);
+        let made = "[workspace.dependencies]\nscion = { package = \"scion-framework\", path = \"../crates/scion\" }\nhome = { path = \"home\" }\n\n[dependencies]\nscion.workspace = true\n";
+        let once = on(made).unwrap();
+        assert_eq!(once, made.replace("crates/scion\" }", "crates/scion\", features = [\"sdk-photos\", \"sdk-push\"] }"));
+        assert_eq!(on(&once).unwrap(), once, "a second time changes nothing");
+        let one = "[dependencies]\nscion = { workspace = true, features = [\"sdk-photos\"] } # ours\n";
+        assert_eq!(on(one).unwrap(), "[dependencies]\nscion = { workspace = true, features = [\"sdk-photos\", \"sdk-push\"] } # ours\n");
+        assert_eq!(on("[dependencies]\nscion = { path = \"x\", features = [] }\n").unwrap(), "[dependencies]\nscion = { path = \"x\", features = [\"sdk-photos\", \"sdk-push\"] }\n");
+        // What it cannot read is left alone, and the person is told what to write.
+        for other in ["", "[dependencies]\nscion = \"0.1\"\n", "[dependencies]\nscion.workspace = true\n", "[dependencies]\nscion = { path = \"x\",\n features = [] }\n", "[package.metadata]\nscion = { a = 1 }\n"] {
+            assert_eq!(on(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn registry_is_complete_and_well_formed() {
