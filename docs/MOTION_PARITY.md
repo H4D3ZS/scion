@@ -1,5 +1,10 @@
 # Motion: what runs where, and what has actually been seen running
 
+> **New on 31 December 2026, and for development only:** `ReorderableList`, `zoomable_image`, boxes whose content keeps its shape while they grow,
+> and rows that give way by themselves. An independent reading found that a list which gets shorter during a drag ends the app, that rows can stay
+> in the wrong place on iOS after a drag to the edge, that what is in a growing card can lose its place, and that a zoomed photo can vanish when the
+> phone is turned. It is being corrected, and this note goes when a second reader has said yes.
+
 Scion has exactly one motion implementation. `scion_core::motion` integrates the physics,
 `scion_core::motion_host` holds the bookkeeping around it, and `scion_core::motion_wire` serialises
 one frame of it into a single buffer. Every platform encodes that same buffer and applies the
