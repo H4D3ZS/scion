@@ -1615,7 +1615,11 @@ impl Runtime {
     /// Replaces the text of the field `id`, or moves a slider to the number `text` says, as far as
     /// its range and steps let it. `false` when the node is neither, is a disabled slider, or
     /// `text` is not a number.
+    ///
+    /// A component such as a search bar is a box around its field, and its `test_id` is on the box: with one text field
+    /// inside, that one is meant.
     pub fn enter_text(&mut self, id: NodeId, text: &str) -> bool {
+        let id = self.only_field_in(id).unwrap_or(id);
         match self.nodes.get(id).and_then(|node| node.control) {
             Some(control) => {
                 let value = text.trim().parse().ok().filter(|value: &f32| value.is_finite());
@@ -1625,6 +1629,19 @@ impl Runtime {
             }
             None => self.send(id, EventKind::TextChanged, EventPayload::Text(text.to_owned())),
         }
+    }
+
+    /// The text field inside the container `id`, if there is exactly one.
+    fn only_field_in(&self, id: NodeId) -> Option<NodeId> {
+        let (mut left, mut found) = (self.nodes.get(id)?.children.clone(), None);
+        while let Some(at) = left.pop() {
+            let Some(node) = self.nodes.get(at) else { continue };
+            if matches!(node.kind, WidgetKind::TextInput | WidgetKind::RichTextInput) && found.replace(at).is_some() {
+                return None;
+            }
+            left.extend(&node.children);
+        }
+        found
     }
 
     /// Invokes all `.with_native_view(|view| ...)` post-mount escape hatch callbacks registered

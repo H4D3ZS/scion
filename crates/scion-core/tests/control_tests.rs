@@ -340,3 +340,30 @@ fn a11y_tree_codes_roundtrip() {
     }
     assert_eq!(A11yTree::from_code(99), A11yTree::Auto);
 }
+
+/// The `test_id` of a search bar or a form field is on the box around it, and text for the box went nowhere.
+#[test]
+fn text_for_a_box_around_one_field_goes_to_the_field() {
+    let mut rt = Runtime::new();
+    let text = rt.create_signal(String::new());
+    let mut boxes = [NodeId::default(); 2];
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            for (at, fields) in boxes.iter_mut().zip([1, 2]) {
+                *at = cx
+                    .vstack(move |cx| {
+                        for _ in 0..fields {
+                            cx.hstack(|cx| {
+                                cx.text_input(text);
+                            });
+                        }
+                    })
+                    .id();
+            }
+        });
+    });
+    rt.flush_mutations();
+    assert!(rt.enter_text(boxes[0], "Grace"));
+    assert!(!rt.enter_text(boxes[1], "x"), "of two nobody knows which is meant");
+    assert_eq!(rt.enter(|| text.get_untracked()), "Grace");
+}
