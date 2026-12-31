@@ -759,6 +759,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+ "scion-platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-apple-mapkit"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-router"
 version = "0.1.0"
 dependencies = [
@@ -770,6 +788,7 @@ name = "scion-travel"
 version = "0.1.0"
 dependencies = [
  "scion-framework",
+ "scion-plugin-apple-mapkit",
  "serde",
  "travel-domain",
 ]

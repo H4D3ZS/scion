@@ -1,7 +1,7 @@
 # examples/work.rs with a counting allocator, before (bef61bf4) and after (the change of the commit that adds this file),
 # run in turn under the build lock on 31 December 2026. MacBook Air M1, 8 GB, macOS 26.2, release build.
-# Rounds 1 to 3 are the last three; the quietest round, quoted in the record, is
-# in docs/evidence/framework-10/motion-performance.md. cpu in microseconds of the thread.
+# The third round is the quietest, and the one that docs/evidence/framework-10/motion-performance.md quotes. cpu in
+# microseconds of the thread.
 
 ## before, 1
 per step (mean)         measured    allocs alloc bytes      wire   cpu p50   cpu p95

@@ -18,7 +18,7 @@ The first step is not in the brief. Wrapping at once would send a long text to a
 | `.flex_wrap(false)`, a height on the row or on a card around it, `.max_lines(1)` on a name | left as they are. An amount with one line counts as a word: without its end it is another amount |
 | A button gives up no room below 44 points | four seats beside each other were 42 wide so that two of them could say "Taken" (`seat-picker`). The row wraps before that |
 | A word wider than any place it could get | breaks, and nothing makes room for it |
-| What a row became never depends on what was shown before | 400 random trees, 12 changes each, compared with a fresh layout after every change |
+| What a row became never depends on what was shown before | eleven groups of 400 random trees, 12 changes each, compared with a fresh layout after every change: 0 differ (section 3) |
 
 Said to be one line by their nature: the drawn navigation bar, the days of a week and of a month, the columns of a table.
 
@@ -30,22 +30,105 @@ Said to be one line by their nature: the drawn navigation bar, the days of a wee
 
 ## 2. Work that was done twice (`2de96302`)
 
-`cargo run --release --example work` in `benchmarks/perf/app`, `bef61bf4` against the change, run in turn three times under the lock. Counts were the same in every run; times are the first run of the quietest round.
+`cargo run --release --example work` in `benchmarks/perf/app`, `bef61bf4` against the change, run in turn three times under the lock. Counts were the same in every round; the times are those of the third, which was the quietest.
 
 | Per step, or per start of the transitions | Before | After |
 |---|---|---|
-| Layout transitions of 48 views, thread CPU P50 | 259 µs | 40 µs |
-| of 192 views | 3,837 µs | 160 µs |
-| of 768 views | 60,228 µs | 642 µs |
-| Pictures from memory in recycled cells, thread CPU P95 | 2,093 µs | 118 µs |
+| Layout transitions of 48 views, thread CPU P50 | 314 µs | 46 µs |
+| of 192 views | 4,664 µs | 182 µs |
+| of 768 views | 74,597 µs | 730 µs |
+| Pictures from memory in recycled cells, thread CPU P95 | 2,597 µs | 128 µs |
 | the same, bytes from the heap | 466 kB | 295 kB |
 | A list that scrolls, texts the platform measures | 2.03 | 1.01 |
 | A list with motion and state, texts the platform measures | 2.28 | 1.64 |
 
-**What it costs:** 240 bound labels take 530 allocations a step and not 526, and the platform measures 1.20 texts and not 1.10. In the quietest round the CPU time of that workload was 7 per cent higher, and that of a list with motion and state 6. One cause was removed after it; whether the rest is gone is *inconclusive*, because the runs since differ among themselves by 40 per cent.
+**What it costs:** 240 bound labels take 530 allocations a step and not 526. Whether a list that scrolls takes longer is *inconclusive*: it was slower in one round and faster in two, and the rounds differ by a third among themselves.
 
-All rounds as they were printed: `benchmarks/perf/results/host-m1-work-2026-12-31.txt`. The program counted the heap then; it no longer does, because `unsafe` has no place there (SCION006), and `work_budgets.rs` does it.
+All three rounds as they were printed: `benchmarks/perf/results/host-m1-work-2026-12-31.txt`. The program counted the heap then; it no longer does, because `unsafe` has no place there (SCION006), and `work_budgets.rs` does it.
 
-Kept by `work_budgets.rs` (a row that comes into a list is measured once; a picture that was sent is a number on the wire) and `motion_cost.rs` (sixteen times the views take less than 48 times as long; they took about 230).
+> **Corrected on 31 December 2026**, after an independent reading. This table quoted a round that is not in that file (60,228 to 642 µs for 768 views), and said that bound labels had 1.20 texts measured where the file has 1.10 before and after. The boxes in it are empty, too: section 4 has them with texts.
+
+Kept by `work_budgets.rs` (a row that comes into a list is measured once; a picture that was sent is a number on the wire) and `motion_cost.rs` (sixteen times the views take less than 48 times as long, which is three times what a cost that grows with them would; they took about 230).
 
 DevTools copies up to 400 operations a frame in builds that have it: 15 µs at worst before, left alone.
+
+## 3. After an independent reading
+
+A reader who did not know this text found six critical faults and four major ones at `41dab6c7`, and proved most of them by running code. All fifteen points are corrected. What each correction rests on:
+
+| Finding | Now | Shown by |
+|---|---|---|
+| 1. Rows that scroll in during a drag were drawn 400 points beside their place, for good | whatever ends a transition has the engine's pose written to the view, on every host | UIKit's own views on a Mac (**catalyst**, `mac_answers/poses.rs`), and a drag over eleven rows on the iPhone (**simulator**) |
+| 2, 3. What was in a growing box lost its place, or stayed distorted | how a view rests is remembered and everything is on top of it; what leaves the box is put back; what is linked is left alone | five tests in `motion/shape.rs`, and a switch and a shifted mark in a growing card (**simulator**) |
+| 4. The app ended when the list got shorter during a drag | `ReorderableList` takes keys. The drag ends with its item, and `move_onto` cannot panic | five tests in `gestures.rs` |
+| 5. A zoomed picture vanished when the phone was turned | a new size puts it right at once, by the edges of the picture and not of its frame | tests, and the iPhone turned (**simulator**) |
+| 6. A browser reordered a list that somebody wanted to scroll | the drag is not bound there | a test; no browser was opened |
+| 7. The layout hung on what was shown before | it is read off the finished layout, and rows start again whenever a width may have moved | 0 of 400 in eleven groups: heights, widths, padding, scroll views, right to left, long words, a window that turns, rows that may not wrap, and all of it together |
+| 8. A long press threw a scrolled list to the top after a change to dark | the offset lives as long as the rows do | a test |
+| 9. On Android a row with a button in it could not be lifted | the row listens before the button does | *compiled*, and read; no emulator is here |
+| 10. A tap on a picture that zooms came twice on iOS and never on Android | once, when no second one follows | **simulator** for iOS; *compiled* for Android |
+| 11. The fifth quarter turn sprang back | a turn is counted within one round | a test |
+| 12. Zoom had no way in for a screen reader | two actions, "Zoom in" and "Zoom out", in the words of the app | read back from UIKit (**catalyst**); *compiled* for Android; nobody listened to VoiceOver |
+| 13, 14, 15 | this text says what the file says, the test is named after its limit, the lock file is up to date | |
+
+**What the iPhone showed that no test had** (iPhone 17 Pro Simulator, iOS 26.3):
+
+- the swipe back from the edge did nothing in any Scion app when a tool made it. UIKit's screen edge recognizer had been used; it is an ordinary pan now that takes only a finger at the edge. Whether the old one heard a real finger is *inconclusive*;
+- a picture that was turned and made small again stood 25 points beside the middle;
+- in a card that changes its proportions the picture was drawn over the title. It is cropped to its place now; that correction is *compiled* and tested in the engine, and was not looked at again when this was written.
+
+Seen twice and not again in eight tries: the very first tap after an app was installed did nothing. *Inconclusive*.
+
+## 4. What it costs
+
+`cargo run --release --example work` before (`8b5bb5d7`) and after, in turn, twice; the second round. CPU time of the thread, P50.
+
+| | Before | After |
+|---|---|---|
+| 768 boxes with two texts each start to grow | 1,277 µs | 1,125 µs |
+| a frame of that | 608 µs | 575 µs |
+| all of them go away on their way | 1,161 µs | 589 µs |
+| 100 rows in rows in rows whose words do not fit, laid out first | 11.1 ms, 19,306 texts measured | 8.8 ms, 2,001 |
+| the keyboard comes over them | 11.7 ms, 19,104 texts | 0.62 ms, none |
+| a label above them changes | 0.59 ms | 0.65 ms |
+| the same rows where none may give way, laid out first | 1.64 ms, 3,003 texts | 1.65 ms, 901 |
+
+Rows that give way still cost about five times what rows cost that may not, the first time they are laid out. That is three rows deep, a hundred times, with no room in any of them.
+
+A step of a list that is recycled allocates less than half as often as before: 201 times, of which 111 were copies of lists of children, and fewer than 110 now (`work_budgets.rs`).
+
+## 5. Start, size and memory
+
+`cargo run --release --example start`: nine processes for each start, thread CPU, median. "Again" is somebody who is past the introduction.
+
+| To the first frame that Rust hands over | Before | After |
+|---|---|---|
+| hello-lippie | 0.2 ms | 0.2 ms |
+| Finance, again | 5.7 ms | 4.8 ms |
+| Travel, again | 4.2 ms | 3.8 ms |
+
+Both labs read and parsed the whole saved file twice, the first time only to learn whether the owner had picked light or dark. `Opened` reads it once.
+
+Machine code of a release for iOS:
+
+| | Before | Without the parts of `taffy` nobody uses | With `lto = "fat"` besides |
+|---|---|---|---|
+| hello-lippie | 1,159,720 B | 1,140,256 B | 967,120 B |
+| Finance | 1,820,752 B | 1,803,448 B | 1,517,052 B |
+
+The release package of hello-lippie for Android is 1.0 MB, and exports every entry point its runner calls that belongs to a feature it has. About 75 kB of the iOS program are the standard library's own backtraces, which a stable toolchain cannot leave out.
+
+**Memory.** Four tours through every screen and back leave the same number of views and signals. The heap goes from 1.8 to 8.6 MB in Finance and from 1.9 to 6.2 MB in Travel, most of it in the first tour. What holds it was not found out: *open*. The 14.9 MB of photographs in Travel are read when a view asks for one; decoded pictures are kept up to 48 MB and given back when the system asks for memory and in the background.
+
+## 6. A picture that grows, and a page that comes out of its card
+
+The first time a picture grew from a card into its page, the page was brown for about a second, until the large picture was decoded. Now the one that is there is shown until the sharp one has come, which is decoded when the card is touched. In Travel no frame of the recording is without the photograph (**simulator**).
+
+`hero::push(router, card, route)` has the page grow out of the card. A finger from the edge takes it back as a card: what was under the finger stays under it, the screen beneath is seen, and letting go lays it on the card at the speed it had. Seen in Travel and in the gestures app: opening, closing with the button, closing with the finger. A finger that gives up showed two faults, a page that vanished for a frame and a screen beneath that went at once; both are corrected, and that was not looked at again when this was written. On Android it is *compiled*, its arithmetic is held against Rust's in a JVM test, and the system's back gesture now also shows the screen beneath, which was invisible for every page. `scripts/android-gestures.sh` goes through all of it on an emulator: *not executed*.
+
+## 7. Open
+
+- no frame rate was measured: no phone is here;
+- the title of the screen beneath fades for a moment while the finger takes a page back in Travel;
+- in a browser a picture in a growing card is not cropped, and a page does not come out of its card;
+- what holds the heap after the first tour.

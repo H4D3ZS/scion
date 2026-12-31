@@ -186,10 +186,11 @@ mod tests {
     }
 
     /// Starting one looked through the motions of every view, for each view: sixteen times as many took 230 times as long
-    /// (docs/evidence/framework-10/motion-performance.md). Each count is compared with the other on the same machine, so no
+    /// (docs/evidence/framework-10/motion-performance.md). A cost that grows with the views is 16, one that grows with their square is
+    /// 256, and 48 is three times the first, for what else the machine does. Each count is compared with the other on the same machine, so no
     /// machine is too slow for this, and only a cost that grows by itself is.
     #[test]
-    fn a_grid_sixteen_times_as_large_starts_its_transitions_in_sixteen_times_the_time() {
+    fn a_grid_sixteen_times_as_large_starts_its_transitions_in_less_than_forty_eight_times_the_time() {
         fn cost(views: i32) -> f64 {
             let nodes = || (1..=views).map(|n| node_id_from_i32_pair(0, n));
             let mut host = MotionHost::new();

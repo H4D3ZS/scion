@@ -23,7 +23,18 @@ fn main() {
     }
     if wanted("layout_transitions") {
         for views in [48, 192, 768] {
-            on_host::layout_transitions(views);
+            on_host::layout_transitions(views, 0);
+        }
+        // With something in them, whose shape is kept.
+        for views in [48, 192, 768] {
+            on_host::layout_transitions(views, 2);
+        }
+    }
+    if wanted("rows") {
+        for deep in [1, 3] {
+            for never in [true, false] {
+                on_host::rows(100, deep, never);
+            }
         }
     }
 }
@@ -33,8 +44,8 @@ mod on_host {
     use scion_android::pack::flush_frame_batch_with_motion;
     use scion_android::{AndroidFramePacker, StringInterner};
     use scion_core::{
-        EventKind, EventPayload, MotionClock, MotionEngine, MotionHost, MotionRequest, MutationOp, Runtime, SpringConfig, Viewport,
-        node_id_from_i32_pair,
+        Dimension, EventKind, EventPayload, Insets, MotionClock, MotionEngine, MotionHost, MotionRequest, MutationOp, Runtime,
+        SpringConfig, UiContext, Viewport, WidgetKind, node_id_from_i32_pair,
     };
     use scion_layout::motion::MotionKind;
     use scion_layout::{GlyphRunCache, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits};
@@ -154,20 +165,32 @@ mod on_host {
         totals.print(name);
     }
 
-    /// A grid of `views` that is sorted again while the last sorting still plays. Only the frames that start it are counted.
-    pub fn layout_transitions(views: i32) {
+    /// A grid of `views` that is sorted again while the last sorting still plays, with so many `texts` in each view. First the
+    /// frames that start it, then those in between, then the one in which all of it goes away on its way.
+    pub fn layout_transitions(views: i32, texts: i32) {
         let nodes = || (1..=views).map(|n| node_id_from_i32_pair(0, n));
+        let text = move |view: i32, text: i32| node_id_from_i32_pair(0, views + (view - 1) * texts + text + 1);
         let mut host = MotionHost::new();
         for node in nodes() {
             scion_core::request_motion(MotionRequest::LayoutTransition { node, spring: SpringConfig::snappy() });
         }
+        let mut mounted: Vec<MutationOp> = nodes().map(|id| MutationOp::CreateView { id, kind: WidgetKind::View }).collect();
+        for (view, parent) in (1..=views).zip(nodes()) {
+            for index in 0..texts {
+                let child = text(view, index);
+                mounted.push(MutationOp::CreateView { id: child, kind: WidgetKind::Text });
+                mounted.push(MutationOp::AttachChild { parent, child, index: index as usize });
+                mounted.push(MutationOp::SetFrame { id: child, x: 4.0, y: view as f32 * 20.0, width: 40.0, height: 9.0, transition: None });
+            }
+        }
+        let _ = host.observe(&mut mounted);
         let place = |shift: f32| -> Vec<MutationOp> {
             let frame = |(i, id)| MutationOp::SetFrame { id, x: shift, y: i as f32 * 20.0 + shift, width: 100.0 + shift, height: 18.0, transition: None };
             nodes().enumerate().map(frame).collect()
         };
         host.drain_requests();
         let _ = host.observe(&mut place(0.0));
-        let (mut totals, mut wire) = (Totals::default(), Vec::new());
+        let (mut totals, mut between, mut wire) = (Totals::default(), Totals::default(), Vec::new());
         for step in 1..=200 {
             if step % 5 == 0 {
                 let mut ops = place((step / 5 % 2) as f32 * 60.0);
@@ -175,8 +198,67 @@ mod on_host {
                 let _ = host.observe(&mut ops);
                 totals.cpu_ns.push(thread_cpu_ns() - start);
             }
+            let start = thread_cpu_ns();
             let _ = host.step(f64::from(step) / 60.0, &mut wire);
+            between.cpu_ns.push(thread_cpu_ns() - start);
         }
-        totals.print(&format!("transitions of {views}"));
+        let mut gone: Vec<MutationOp> = nodes().map(|id| MutationOp::DestroyView { id }).collect();
+        gone.extend((1..=views).flat_map(|view| (0..texts).map(move |index| MutationOp::DestroyView { id: text(view, index) })));
+        let start = thread_cpu_ns();
+        let _ = host.observe(&mut gone);
+        let gone = Totals { cpu_ns: vec![thread_cpu_ns() - start], ..Totals::default() };
+        let of = if texts > 0 { format!("{views}, {texts} texts") } else { views.to_string() };
+        totals.print(&format!("grow {of}"));
+        between.print("  a frame of it");
+        gone.print("  all of it goes");
+    }
+
+    /// `count` rows of a text and a button whose words do not fit beside each other, each in `deep` rows in all: laid out for the
+    /// first time, with another label above them, and with the keyboard up. `never`: they may not give way.
+    pub fn rows(count: usize, deep: usize, never: bool) {
+        fn nest(cx: &mut UiContext<'_>, deep: usize, never: bool) {
+            let row = cx
+                .hstack(|cx| {
+                    if deep > 1 {
+                        cx.vstack(|cx| nest(cx, deep - 1, never)).flex_grow(1.0).min_width(Dimension::Px(0.0));
+                    } else {
+                        cx.text("Tomatoes Cucumbers").font_size(20.0).flex_grow(1.0).min_width(Dimension::Px(0.0));
+                    }
+                    cx.button("Remove").font_size(20.0).padding(Insets::symmetric(5.0, 10.0));
+                })
+                .width(Dimension::Percent(100.0));
+            if never {
+                let _ = row.flex_wrap(false);
+            }
+        }
+        let mut totals = [Totals::default(), Totals::default(), Totals::default()];
+        for _ in 0..20 {
+            let mut rt = Runtime::with_viewport(Viewport { width: 200.0, height: 800.0, ..Viewport::default() });
+            let tick = rt.create_signal(0);
+            rt.build(|cx| {
+                cx.vstack(|cx| {
+                    cx.reactive_text(move || format!("tick {}", tick.get()));
+                    (0..count).for_each(|_| nest(cx, deep, never));
+                })
+                .width(Dimension::Percent(100.0));
+            });
+            let (mut layout, mut platform) = (LayoutEngine::new(), Platform::default());
+            for (step, totals) in totals.iter_mut().enumerate() {
+                match step {
+                    0 => {}
+                    1 => tick.set(1),
+                    _ => rt.set_viewport(Viewport { keyboard_height: 300.0, ..rt.viewport() }),
+                }
+                let _ = rt.flush_mutations();
+                let (measured, start) = (platform.0, thread_cpu_ns());
+                let _ = layout.compute(&mut rt, &mut platform);
+                totals.cpu_ns.push(thread_cpu_ns() - start);
+                totals.measured += platform.0 - measured;
+            }
+        }
+        let [first, label, keyboard] = totals;
+        first.print(&format!("{count} rows, {deep} deep{}", if never { ", fixed" } else { "" }));
+        label.print("  a label changes");
+        keyboard.print("  the keyboard comes");
     }
 }

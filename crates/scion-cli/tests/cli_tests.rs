@@ -136,7 +136,7 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     for profile in [
         "[profile.dev]\ndebug = \"line-tables-only\"\nincremental = true\n",
         "[profile.dev.package.\"*\"]\ndebug = 0\nopt-level = 1\n",
-        "[profile.release]\nopt-level = \"z\"\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"symbols\"\npanic = \"abort\"\n",
+        "[profile.release]\nopt-level = \"z\"\nlto = \"fat\"\ncodegen-units = 1\nstrip = \"symbols\"\npanic = \"abort\"\n",
     ] {
         assert!(manifest.contains(profile), "missing {profile:?} in:\n{manifest}");
     }
