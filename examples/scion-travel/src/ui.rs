@@ -627,6 +627,7 @@ pub struct InterestPicker {
 impl InterestPicker {
     /// A picker with `already` picked.
     #[must_use]
+    #[track_caller]
     pub fn new(cx: &UiContext<'_>, already: &[Interest]) -> Self {
         let picker = Self {
             answered: Field::new(

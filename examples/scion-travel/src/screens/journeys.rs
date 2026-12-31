@@ -757,6 +757,8 @@ pub fn checklist(cx: &mut UiContext<'_>, app: App, id: u32) {
                     for (index, label, packed) in rows {
                         // `checkbox` flips its own signal on tap; the journey follows it.
                         let ticked = cx.create_signal(packed);
+                        // The journey has it.
+                        cx.never_restores(ticked);
                         checkbox(cx, label, ticked, theme).haptic(HapticStyle::Selection).on_tap(move || {
                             ticked.update(|v| *v = !*v);
                             store.toggle_packed(id, index);

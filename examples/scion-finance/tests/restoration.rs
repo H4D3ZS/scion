@@ -73,6 +73,11 @@ fn press(h: &mut Harness, name: &str) {
     h.relayout();
 }
 
+/// Whether 8642 is a value in `left`, and not four digits of the name of one.
+fn has_passcode(left: &[u8]) -> bool {
+    String::from_utf8_lossy(left).contains("4:8642")
+}
+
 fn go(h: &mut Harness, app: App, route: Route) {
     h.rt.enter(|| app.router.push(route));
     h.relayout();
@@ -185,7 +190,7 @@ fn behind_the_lock_a_half_filled_form_waits() {
     h.relayout();
     let left = h.rt.snapshot_state(|_| None).to_bytes();
     drop(h);
-    assert!(!String::from_utf8_lossy(&left).contains("8642"), "the passcode is on the disk");
+    assert!(!has_passcode(&left), "the passcode is on the disk");
 
     // Ended twice: the second time before anybody unlocked it.
     let (h, app) = launch(&root, Some(&left));
@@ -219,4 +224,83 @@ fn a_half_filled_sign_up_comes_back() {
     for typed in ["Grace", "grace@"] {
         assert!(h.texts().iter().any(|text| text == typed), "{typed}: {:?}", h.texts());
     }
+}
+
+/// The first launch of somebody who has been through the sign-up.
+fn signed_up(root: &Path) -> (Harness, App) {
+    let mut rt = Runtime::new();
+    rt.build(|cx| Store::at(cx, TODAY, root)).update_profile(|p| p.onboarded = true);
+    drop(rt);
+    launch(root, None)
+}
+
+/// [`launch`] on another day.
+fn launch_on(day: Day, root: &Path, left: &[u8]) -> Harness {
+    set_today(day);
+    let canvas = Preset::Fintech.theme(false).surface;
+    let h = Harness::mount(viewport(375.0, false), canvas, |rt| {
+        rt.restore_state(&StateSnapshot::from_bytes(left).expect("what was saved"));
+        rt.build(|cx| {
+            let store = Store::at(cx, day, root);
+            mount(cx, store);
+        });
+    });
+    set_today(TODAY);
+    h
+}
+
+#[test]
+fn a_form_begun_before_midnight_is_the_same_form_after_it() {
+    let _turn = alone();
+    let root = Scratch::new("restoration-midnight");
+    let (mut h, app) = signed_up(&root);
+    go(&mut h, app, Route::TransactionForm(None));
+    assert!(h.enter("Merchant", "Blue Bottle") && h.enter("Amount", "6.50"));
+    let left = h.rt.snapshot_state(|_| None).to_bytes();
+    let next_day = Day::new(TODAY.year, TODAY.month, TODAY.day + 1);
+    let shows = |h: &Harness, text: &str| h.texts().iter().any(|shown| shown == text);
+
+    let after = launch_on(next_day, &root, &left);
+    assert!(shows(&after, "Blue Bottle") && shows(&after, "6.50"), "{:?}", after.texts());
+    drop(after);
+
+    h.tap("Date", A11yRole::Button);
+    let label = "Thu, Jan 2, 2025";
+    let day = h.rt.nodes().find(|(id, n)| !h.hidden(*id) && n.a11y_label.as_deref() == Some(label)).map(|(id, _)| id);
+    assert!(h.rt.tap(day.expect("a day to pick")));
+    h.relayout();
+    let left = h.rt.snapshot_state(|_| None).to_bytes();
+    let after = launch_on(next_day, &root, &left);
+    assert!(shows(&after, label) && shows(&after, "Blue Bottle"), "{:?}", after.texts());
+}
+
+#[test]
+fn a_new_passcode_in_another_tab_stays_secret_when_the_phone_goes_dark() {
+    let _turn = alone();
+    let root = Scratch::new("restoration-dark");
+    let (mut h, app) = signed_up(&root);
+    h.rt.enter(|| {
+        app.router.switch_tab(1);
+        app.router.push(Route::PinManagement);
+    });
+    h.relayout();
+    let is_code = |h: &Harness, id: NodeId| h.rt.get_node(id).is_some_and(|n| n.tag.as_deref() == Some("otp-field"));
+    let field = |h: &Harness| h.rt.nodes().map(|(id, _)| id).find(|id| is_code(h, *id) && !h.hidden(*id));
+    if field(&h).is_none() {
+        press(&mut h, "Require a passcode");
+    }
+    let field = field(&h).expect("a field for the digits");
+    assert!(h.rt.enter_text(field, "8642"));
+    h.rt.enter(|| app.router.switch_tab(0));
+    h.relayout();
+    let has = |rt: &Runtime| has_passcode(&rt.snapshot_state(|_| None).to_bytes());
+    assert!(!has(&h.rt), "in light");
+    h.rt.set_viewport(viewport(375.0, true));
+    let mut dark = h.rt.successor();
+    dark.build(|cx| {
+        let store = Store::at(cx, TODAY, &*root);
+        mount(cx, store);
+    });
+    dark.flush_mutations();
+    assert!(!has(&dark), "in dark, with the tab not opened again");
 }

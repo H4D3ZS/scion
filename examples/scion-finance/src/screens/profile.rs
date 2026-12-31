@@ -17,6 +17,9 @@ pub fn profile(cx: &mut UiContext<'_>, app: App) {
     let saved = store.profile();
     let appearance = cx.create_signal(super::onboarding::appearance_index(saved.appearance));
     let currency = cx.create_signal(CURRENCIES.iter().position(|c| *c == saved.currency).unwrap_or(0));
+    // Stored as soon as they are chosen, so what is stored is right.
+    cx.never_restores(appearance);
+    cx.never_restores(currency);
     let confirm_reset = cx.create_signal(false);
     // Both controls only report themselves through their signals, so what they do hangs off those. The appearance builds the
     // tree again, because every colour in it was resolved for one appearance.

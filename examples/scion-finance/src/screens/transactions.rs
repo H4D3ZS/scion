@@ -354,12 +354,11 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
         current.account.and_then(|id| accounts.iter().position(|a| a.id == id)).map_or(0, |i| i + 1),
     );
 
-    let picked: Vec<Signal<bool>> = Category::SPENDING
-        .iter()
-        .map(|c| cx.create_signal(current.categories.contains(c)))
-        .collect();
-    picked.iter().for_each(|on| cx.restores(*on));
-    let chosen = picked.clone();
+    // One bit for each category: a signal for each would be rows without a name, and those do not come back.
+    let picked = cx.create_signal(
+        Category::SPENDING.iter().enumerate().filter(|(_, c)| current.categories.contains(c)).fold(0_u32, |all, (i, _)| all | 1 << i),
+    );
+    cx.restores(picked);
 
     let min = Field::new(
         cx,
@@ -392,10 +391,9 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
         section_heading(cx, "Categories", theme, None);
         cx.hstack(move |cx| {
             for (index, category) in Category::SPENDING.into_iter().enumerate() {
-                let on = picked[index];
                 choice(cx, category.label(), theme)
                     .reactive(move |patch| {
-                        let selected = on.get();
+                        let selected = picked.get() & 1 << index != 0;
                         let (fill, ink) = chip_tint(category.color(), selected, theme);
                         patch.set_background_color(fill);
                         patch.set_text_color(ink);
@@ -403,7 +401,7 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
                     })
                     .a11y_role(A11yRole::Button)
                     .interactive_press()
-                    .on_tap(move || on.update(|v| *v = !*v));
+                    .on_tap(move || picked.update(|all| *all ^= 1 << index));
             }
         })
         .gap(theme.xs)
@@ -448,7 +446,7 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
                     let categories: Vec<Category> = Category::SPENDING
                         .into_iter()
                         .enumerate()
-                        .filter(|(i, _)| chosen[*i].get())
+                        .filter(|(i, _)| picked.get() & 1 << i != 0)
                         .map(|(_, c)| c)
                         .collect();
                     let cents = |field: Field| typed_money::parse(&field.value.get());
@@ -664,10 +662,11 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     );
     // The segmented control owns the index; the sign of the amount is derived from it on save.
     let kind = cx.create_signal(usize::from(existing.as_ref().is_some_and(|t| t.amount > 0)));
-    let date = cx.create_signal(CalendarDate {
-        year: seed_date.year,
-        month: seed_date.month as u8,
-        day: seed_date.day as u8,
+    let seed_date = CalendarDate { year: seed_date.year, month: seed_date.month as u8, day: seed_date.day as u8 };
+    let date = cx.create_signal(seed_date);
+    // Until somebody picks one it is no date but "today", also when the form comes back after midnight.
+    cx.restores_as(date, move |date| Some(*date).filter(|date| *date != seed_date).save(), |saved| {
+        <Option<CalendarDate>>::restore(saved)?
     });
     let cleared = cx.create_signal(existing.as_ref().is_none_or(|t| t.cleared));
     let repeats = cx.create_signal(existing.as_ref().is_some_and(|t| t.recurring));
