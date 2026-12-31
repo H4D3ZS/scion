@@ -41,6 +41,7 @@ mod node;
 mod perf;
 mod query;
 mod redact;
+pub mod region;
 mod restore;
 mod runtime;
 mod scope;

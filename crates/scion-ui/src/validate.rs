@@ -48,7 +48,7 @@ pub enum Rule {
     MaxLen(usize, String),
     /// Something shaped like an address: one `@`, a dot after it, no spaces.
     Email(String),
-    /// Parses as a number.
+    /// A number, as one writes it where the phone is ([`scion_core::region`]).
     Number(String),
     /// A number no smaller than this.
     Min(f64, String),
@@ -85,7 +85,7 @@ impl Rule {
         Self::Email(message.into())
     }
 
-    /// Parses as a number.
+    /// A number, as one writes it where the phone is: `1.234,5` or `1,234.5`.
     #[must_use]
     pub fn number(message: impl Into<String>) -> Self {
         Self::Number(message.into())
@@ -119,7 +119,7 @@ impl Rule {
     #[must_use]
     pub fn check(&self, value: &str) -> Option<&str> {
         let trimmed = value.trim();
-        let number = || trimmed.parse::<f64>().ok();
+        let number = || scion_core::region::region().read_number(trimmed);
         let broken = match self {
             Self::Required(_) => trimmed.is_empty(),
             // An empty optional field is not a format mistake; `required` is what forbids empty.
@@ -271,10 +271,11 @@ impl Field {
         self.external.set(None);
     }
 
-    /// The value parsed as a number, for an amount or a limit.
+    /// The value as a number, read the way one writes it here ([`scion_core::region`]): `1.234,5` where the comma is the decimal
+    /// sign.
     #[must_use]
     pub fn number(self) -> Option<f64> {
-        self.value.with(|v| v.trim().parse().ok())
+        self.value.with(|typed| scion_core::region::region().read_number(typed))
     }
 
     /// Puts the field back to `value` with its error hidden again.
@@ -429,6 +430,11 @@ mod tests {
         assert_eq!(Rule::min(0.01, "too small").check("0"), Some("too small"));
         assert_eq!(Rule::min(0.01, "too small").check("1.5"), None);
         assert_eq!(Rule::number("nan").check("12,30"), Some("nan"));
+        scion_core::region::set_region(scion_core::region::Region { decimal: ',', grouping: Some('.'), ..Default::default() });
+        assert_eq!(Rule::number("nan").check("1.012,30"), None, "where the comma is the decimal sign");
+        assert_eq!(Rule::max(13.0, "too much").check("12,30"), None);
+        assert_eq!(Rule::max(13.0, "too much").check("1.230"), Some("too much"));
+        scion_core::region::set_region(scion_core::region::Region::default());
         assert_eq!(Rule::max_len(3, "long").check("abcd"), Some("long"));
         assert_eq!(Rule::max_len(3, "long").check("ábc"), None, "characters, not bytes");
         assert_eq!(Rule::custom(|v| v.starts_with('x'), "no x").check("yes"), Some("no x"));

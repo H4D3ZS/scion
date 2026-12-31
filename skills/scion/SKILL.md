@@ -179,6 +179,7 @@ Open only the one your task needs; `scion docs --task` picks it for you.
 | --- | --- |
 | `references/state.md` | State, derived values, effects |
 | `references/form.md` | Inputs, validation, submit |
+| `references/region.md` | Amounts, dates, hours, today: written and read as here |
 | `references/lists.md` | Long lists: `VirtualList` |
 | `references/saved-list.md` | Saved list (`storage::kv`) with a detail view |
 | `references/responsive.md` | Grids and phone / tablet layout rules |

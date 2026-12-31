@@ -47,6 +47,10 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
                 body: include_str!("../bundled/skills/scion/references/form.md"),
             },
             BundledReference {
+                name: "region.md",
+                body: include_str!("../bundled/skills/scion/references/region.md"),
+            },
+            BundledReference {
                 name: "lists.md",
                 body: include_str!("../bundled/skills/scion/references/lists.md"),
             },

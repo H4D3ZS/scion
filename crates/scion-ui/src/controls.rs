@@ -524,128 +524,7 @@ pub fn select_picker<'a>(
     .bound_to(selected)
 }
 
-/// A proleptic-Gregorian calendar date (no time zone, no dependencies).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CalendarDate {
-    /// Year (e.g. `2026`).
-    pub year: i32,
-    /// Month `1..=12`.
-    pub month: u8,
-    /// Day `1..=31`.
-    pub day: u8,
-}
-
-impl CalendarDate {
-    /// Builds a date, clamping month and day into range.
-    #[must_use]
-    pub fn new(year: i32, month: u8, day: u8) -> Self {
-        let month = month.clamp(1, 12);
-        let day = day.clamp(1, days_in_month(year, month));
-        Self { year, month, day }
-    }
-
-    /// Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
-    #[must_use]
-    pub fn to_days(self) -> i64 {
-        let y = i64::from(self.year) - i64::from(self.month <= 2);
-        let era = y.div_euclid(400);
-        let yoe = y - era * 400;
-        let m = i64::from(self.month);
-        let mp = (m + 9) % 12;
-        let doy = (153 * mp + 2) / 5 + i64::from(self.day) - 1;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        era * 146_097 + doe - 719_468
-    }
-
-    /// Inverse of [`Self::to_days`].
-    #[must_use]
-    pub fn from_days(days: i64) -> Self {
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
-        let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
-        Self { year, month, day }
-    }
-
-    /// The date `n` days later (negative = earlier).
-    #[must_use]
-    pub fn add_days(self, n: i64) -> Self {
-        Self::from_days(self.to_days() + n)
-    }
-
-    /// Weekday, `0 = Monday ..= 6 = Sunday`.
-    #[must_use]
-    pub fn weekday(self) -> u8 {
-        // 1970-01-01 was a Thursday (index 3).
-        ((self.to_days() + 3).rem_euclid(7)) as u8
-    }
-
-    /// Short weekday name (`"Mon"`).
-    #[must_use]
-    pub fn weekday_short(self) -> &'static str {
-        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][usize::from(self.weekday())]
-    }
-
-    /// Short month name (`"Dec"`).
-    #[must_use]
-    pub fn month_short(self) -> &'static str {
-        [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ][usize::from(self.month - 1)]
-    }
-
-    /// Full month name (`"December"`).
-    #[must_use]
-    pub fn month_name(self) -> &'static str {
-        [
-            "January", "February", "March", "April", "May", "June", "July", "August",
-            "September", "October", "November", "December",
-        ][usize::from(self.month - 1)]
-    }
-
-    /// Number of days in this date's month (`28..=31`).
-    #[must_use]
-    pub fn month_len(self) -> u8 {
-        days_in_month(self.year, self.month)
-    }
-
-    /// First day of the next or previous month (`delta = +1` or `-1`).
-    #[must_use]
-    pub fn add_months(self, delta: i32) -> Self {
-        let total = self.year * 12 + i32::from(self.month - 1) + delta;
-        let year = total.div_euclid(12);
-        let month = (total.rem_euclid(12) + 1) as u8;
-        Self::new(year, month, 1)
-    }
-
-    /// Medium display string (`"Wed, Dec 9, 2026"`).
-    #[must_use]
-    pub fn display(self) -> String {
-        format!(
-            "{}, {} {}, {}",
-            self.weekday_short(),
-            self.month_short(),
-            self.day,
-            self.year
-        )
-    }
-}
-
-fn days_in_month(year: i32, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ => {
-            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-            if leap { 29 } else { 28 }
-        }
-    }
-}
+pub use scion_core::region::CalendarDate;
 
 /// A compact 44pt day chip (weekday over day number) used by date and booking pickers.
 pub(crate) fn day_chip<'a>(
@@ -757,15 +636,6 @@ pub fn date_picker_row<'a>(
     .bound_to(value)
 }
 
-impl scion_core::Restore for CalendarDate {
-    fn save(&self) -> String {
-        self.to_days().to_string()
-    }
-    fn restore(saved: &str) -> Option<Self> {
-        saved.parse().ok().map(Self::from_days)
-    }
-}
-
 impl scion_core::Restore for TimeOfDay {
     fn save(&self) -> String {
         (self.hour, self.minute).save()
@@ -829,8 +699,9 @@ impl TimeOfDay {
     }
 }
 
-/// Interactive time picker: header row with tabular 12-hour display, accessible hour/minute
-/// steppers (`>= 44pt`), AM/PM toggle, and quarter-hour quick picks (`:00`, `:15`, `:30`, `:45`).
+/// Interactive time picker: header row with the time as it is written here ([`scion_core::region`]), accessible hour/minute
+/// steppers (`>= 44pt`), an AM/PM toggle where a day has twice twelve hours, and quarter-hour quick picks (`:00`, `:15`, `:30`,
+/// `:45`).
 pub fn time_picker<'a>(
     cx: &'a mut UiContext<'_>,
     label: impl Into<String>,
@@ -839,6 +710,7 @@ pub fn time_picker<'a>(
 ) -> NodeBuilder<'a> {
     cx.restores(value);
     let label = label.into();
+    let region = scion_core::region::region();
     // The button has the size of a finger, and the sign on it stops growing where it fills that.
     let sign = TextStyle::title(theme).size(theme.title).weight(700).color(theme.ink).max_scale(1.25);
     cx.vstack(move |cx| {
@@ -849,7 +721,10 @@ pub fn time_picker<'a>(
             cx.text(label)
                 .text_style(TextStyle::body(theme).weight(600))
                 .flex_grow(1.0);
-            cx.reactive_text(move || value.get().display_12h())
+            cx.reactive_text(move || {
+                let time = value.get();
+                region.write_time(u32::from(time.hour) * 60 + u32::from(time.minute))
+            })
                 .text_style(TextStyle::title(theme).tabular().color(theme.accent));
         })
         .flex_wrap(true)
@@ -871,8 +746,9 @@ pub fn time_picker<'a>(
                     .haptic(HapticStyle::Selection)
                     .on_tap(move || value.update(|t| *t = t.add_minutes(-60)));
                 cx.reactive_text(move || {
-                    let h = value.get().hour % 12;
-                    format!("{:02}", if h == 0 { 12 } else { h })
+                    let hour = value.get().hour;
+                    let twelve = if hour.is_multiple_of(12) { 12 } else { hour % 12 };
+                    format!("{:02}", if region.is_24_hour { hour } else { twelve })
                 })
                 .text_style(TextStyle::title(theme).tabular())
                 .padding(Insets::symmetric(0.0, theme.xs))
@@ -922,6 +798,9 @@ pub fn time_picker<'a>(
             .align_items(Align::Center)
             .gap(theme.xs);
 
+            if region.is_24_hour {
+                return;
+            }
             cx.view(|_| {}).flex_grow(1.0);
 
             // AM / PM toggle.
@@ -1026,6 +905,7 @@ pub fn calendar_picker_marked<'a>(
     // What the picker's own padding leaves of the page or the pane it is in.
     let days = Fit::of(cx.viewport()).within_padding(theme.s).room();
     let is_narrow = days < 7.0 * theme.min_hit;
+    let region = scion_core::region::region();
 
     cx.vstack(move |cx| {
         // The month, and the buttons to the one before and after it. The buttons go below a long name at large type.
@@ -1063,9 +943,10 @@ pub fn calendar_picker_marked<'a>(
 
         // Seven columns share the width, so what stands in them grows only until it fills one.
         let column = days / 7.0 - 2.0;
-        // Weekday column headers (Monday first).
+        // Weekday column headers, from the day a week begins with here.
         cx.hstack(move |cx| {
-            for wd in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+            for column_index in 0..7 {
+                let wd = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"][usize::from((region.first_weekday + column_index) % 7)];
                 cx.vstack(move |cx| {
                     cx.text(wd)
                         .text_style(fixed_place(TextStyle::caption(theme).weight(700).color(theme.ink_secondary), "We", column));
@@ -1086,7 +967,7 @@ pub fn calendar_picker_marked<'a>(
                     let slot = (week * 7 + dow) as i32;
                     let cell_date = move || -> Option<CalendarDate> {
                         let first = month();
-                        let offset = i32::from(first.weekday());
+                        let offset = i32::from(region.column_of(first.weekday()));
                         let day_idx = slot - offset + 1;
                         if day_idx >= 1 && day_idx <= i32::from(first.month_len()) {
                             Some(CalendarDate::new(first.year, first.month, day_idx as u8))

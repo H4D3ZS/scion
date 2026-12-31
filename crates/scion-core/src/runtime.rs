@@ -180,6 +180,8 @@ pub struct Runtime {
     /// What the host says, which `viewport.dark_mode` is not while the app keeps its own appearance.
     system_is_dark: bool,
     needs_restyle: bool,
+    /// What [`crate::region`] said when this tree was made.
+    region_generation: u32,
     /// Whether this tree is built over the state of another ([`Self::successor`]), until its first
     /// flush disposes what it did not take over.
     takes_over: bool,
@@ -268,6 +270,7 @@ impl Runtime {
             appearance: Appearance::System,
             system_is_dark: viewport.dark_mode,
             needs_restyle: false,
+            region_generation: crate::region::generation(),
             takes_over: false,
         }
     }
@@ -315,7 +318,9 @@ impl Runtime {
         let viewport = self.host_viewport();
         let is_forgotten = self.signals.borrow().is_forgotten;
         // Also when the phone went dark in the same moment: that would hand over what a person left.
-        let mut next = if std::mem::take(&mut self.needs_restyle) && !is_forgotten {
+        let is_the_same = self.needs_restyle() && !is_forgotten;
+        self.needs_restyle = false;
+        let mut next = if is_the_same {
             self.hand_over(viewport)
         } else {
             Self::with_viewport(viewport)
@@ -1011,12 +1016,12 @@ impl Runtime {
         self.set_viewport(self.host_viewport());
     }
 
-    /// Whether the appearance or the text size switched since this tree was built. Its colors, and sizes
-    /// computed from the text size, were chosen while it was built, so the host builds it again, over
-    /// [`Self::successor`].
+    /// Whether the appearance or the text size switched since this tree was built, or the day or the region that it shows
+    /// ([`crate::region`]). Its colors, the sizes computed from the text size, its dates and its amounts were chosen while it was
+    /// built, so the host builds it again, over [`Self::successor`].
     #[must_use]
-    pub const fn needs_restyle(&self) -> bool {
-        self.needs_restyle
+    pub fn needs_restyle(&self) -> bool {
+        self.needs_restyle || (self.root.is_some() && crate::region::is_out_of_date(self.region_generation))
     }
 
     /// Says that a size this tree was built with is not right any more, so that [`Self::needs_restyle`] is `true`. For a host whose
