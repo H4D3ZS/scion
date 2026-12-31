@@ -28,4 +28,4 @@ One package owns its files while it works. A row changes when something is on th
 archive by Xcode, which had refused one until then.
 
 **The gate on the merged work.** `bef61bf4` (31 December, 01:24): 87 of 87 steps, 2,988 tests. `82d01505` (07:16), with purchases, plugins, notifications and restoration: 90 of 92 steps. A map said nothing because the display of the Mac was off, and a test on a JVM stopped a call that it had never begun. Both were corrected and
-repeated on `0d8c80ad`, where they passed; the whole gate has not run on that commit.
+repeated on `0d8c80ad`, where they passed; the whole gate has not run on that commit. **The content of `43c0aaed` (31 December, 10:03): 97 of 97 steps, 3,196 tests of the workspace, and 803 pictures of both apps in UIKit without a finding that blocks.**
