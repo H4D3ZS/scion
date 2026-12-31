@@ -574,6 +574,9 @@ fn a_new_app_is_verified_on_every_tab_it_has() {
     scion_cli::grow::add_feature(&root, "orders").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_scion")).args(["verify", "--all-screens", "--dir"]).arg(&root).output().unwrap();
     let report: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    assert_eq!(report["routes"]["verified"], serde_json::json!(["home", "explore", "profile", "orders"]), "{report:#}");
+    let routes = |which: &str| report["routes"][which].clone();
+    assert_eq!(routes("requested"), serde_json::json!(["home", "explore", "profile", "orders"]), "a tab is not declared");
+    assert_eq!(routes("observed"), routes("requested"), "a tab is declared and was not opened");
+    assert_eq!(routes("failed"), serde_json::json!([]), "a tab was opened and has faults: {:#}", report["violations"]);
     assert!(out.status.success(), "{report:#}");
 }

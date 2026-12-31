@@ -275,9 +275,11 @@ pub(crate) fn run_cited(root: &Path, tests: &TestIndex, cited: &str, features: O
     let others = tests.files_with(name).iter().filter(|other| **other != file && package_dir(root, other).as_ref() == Some(&dir)).count();
     let way = inside.trim_start_matches("src/").trim_end_matches(".rs").trim_end_matches("/mod").replace('/', "::");
     let is_root = inside.starts_with("tests/") || ["src/lib.rs", "src/main.rs"].contains(&inside.as_str()) || inside.starts_with("src/bin/");
+    let text = fs::read_to_string(&full).unwrap_or_default();
     let is_cited = |test: &str| match (others, is_root) {
         (0, _) => test.split("::").any(|part| part == stem),
-        (_, true) => test == name,
+        // A root has the tests that stand in it, by themselves or in a `mod tests { .. }`, and none of a module in a file.
+        (_, true) => test.split_once("::").is_none_or(|(module, _)| text.contains(&format!("mod {module} {{"))),
         (_, false) => test.starts_with(&format!("{way}::")),
     };
     let in_file: Vec<TestResult> = named.iter().filter(|(test, _)| is_cited(test)).map(|(_, r)| *r).collect();

@@ -252,6 +252,8 @@ fn an_entry_is_not_put_aside() {
     home.reject("REQ-0001", "owner");
     home.commit();
     let aside = |what: &dyn Fn(&str) -> bool| {
+        // With all that makes another project of that directory.
+        home.write("old/scion.toml", "[sdlc]\nmethodology = \"hybrid\"\n");
         for file in home.entries().into_iter().filter(|file| what(file)) {
             for file in [file.clone(), format!("{file}.sig")] {
                 home.write(&format!("old/{file}"), &home.read(&file));
@@ -501,4 +503,35 @@ fn a_store_gets_what_was_approved_and_nothing_else() {
     home.approve("REL-0001", "owner");
     home.commit();
     lacks("STORY-0001 in REL-0001 is `draft`");
+}
+
+/// The same through `scion ship`. A project that does not ask for signatures hears nothing of it there either.
+#[test]
+fn ship_asks_for_the_approved_release() {
+    let ship = |home: &Home| {
+        let args = ["ship", "--platform", "android", "--stage", "production", "--dry-run", "--static-only", "--package", "adder", "--version", "1.0"];
+        home.scion(&args, &[]).1
+    };
+    // Without these settings a build for a store is refused before anything else is looked at.
+    let profile = "\n[profile.release]\nopt-level = \"z\"\nlto = \"fat\"\ncodegen-units = 1\nstrip = \"symbols\"\npanic = \"abort\"\n";
+    let can_ship = |home: &Home| {
+        home.write("Cargo.toml", &(home.read("Cargo.toml") + profile));
+        home.commit();
+    };
+    let agile = Home::new("methodology = \"agile\"");
+    agile.story("in-progress", "");
+    can_ship(&agile);
+    let said = ship(&agile);
+    assert!(said.contains("scion verify") && !said.contains("docs/sdlc/releases"), "{said}");
+    let home = approved();
+    can_ship(&home);
+    assert!(ship(&home).contains("write docs/sdlc/releases/REL-0001.toml"), "{}", ship(&home));
+    home.story("done", "requirement = \"REQ-0001\"\n");
+    home.write(RELEASE, "version = \"2.0\"\nscope = [\"STORY-0001\"]\n");
+    home.commit();
+    home.approve("REL-0001", "owner");
+    home.commit();
+    let said = ship(&home);
+    assert!(said.contains("STORY-0001/C1 not executed here") && said.contains("is of version 2.0, and this build is 1.0"), "{said}");
+    assert!(!said.contains("nobody has signed"), "{said}");
 }

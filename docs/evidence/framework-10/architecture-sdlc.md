@@ -42,6 +42,26 @@ these places, all mended:
 | `devops` | everything was done, and nothing spoke of a release | the next story, or a release |
 | the second app on one computer | it was told of a pass that belonged to the first | a pass is spoken of only for the source it is of |
 
+### Do the tests hold what they say
+
+Fourteen guards were taken out of the program one after another. For twelve a test failed, as it has to. For two none did: an entry put where another project could be, and a test of the
+same name that was the only one to run. Both tests are sharper now. Beside the second there was a fault: a test in `lib.rs` could not count once another file had one of its name.
+
+### A new app is verified on every tab
+
+`scion new` declares its tabs, so `scion verify` opens each. The first run found **46 blocking findings on the Explore tab** of every new app: the title of a `ProductCard` opens the
+product and was as high as its line, 20 to 40 points where 44 are needed. It is the component of `scion-ui`, so every app with that card had it. **Two workstreams found
+it on the same day without knowing of each other,** this one by looking at a new app and *intelligence* by building with one, and both mended it in the same way: a row around the title, as high as
+a finger needs.
+
+| | *intelligence*, kept | this workstream, dropped |
+|---|---|---|
+| Around the title | a row, centred | a column, centred |
+| Height, label, role, tap | 44 points, the title, a button, opens the product | the same |
+| A test at the component | yes | no |
+
+So the height is set once, and by the one of the two that fails a test when somebody undoes it. The card is up to 24 points taller. How it looks in UIKit is *not executed*.
+
 ### The hole in the layer rules
 
 The brief says that 41 names of database and HTTP crates pass. Those 41 are in the lists since `cfd7e45`. The hole was larger than the names:

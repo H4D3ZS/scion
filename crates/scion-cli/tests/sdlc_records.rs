@@ -225,6 +225,22 @@ fn the_pass_of_a_namesake_is_not_the_pass_of_the_test() {
     names("prices::adds");
     let (ok, out) = home.receipt("STORY-0001");
     assert!(ok, "{out}");
+    // Also when the namesake is the only one that ran.
+    let is_left_out = |home: &Home, why: &str| {
+        let (ok, out) = home.receipt("STORY-0001");
+        assert!(!ok && out.contains("not executed: the harness left it out"), "{why}: {out}");
+    };
+    home.write("src/lib.rs", "#[cfg(target_os = \"android\")]\nmod cart;\n#[cfg(test)]\nmod prices;\n");
+    names("src/cart.rs::adds");
+    is_left_out(&home, "one namesake");
+    // A test in the root of the crate counts beside a namesake, and not for it.
+    let root = |cfg: &str| format!("#[cfg(test)]\nmod prices;\n#[cfg({cfg})]\nmod tests {{\n    #[test]\n    fn adds() {{}}\n}}\n");
+    names("lib::adds");
+    home.write("src/lib.rs", &root("test"));
+    let (ok, out) = home.receipt("STORY-0001");
+    assert!(ok, "{out}");
+    home.write("src/lib.rs", &root("target_os = \"android\""));
+    is_left_out(&home, "the one in the root is not compiled");
 }
 
 /// What a project builds against is a part of what was tested, wherever it is.
