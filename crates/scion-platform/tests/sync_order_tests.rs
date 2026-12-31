@@ -1,13 +1,14 @@
 //! Every order in which a queue of changes can meet a lost network, an answer that never comes, a killed process,
-//! another writer and an old refresh. `sync_tests.rs` tells the single stories; this one leaves none out up to a
-//! length, and asks the same five things:
+//! another writer, an old refresh, a server that fails or refuses, and a user who corrects, keeps or gives up a change.
+//! `sync_tests.rs` tells the single stories; this one leaves none out up to a length, and asks the same six things:
 //!
 //! 1. The server made no change twice, and none that nobody made.
-//! 2. No change is gone without a word: it is on the server, or it was held or dropped and the app was told.
+//! 2. No change is gone without a word: it is on the server, or it was held, dropped or corrected and the app was told.
 //! 3. What the screen shows is what the server has, once everything is through.
 //! 4. The user's changes to one record reach the server in the order they were made.
 //! 5. At no moment does the app go back to an older version of a record than it knew. The end would not show it: the
 //!    next refresh repairs it, after the user has seen their change vanish.
+//! 6. Nobody is asked about a conflict with their own change.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,9 +38,9 @@ impl Change for Mark {
     fn adopt(&self, theirs: &u32, state: &mut Marks) {
         state.insert(self.record, *theirs);
     }
-    /// One record of each kind, so that both ways are walked.
+    /// One record of each kind, so that each way is walked.
     fn on_conflict(&self, _: &u32) -> Resolution<Self> {
-        if self.record == 0 { Resolution::Send(self.clone()) } else { Resolution::TakeTheirs }
+        if self.record == 0 { Resolution::Send(self.clone()) } else { Resolution::Ask }
     }
 }
 
@@ -47,7 +48,7 @@ impl Change for Mark {
 struct Server {
     records: BTreeMap<u8, (u32, u32)>,
     answered: BTreeMap<String, u32>,
-    /// The marks of our user, as they were made.
+    /// The marks of our user, as they arrived.
     history: Vec<(u8, u32)>,
 }
 
@@ -94,9 +95,18 @@ enum Event {
     /// A refresh is sent. Its answer is made now, and comes at the next `Refreshed`.
     AskRefresh,
     Refreshed,
+    /// The user corrects a change that is on its way, and then its answer comes.
+    Corrected,
+    /// The server will not have the change.
+    Refused,
+    /// The server is broken.
+    Failed,
+    /// The user keeps the first change that waits for them, or gives it up.
+    Keep,
+    GiveUp,
 }
 
-const EVENTS: [Event; 11] = [
+const EVENTS: [Event; 16] = [
     Event::Edit(0),
     Event::Edit(1),
     Event::Sent,
@@ -108,6 +118,11 @@ const EVENTS: [Event; 11] = [
     Event::Other(1),
     Event::AskRefresh,
     Event::Refreshed,
+    Event::Corrected,
+    Event::Refused,
+    Event::Failed,
+    Event::Keep,
+    Event::GiveUp,
 ];
 
 type Answer = (Ticket, Marks, BTreeMap<String, String>);
@@ -120,10 +135,12 @@ struct World {
     run: Option<Run>,
     refresh: Option<Answer>,
     marks: u32,
-    /// The user's changes, in the order they were made.
-    made: Vec<(u8, u32)>,
+    /// The user's changes and the entry each is in.
+    made: Vec<(u32, u64)>,
     /// The ones the app was told are gone.
     told: BTreeSet<u32>,
+    /// What happened so far, for the message.
+    past: Vec<Event>,
 }
 
 impl World {
@@ -138,6 +155,7 @@ impl World {
             marks: 0,
             made: Vec::new(),
             told: BTreeSet::new(),
+            past: Vec::new(),
         }
     }
 
@@ -172,11 +190,25 @@ impl World {
 
     /// `false` when it cannot happen here, which ends this order.
     fn step(&mut self, event: Event) -> bool {
+        self.past.push(event);
+        let known = self.versions();
+        let happened = self.happens(event);
+        // A killed process knows what was saved.
+        if !matches!(event, Event::Killed | Event::KilledBeforeSaving) {
+            let now = self.versions();
+            for (record, version) in known {
+                assert!(now.get(&record) >= Some(&version), "{:?}: record {record} went back from version {version}", self.past);
+            }
+        }
+        happened
+    }
+
+    fn happens(&mut self, event: Event) -> bool {
         match event {
             Event::Edit(record) => {
                 self.marks += 1;
-                self.made.push((record, self.marks));
-                self.app.change(Mark { record, mark: self.marks }, 1);
+                let number = self.app.change(Mark { record, mark: self.marks }, 1);
+                self.made.push((self.marks, number));
                 self.save();
             }
             Event::Other(record) => {
@@ -184,10 +216,20 @@ impl World {
                 let version = self.server.records.get(&record).map_or(0, |(_, version)| *version);
                 self.server.records.insert(record, (self.marks, version + 1));
             }
-            Event::Sent | Event::KilledBeforeSaving => {
+            Event::Sent | Event::KilledBeforeSaving | Event::Corrected => {
                 let Some((run, entry)) = self.next() else { return false };
                 let answer = self.server.take(&entry);
-                let settled = self.app.settle(run, entry.number, Ok(answer));
+                if let Reply::Conflict { theirs, .. } = &answer {
+                    assert!(!self.made.iter().any(|(mark, _)| mark == theirs), "{:?}: a conflict with their own change {theirs}", self.past);
+                }
+                if event == Event::Corrected {
+                    self.marks += 1;
+                    assert!(self.app.amend(entry.number, Mark { mark: self.marks, ..entry.change.clone() }));
+                    self.made.push((self.marks, entry.number));
+                    self.told.insert(entry.change.mark);
+                    self.save();
+                }
+                let settled = self.app.settle(run, &entry, Ok(answer));
                 if event == Event::KilledBeforeSaving {
                     self.kill();
                 } else {
@@ -197,15 +239,40 @@ impl World {
                     self.save();
                 }
             }
-            Event::AnswerLost | Event::Offline => {
+            Event::Refused => {
                 let Some((run, entry)) = self.next() else { return false };
-                let failure = if event == Event::Offline {
-                    Failure::Blocked("offline".into())
-                } else {
-                    let _lost = self.server.take(&entry);
-                    Failure::Inconclusive("no answer".into())
+                // One that arrived before is answered as it was then.
+                if self.server.answered.contains_key(&entry.key) {
+                    return false;
+                }
+                let settled = self.app.settle(run, &entry, Ok(Reply::Refused("no".into())));
+                assert!(matches!(settled, Settled::Held(_)), "{settled:?}");
+                self.save();
+            }
+            Event::Keep => {
+                let Some(number) = self.app.held().next().map(|entry| entry.number) else { return false };
+                assert!(self.app.retry(number));
+                self.save();
+            }
+            Event::GiveUp => {
+                let Some((number, mark)) = self.app.held().next().map(|entry| (entry.number, entry.change.mark)) else {
+                    return false;
                 };
-                let settled = self.app.settle(run, entry.number, Err(failure));
+                assert!(self.app.discard(number));
+                self.told.insert(mark);
+                self.save();
+            }
+            Event::AnswerLost | Event::Offline | Event::Failed => {
+                let Some((run, entry)) = self.next() else { return false };
+                let failure = match event {
+                    Event::Offline => Failure::Blocked("offline".into()),
+                    Event::Failed => Failure::Failed("500".into()),
+                    _ => {
+                        let _lost = self.server.take(&entry);
+                        Failure::Inconclusive("no answer".into())
+                    }
+                };
+                let settled = self.app.settle(run, &entry, Err(failure));
                 assert!(matches!(settled, Settled::Waiting(_)), "{settled:?}");
                 self.save();
             }
@@ -216,12 +283,7 @@ impl World {
             }
             Event::Refreshed => {
                 let Some((ticket, marks, versions)) = self.refresh.take() else { return false };
-                let known = self.versions();
                 if self.app.refresh(ticket, marks, versions) {
-                    let now = self.versions();
-                    for (record, version) in known {
-                        assert!(now.get(&record) >= Some(&version), "record {record} went back from version {version}");
-                    }
                     self.save();
                 }
             }
@@ -235,18 +297,22 @@ impl World {
             if self.app.waiting() == 0 {
                 break;
             }
+            // The user keeps what waits for them.
+            while self.step(Event::Keep) {}
             assert!(self.step(Event::Sent), "{order:?}: {} changes wait and none goes out", self.app.waiting());
         }
         assert_eq!(self.app.waiting(), 0, "{order:?}: the queue does not empty");
 
         let arrived: BTreeSet<u32> = self.server.history.iter().map(|(_, mark)| *mark).collect();
         assert_eq!(arrived.len(), self.server.history.len(), "{order:?}: a change was made twice");
-        for (_, mark) in &self.made {
+        for (mark, _) in &self.made {
             assert!(arrived.contains(mark) || self.told.contains(mark), "{order:?}: change {mark} is gone without a word");
         }
         for record in [0, 1] {
-            let marks: Vec<u32> = self.server.history.iter().filter(|(r, _)| *r == record).map(|(_, m)| *m).collect();
-            assert!(marks.is_sorted(), "{order:?}: record {record} got its changes out of order: {marks:?}");
+            let entry_of = |mark: &u32| self.made.iter().find(|(made, _)| made == mark).map(|(_, number)| *number);
+            let of_record = self.server.history.iter().filter(|(r, _)| *r == record);
+            let entries: Vec<_> = of_record.map(|(_, mark)| entry_of(mark).expect("nobody made it")).collect();
+            assert!(entries.is_sorted(), "{order:?}: record {record} got its changes out of order: {entries:?}");
         }
         assert!(self.step(Event::AskRefresh) && self.step(Event::Refreshed));
         assert_eq!(self.app.view(), self.server.snapshot().0, "{order:?}: the screen does not show what the server has");
@@ -273,14 +339,14 @@ fn walk(world: &World, order: &mut Vec<Event>, left: usize, count: &mut u32) {
 fn no_order_of_events_loses_or_repeats_a_change() {
     let mut count = 0;
     walk(&World::new(), &mut Vec::new(), 5, &mut count);
-    assert!(count > 20_000, "only {count} orders were walked");
+    assert!(count > 50_000, "only {count} orders were walked");
 }
 
-/// Two steps longer: 40 times as many orders, for the gate and for whoever changes `sync.rs`.
+/// One step longer: ten times as many orders, for whoever changes `sync.rs`.
 #[test]
 #[ignore = "takes a minute or more"]
 fn no_longer_order_of_events_loses_or_repeats_a_change() {
     let mut count = 0;
-    walk(&World::new(), &mut Vec::new(), 7, &mut count);
+    walk(&World::new(), &mut Vec::new(), 6, &mut count);
     eprintln!("{count} orders");
 }

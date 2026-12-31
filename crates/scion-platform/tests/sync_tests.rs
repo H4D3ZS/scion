@@ -130,9 +130,13 @@ fn sync(server: &mut Server, replica: &mut Replica<Edit>) -> Vec<Settled> {
     while let Some(entry) = replica.next(run) {
         assert!(settled.len() < 50, "the run does not end");
         let answer = server.take(&entry);
-        settled.push(replica.settle(run, entry.number, answer));
+        settled.push(replica.settle(run, &entry, answer));
     }
     settled
+}
+
+fn entry(replica: &Replica<Edit>, number: u64) -> Entry<Edit> {
+    replica.entries().find(|entry| entry.number == number).expect("it waits").clone()
 }
 
 /// What is left after the process was killed.
@@ -164,7 +168,7 @@ fn a_sync_that_dies_in_the_middle_makes_every_change_once() {
     let run = replica.begin_run();
     let first = replica.next(run).unwrap();
     let answer = server.take(&first);
-    replica.settle(run, first.number, answer);
+    replica.settle(run, &first, answer);
     // The second reaches the server. Its answer does not reach us, and the app is gone.
     let second = replica.next(run).unwrap();
     server.take(&second).unwrap();
@@ -257,7 +261,7 @@ fn no_network_stops_the_run_and_costs_nothing() {
     for failure in failures.iter().cycle().take(10 * MAX_REFUSALS as usize) {
         let run = replica.begin_run();
         let entry = replica.next(run).unwrap();
-        assert_eq!(replica.settle(run, entry.number, Err(failure.clone())), Settled::Waiting(failure.clone()));
+        assert_eq!(replica.settle(run, &entry, Err(failure.clone())), Settled::Waiting(failure.clone()));
         assert!(replica.next(run).is_none(), "{failure:?} is no different for the next one");
     }
     assert_eq!(sync(&mut server, &mut replica).len(), 2, "a week without a network lost a change");
@@ -271,18 +275,18 @@ fn one_that_never_gets_through_does_not_stop_the_others() {
 
     let run = replica.begin_run();
     assert_eq!(replica.next(run).unwrap().number, bad);
-    replica.settle(run, bad, Err(Failure::Inconclusive("no answer".into())));
+    replica.settle(run, &entry(&replica, bad), Err(Failure::Inconclusive("no answer".into())));
     let run = replica.begin_run();
     assert_eq!(replica.next(run).unwrap().number, good, "the one without an answer goes first every time");
 
-    replica.settle(run, good, Ok(Reply::Done { version: None }));
+    replica.settle(run, &entry(&replica, good), Ok(Reply::Done { version: None }));
     for _ in 1..MAX_REFUSALS {
         let run = replica.begin_run();
-        assert!(matches!(replica.settle(run, bad, Err(Failure::Failed("500".into()))), Settled::Waiting(_)));
+        assert!(matches!(replica.settle(run, &entry(&replica, bad), Err(Failure::Failed("500".into()))), Settled::Waiting(_)));
         assert!(replica.next(run).is_none(), "it is tried once in a run");
     }
     let run = replica.begin_run();
-    let settled = replica.settle(run, bad, Err(Failure::Failed("500".into())));
+    let settled = replica.settle(run, &entry(&replica, bad), Err(Failure::Failed("500".into())));
     assert_eq!(settled, Settled::Held(Held::GaveUp("500".into())));
     assert!(replica.discard(bad));
     assert_eq!((replica.waiting(), replica.view()[&1].amount), (0, 100), "what the server has is back");
@@ -341,4 +345,69 @@ fn the_queue_is_in_the_document_it_belongs_to() {
     assert_eq!((ledger.owner.as_str(), ledger.rows.waiting(), ledger.rows.view()[&1].amount), ("Ada", 1, 42));
     assert!(kv_at(&dir).contains("ledger"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 20 is on its way, the user corrects it to 99, and the answer for 20 comes.
+#[test]
+fn an_answer_to_what_was_corrected_since_does_not_take_the_correction_along() {
+    let (mut server, mut replica) = pair();
+    let number = replica.change(Edit::Amount { id: 1, amount: 20 }, NOW);
+    let run = replica.begin_run();
+    let sent = replica.next(run).unwrap();
+    let answer = server.take(&sent);
+    assert!(replica.amend(number, Edit::Amount { id: 1, amount: 99 }));
+    assert_eq!(replica.settle(run, &sent, answer), Settled::Corrected);
+    assert_eq!((replica.waiting(), replica.view()[&1].amount), (1, 99));
+
+    // It goes out on top of the 20, in the same run and without a question about our own change.
+    let entry = replica.next(run).expect("the correction");
+    assert_eq!(entry.based_on.as_deref(), Some("2"));
+    let answer = server.take(&entry);
+    assert_eq!(replica.settle(run, &entry, answer), Settled::Synced);
+    assert_eq!((server.rows[&1].0.amount, replica.waiting()), (99, 0));
+
+    // What the server refused is not what the user wants any more.
+    let number = replica.change(Edit::Amount { id: 1, amount: -1 }, NOW);
+    let run = replica.begin_run();
+    let sent = replica.next(run).unwrap();
+    assert!(replica.amend(number, Edit::Amount { id: 1, amount: 5 }));
+    assert_eq!(replica.settle(run, &sent, Ok(Reply::Refused("less than nothing".into()))), Settled::Corrected);
+    assert_eq!(replica.held().count(), 0);
+}
+
+#[test]
+fn nobody_is_asked_about_their_own_change() {
+    let (mut server, mut replica) = pair();
+    let first = replica.change(Edit::Amount { id: 1, amount: 20 }, NOW);
+    replica.change(Edit::Amount { id: 1, amount: 30 }, NOW);
+    server.put(1, row(77, "rent"));
+    assert_eq!(sync(&mut server, &mut replica), [Settled::Held(Held::Conflict)]);
+    assert!(replica.retry(first), "mine");
+    assert_eq!(sync(&mut server, &mut replica), [Settled::Synced, Settled::Synced]);
+    assert_eq!(server.rows[&1].0.amount, 30);
+
+    // The other change is about something else. Whoever kept their note was not asked about the amount.
+    let mut note = |replica: &mut Replica<Edit>| replica.change(Edit::Amount { id: 1, amount: 1 }, NOW);
+    let first = note(&mut replica);
+    replica.change(Edit::AutoNote { id: 1, note: "a guess".into() }, NOW);
+    server.put(1, row(500, "typed by hand"));
+    assert_eq!(sync(&mut server, &mut replica), [Settled::Held(Held::Conflict)]);
+    assert!(replica.retry(first));
+    assert_eq!(sync(&mut server, &mut replica), [Settled::Synced, Settled::Dropped]);
+    assert_eq!(server.rows[&1].0, row(1, "typed by hand"));
+}
+
+/// The change arrived and its answer was lost. Another phone wrote 77 since, and a refresh showed it.
+#[test]
+fn a_repeated_answer_does_not_take_the_screen_back() {
+    let (mut server, mut replica) = pair();
+    replica.change(Edit::Amount { id: 1, amount: 20 }, NOW);
+    let run = replica.begin_run();
+    let sent = replica.next(run).unwrap();
+    server.take(&sent).unwrap();
+    replica.settle(run, &sent, Err(Failure::Inconclusive("lost".into())));
+    server.put(1, row(77, "rent"));
+    refresh(&server, &mut replica);
+    assert_eq!(sync(&mut server, &mut replica), [Settled::Synced]);
+    assert_eq!((replica.waiting(), replica.view()[&1].amount), (0, 77), "20 is older than what the refresh brought");
 }

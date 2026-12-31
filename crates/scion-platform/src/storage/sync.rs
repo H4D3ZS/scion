@@ -37,7 +37,7 @@
 //! let run = lists.begin_run();
 //! while let Some(entry) = lists.next(run) {
 //!     let answer = send(&entry); // POST with `Idempotency-Key: entry.key`
-//!     lists.settle(run, entry.number, answer);
+//!     lists.settle(run, &entry, answer);
 //!     // save the document here
 //! }
 //! assert_eq!(lists.waiting(), 0);
@@ -155,6 +155,8 @@ pub struct Entry<C> {
 pub enum Settled {
     /// The server has it.
     Synced,
+    /// The user corrected it while it was on its way. What was sent is dealt with, and the correction goes out next.
+    Corrected,
     /// It met a conflict and goes out again as [`Resolution::Send`] said.
     Resolved,
     /// It met a conflict and theirs was taken. The user's change is gone, so tell them.
@@ -318,30 +320,48 @@ impl<C: Change> Replica<C> {
             .cloned()
     }
 
-    /// Takes the server's answer to entry `number`. Save afterwards: until then a crash sends it again, which the
-    /// key makes harmless.
-    pub fn settle(&mut self, run: Run, number: u64, answer: Result<Reply<C::Record>, Failure>) -> Settled {
-        let at = self.queue.iter().position(|slot| matches!(slot, Slot::Entry(entry) if entry.number == number));
+    /// Takes the server's answer to `sent`, the entry as [`Self::next`] gave it. Save afterwards: until then a crash
+    /// sends it again, which the key makes harmless.
+    ///
+    /// The user may have corrected the change while it was on its way ([`Self::amend`]). The answer is about what was
+    /// sent: the server has that, and the correction still has to go.
+    pub fn settle(&mut self, run: Run, sent: &Entry<C>, answer: Result<Reply<C::Record>, Failure>) -> Settled {
+        let at = self.queue.iter().position(|slot| matches!(slot, Slot::Entry(entry) if entry.number == sent.number));
         let Some(at) = at else { return Settled::Unknown };
         let Slot::Entry(entry) = &mut self.queue[at] else { return Settled::Unknown };
-        entry.tried_in = entry.tried_in.max(run.0);
+        let is_corrected = entry.key != sent.key;
+        if !is_corrected {
+            entry.tried_in = entry.tried_in.max(run.0);
+        }
         match answer {
             Ok(Reply::Done { version }) => {
-                entry.change.apply(&mut self.base);
-                let (record, old) = (entry.record.clone(), entry.based_on.take());
-                self.queue.remove(at);
+                let record = entry.record.clone();
+                // A refresh that came since the change was made has another version of the record. The server took the
+                // change before that, and this is the answer it remembers: what the refresh brought is newer.
+                let is_old_news = self.versions.get(&record) != sent.based_on.as_ref();
+                if !is_old_news {
+                    sent.change.apply(&mut self.base);
+                }
+                if is_corrected {
+                    entry.based_on.clone_from(&version);
+                } else {
+                    self.queue.remove(at);
+                }
                 // What the user changed next, they changed on top of this. An entry based on anything else has
                 // not seen the record as it is, and has to meet its own conflict.
                 for slot in &mut self.queue {
                     if let Slot::Entry(later) = slot
                         && later.record == record
-                        && later.based_on == old
+                        && later.number > sent.number
+                        && later.based_on == sent.based_on
                     {
                         later.based_on.clone_from(&version);
                     }
                 }
-                self.remember(record, version);
-                Settled::Synced
+                if !is_old_news {
+                    self.remember(record, version);
+                }
+                if is_corrected { Settled::Corrected } else { Settled::Synced }
             }
             Ok(Reply::Conflict { theirs, version }) => {
                 entry.change.adopt(&theirs, &mut self.base);
@@ -355,6 +375,8 @@ impl<C: Change> Replica<C> {
                         if held.is_none() {
                             entry.tried_in = 0;
                         }
+                        // The rule was asked with their record in hand, so its answer is about the later ones too.
+                        self.carry_over(sent.number);
                         held.map_or(Settled::Resolved, Settled::Held)
                     }
                     Resolution::TakeTheirs => {
@@ -370,6 +392,8 @@ impl<C: Change> Replica<C> {
                 self.remember(record, version);
                 settled
             }
+            // What was refused is not what the user wants any more.
+            Ok(Reply::Refused(_)) if is_corrected => Settled::Corrected,
             Ok(Reply::Refused(why)) => {
                 entry.held = Some(Held::Refused(why.clone()));
                 Settled::Held(Held::Refused(why))
@@ -452,17 +476,52 @@ impl<C: Change> Replica<C> {
             .collect()
     }
 
-    /// Sends a held change again as it is. After [`Held::Conflict`] that puts ours over theirs.
+    /// Sends a held change again as it is. After [`Held::Conflict`] that puts ours over theirs, and so does every later
+    /// change to the same record that writes over the same: nobody is asked again about their own change.
     pub fn retry(&mut self, number: u64) -> bool {
+        self.decided(number);
         self.with_entry(number, |entry, _| entry.release())
     }
 
     /// Sends `change` in the place of the one with this number.
     pub fn amend(&mut self, number: u64, change: C) -> bool {
+        self.decided(number);
         self.with_entry(number, |entry, device| {
             entry.replace(device, change);
             entry.release();
         })
+    }
+
+    /// The user decided about the conflict that entry `number` met, with the server's record in front of them.
+    fn decided(&mut self, number: u64) {
+        if self.entries().any(|entry| entry.number == number && entry.held == Some(Held::Conflict)) {
+            self.carry_over(number);
+        }
+    }
+
+    /// Entry `number` met a conflict and goes over the server's record. A later change to it that leaves nothing of this
+    /// one goes over it for the same reason. One that touches something else, which nobody was asked about, meets a
+    /// conflict of its own.
+    fn carry_over(&mut self, number: u64) {
+        let Some(first) = self.entries().find(|entry| entry.number == number).cloned() else { return };
+        let state_after = |changes: &[&C]| {
+            let mut state = self.base.clone();
+            changes.iter().for_each(|change| change.apply(&mut state));
+            serde_json::to_value(state).ok()
+        };
+        let covers = |later: &Entry<C>| {
+            let alone = state_after(&[&later.change]);
+            alone.is_some() && alone == state_after(&[&first.change, &later.change])
+        };
+        let later = |entry: &&Entry<C>| entry.record == first.record && entry.number > number;
+        let covered: Vec<u64> = self.entries().filter(later).filter(|entry| covers(entry)).map(|entry| entry.number).collect();
+        for slot in &mut self.queue {
+            if let Slot::Entry(entry) = slot
+                && covered.contains(&entry.number)
+            {
+                entry.based_on.clone_from(&first.based_on);
+            }
+        }
     }
 
     /// Drops a change the user gave up. What the server has is shown again.
