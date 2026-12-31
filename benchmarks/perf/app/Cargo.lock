@@ -167,6 +167,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
+name = "finance-domain"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -233,6 +240,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash 0.2.0",
+]
+
+[[package]]
+name = "hello-lippie"
+version = "0.1.0"
+dependencies = [
+ "scion-ui",
 ]
 
 [[package]]
@@ -632,6 +646,7 @@ dependencies = [
  "scion-net",
  "scion-ota",
  "scion-platform",
+ "serde_json",
 ]
 
 [[package]]
@@ -639,6 +654,26 @@ name = "scion-core"
 version = "0.1.0"
 dependencies = [
  "slotmap",
+]
+
+[[package]]
+name = "scion-finance"
+version = "0.1.0"
+dependencies = [
+ "finance-domain",
+ "scion-framework",
+ "serde",
+]
+
+[[package]]
+name = "scion-framework"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+ "scion-layout",
+ "scion-net",
+ "scion-platform",
+ "scion-ui",
 ]
 
 [[package]]
@@ -660,6 +695,7 @@ dependencies = [
  "scion-net",
  "scion-ota",
  "scion-platform",
+ "serde_json",
 ]
 
 [[package]]
@@ -675,6 +711,8 @@ name = "scion-net"
 version = "0.1.0"
 dependencies = [
  "scion-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -697,11 +735,15 @@ dependencies = [
 name = "scion-perf"
 version = "0.0.0"
 dependencies = [
+ "hello-lippie",
  "rustix",
  "scion-android",
  "scion-core",
+ "scion-finance",
  "scion-ios",
  "scion-layout",
+ "scion-router",
+ "scion-travel",
  "scion-ui",
  "serde_json",
 ]
@@ -721,6 +763,15 @@ name = "scion-router"
 version = "0.1.0"
 dependencies = [
  "scion-core",
+]
+
+[[package]]
+name = "scion-travel"
+version = "0.1.0"
+dependencies = [
+ "scion-framework",
+ "serde",
+ "travel-domain",
 ]
 
 [[package]]
@@ -915,6 +966,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "travel-domain"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

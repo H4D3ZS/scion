@@ -367,7 +367,7 @@ behaviour the three existing profiles already provide:
 | Preview | `dev` (`opt-level = 0`, deps at `1`, `incremental = true`) | fastest measured edit-rebuild at 2.55 s |
 | Dev | `dev` — identical settings | a second profile would be a pure duplicate artifact set |
 | Diagnose | `ios-deploy` (inherits `dev`, so it keeps `debug_assertions` and `debug = "line-tables-only"`, at `opt-level = 2`) | symbolicatable **and** fast enough on device |
-| Ship | `release` (`opt-level = "z"`, thin LTO, one codegen unit, `strip = "symbols"`, `panic = "abort"`) | the profile `SCION016` [audits](IOS_DEPLOY.md#release-binary-policy-scion016) |
+| Ship | `release` (`opt-level = "z"`, fat LTO, one codegen unit, `strip = "symbols"`, `panic = "abort"`) | the profile `SCION016` [audits](IOS_DEPLOY.md#release-binary-policy-scion016) |
 
 `[profile.ios-deploy]` is retained unchanged: nothing measured here beats it for its purpose, and
 it is the only profile that is both optimised and symbolicatable (`release` strips symbols, so it

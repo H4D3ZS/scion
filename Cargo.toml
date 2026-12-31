@@ -58,7 +58,8 @@ homepage = "https://h4d3zs.github.io/scion/"
 
 [workspace.dependencies]
 slotmap = "1.0"
-taffy = "0.16.1"
+# Without what no style of ours asks for: block and float layout, `calc()`, balanced lines, and the details of a grid.
+taffy = { version = "0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-ui-kit = "0.3.2"
@@ -125,7 +126,8 @@ incremental = false
 
 [profile.release]
 opt-level = "z"
-lto = "thin"
+# A sixth less machine code than "thin": hello-lippie for iOS 967,120 bytes and not 1,140,256.
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
 # `OtaManager`'s `catch_unwind` cannot run under `abort`. A panic while booting a patch instead

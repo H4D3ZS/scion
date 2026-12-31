@@ -463,7 +463,7 @@ impl ShipOptions {
 /// `[profile.release]` guardrail check result.
 #[derive(Clone, Debug, Serialize)]
 pub struct ReleaseProfileCheck {
-    /// `true` when `opt-level = "z"`, `lto = "thin"`, and `strip = "symbols"` are configured.
+    /// `true` when `opt-level = "z"`, LTO, and `strip = "symbols"` are configured.
     pub ok: bool,
     /// Whether `opt-level = "z"` was detected under `[profile.release]`.
     pub has_opt_level_z: bool,
@@ -849,7 +849,7 @@ pub(crate) fn check_runner_in_use(project_root: &Path) -> Result<(), String> {
 }
 
 /// Verifies that `[profile.release]` in `project_root/Cargo.toml` configures size optimization,
-/// LTO, and symbol stripping (`opt-level = "z"`, `lto = "thin"`, `strip = "symbols"`).
+/// LTO, and symbol stripping (`opt-level = "z"`, `lto = "fat"` or `"thin"`, `strip = "symbols"`).
 pub fn verify_release_profile(project_root: &Path) -> ReleaseProfileCheck {
     let manifest_path = project_root.join("Cargo.toml");
     let Ok(raw) = fs::read_to_string(&manifest_path) else {
@@ -890,7 +890,7 @@ pub fn verify_release_profile(project_root: &Path) -> ReleaseProfileCheck {
 
     let ok = has_opt_level_z && has_lto && has_strip_symbols;
     let detail = if ok {
-        "[profile.release] verified (opt-level=z, lto=thin, strip=symbols; debug_assertions stripped)"
+        "[profile.release] verified (opt-level=z, LTO, strip=symbols; debug_assertions stripped)"
             .to_string()
     } else {
         format!(

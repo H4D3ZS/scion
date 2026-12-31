@@ -27,6 +27,13 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 scion-android = { path = "../../../crates/scion-android", features = ["devtools"] }
 scion-ios = { path = "../../../crates/scion-ios" }
 
+# The apps whose start and memory `examples/start.rs` measures.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dev-dependencies]
+scion-finance = { path = "../../../examples/scion-finance" }
+scion-travel = { path = "../../../examples/scion-travel" }
+hello-lippie = { path = "../../../examples/hello-lippie" }
+scion-router = { path = "../../../crates/scion-router" }
+
 # Standalone: not a member of the Scion workspace.
 [workspace]
 
@@ -34,7 +41,7 @@ scion-ios = { path = "../../../crates/scion-ios" }
 # this the framework would be measured with settings no app ships.
 [profile.release]
 opt-level = "z"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
