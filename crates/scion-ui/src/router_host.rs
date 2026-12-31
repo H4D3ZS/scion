@@ -42,7 +42,7 @@ fn play_motion(node: NodeId, kind: MotionKind) {
 }
 
 use crate::components::tab_dock_with;
-use crate::native::{NATIVE_TAB_BAR_HEIGHT, NativeTabs, TabBadge};
+use crate::native::{NativeTabs, TabBadge, native_tab_bar_height};
 use crate::theme::Theme;
 
 /// Duration (ms) an exiting screen stays mounted (as `inert`) while animating off-screen.
@@ -103,7 +103,7 @@ impl TabBarStyle {
     fn over(self, tabs: usize) -> Option<f32> {
         match self {
             Self::Floating if native::supports(native::GLASS) => Some(DOCK_HEIGHT),
-            Self::Native if native::supports(native::TAB_BAR) && (2..=5).contains(&tabs) => Some(NATIVE_TAB_BAR_HEIGHT),
+            Self::Native if native::supports(native::TAB_BAR) && (2..=5).contains(&tabs) => Some(native_tab_bar_height()),
             _ => None,
         }
     }

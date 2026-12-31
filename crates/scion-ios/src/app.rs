@@ -662,6 +662,9 @@ impl IosAppState {
         }
         if next != self.runtime.host_viewport() {
             self.runtime.set_viewport(next);
+            if scion_core::native::tab_bar_height_changed() {
+                self.runtime.restyle();
+            }
             self.rebuild_if_restyled();
             self.flush_all(false);
         }
@@ -1655,6 +1658,7 @@ fn boot_state(
     if let Some(nav_vc) = nav_vc {
         mounter.set_navigation_controller(nav_vc);
     }
+    mounter.offer_tab_bar_height();
     let observer = ScionNotificationObserver::register(mtm);
 
     #[cfg(feature = "ota")]

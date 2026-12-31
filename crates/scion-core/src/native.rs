@@ -40,7 +40,8 @@
 //! # native::declare(&[]);
 //! ```
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use crate::control::ControlStyle;
 use crate::id::{HandlerId, NodeId};
@@ -120,6 +121,9 @@ const MODELS: [&str; 15] = [
 thread_local! {
     static DECLARED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     static REFUSED: RefCell<Vec<(String, &'static str)>> = const { RefCell::new(Vec::new()) };
+    static TAB_BAR_MEASURE: RefCell<Option<TabBarMeasure>> = const { RefCell::new(None) };
+    /// What it answered, once something was built with it.
+    static TAB_BAR_SAID: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 /// Says which bases this thread's host mounts, in place of what was declared before. Hosts call it
@@ -127,6 +131,50 @@ thread_local! {
 /// it ends.
 pub fn declare(bases: &[&'static str]) {
     DECLARED.with(|declared| *declared.borrow_mut() = bases.to_vec());
+}
+
+/// Asks the platform how high its tab bar is. `None` where it cannot say now.
+pub type TabBarMeasure = Rc<dyn Fn() -> Option<f32>>;
+
+/// Says how to ask the platform for the height of its [`TAB_BAR`] above the bottom inset. A host whose platform decides that
+/// itself calls it before the app is built. Nobody asks in an app without such a bar.
+pub fn set_tab_bar_measure(measure: Option<TabBarMeasure>) {
+    TAB_BAR_MEASURE.with(|kept| *kept.borrow_mut() = measure);
+    TAB_BAR_SAID.set(None);
+}
+
+fn ask_for_tab_bar() -> Option<f32> {
+    let measure = TAB_BAR_MEASURE.with(|kept| kept.borrow().clone())?;
+    // A bar is neither lower than a finger nor a good part of the screen. What says so does not know yet.
+    measure().filter(|height| (40.0..=100.0).contains(height)).map(f32::round)
+}
+
+/// The height of the platform's tab bar above the bottom inset, in points. `None` where the host does not say. The same answer
+/// until [`tab_bar_height_changed`] asks again, so that a tree is of one piece.
+///
+/// ```
+/// use scion_core::native;
+/// assert_eq!(native::tab_bar_height(), None);
+/// native::set_tab_bar_measure(Some(std::rc::Rc::new(|| Some(62.0))));
+/// assert_eq!(native::tab_bar_height(), Some(62.0));
+/// # native::set_tab_bar_measure(None);
+/// ```
+#[must_use]
+pub fn tab_bar_height() -> Option<f32> {
+    if TAB_BAR_SAID.get().is_none() {
+        TAB_BAR_SAID.set(ask_for_tab_bar());
+    }
+    TAB_BAR_SAID.get()
+}
+
+/// Asks again, after the window has changed. `true` when a tree was built with another height, and has to be built anew
+/// ([`Runtime::restyle`](crate::Runtime::restyle)). An app that has no such bar is not asked about it.
+#[must_use]
+pub fn tab_bar_height_changed() -> bool {
+    let Some(before) = TAB_BAR_SAID.get() else { return false };
+    let now = ask_for_tab_bar();
+    TAB_BAR_SAID.set(now.or(Some(before)));
+    now.is_some_and(|now| now != before)
 }
 
 /// Whether the host mounts `tag` natively. Options are ignored: `scion:native:alert:persistent` is

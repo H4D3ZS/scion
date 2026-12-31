@@ -35,9 +35,15 @@ use crate::kit::popover::{MenuItem, dropdown_menu};
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
 
-/// Height of a [`native_tab_bar`] above the bottom inset, in points; the number to put in
-/// `scion:under-bar=` on the screens behind one.
+/// Height of a [`native_tab_bar`] above the bottom inset, in points, where the platform does not say another
+/// ([`native_tab_bar_height`]).
 pub const NATIVE_TAB_BAR_HEIGHT: f32 = 49.0;
+/// Height of a [`native_tab_bar`] above the bottom inset, in points, as the platform draws it in this window; the number to put in
+/// `scion:under-bar=` on the screens behind one. A narrow window of an iPad has a higher one than an iPhone.
+#[must_use]
+pub fn native_tab_bar_height() -> f32 {
+    native::tab_bar_height().unwrap_or(NATIVE_TAB_BAR_HEIGHT)
+}
 /// Height of a [`NativeAppBar`], and of a [`native_toolbar`] above the bottom inset.
 const BAR_HEIGHT: f32 = 44.0;
 /// Height of a [`NativeAppBar::page`]'s bar below the top inset, with its large title: the row of buttons and the
@@ -779,7 +785,7 @@ impl<'s> NativeTabs<'s> {
                         })
                         .on_tap(move || on_select(i));
                 }
-                bottom_bar_body(cx, NATIVE_TAB_BAR_HEIGHT);
+                bottom_bar_body(cx, native_tab_bar_height());
             });
         })
         .width(Dimension::Percent(100.0))

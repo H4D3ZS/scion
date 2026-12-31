@@ -986,6 +986,12 @@ impl Runtime {
         self.needs_restyle
     }
 
+    /// Says that a size this tree was built with is not right any more, so that [`Self::needs_restyle`] is `true`. For a host whose
+    /// platform draws a bar higher or lower in the window as it is now.
+    pub const fn restyle(&mut self) {
+        self.needs_restyle = true;
+    }
+
     /// Whether the app's builder runs because the appearance or the text size switched, over the state the
     /// app already has ([`Self::successor`]). What it would read from disk is older. [`Self::restore_state`] does
     /// nothing then; anything else that puts back what was saved asks this first.

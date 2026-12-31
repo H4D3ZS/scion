@@ -498,6 +498,34 @@ fn a_tab_bar_request_reports_taps_and_shows_what_the_app_says() {
     assert!(rt.nodes().any(|(_, n)| n.tag.as_deref() == Some(SAFE_BOTTOM_TAG)));
 }
 
+/// UIKit wants 62 points for it in a narrow window of an iPad, and drew the icons on their labels in 49.
+#[test]
+fn a_tab_bar_is_as_high_as_the_platform_draws_it() {
+    let says = std::rc::Rc::new(std::cell::Cell::new(Some(62.0)));
+    let asked = says.clone();
+    native::set_tab_bar_measure(Some(std::rc::Rc::new(move || asked.get())));
+    let height = || {
+        let (rt, engine, ()) = on_host(&[native::TAB_BAR], |cx| {
+            native_tab_bar(cx, &TABS, theme(), |i| i == 0, |_| {});
+        });
+        engine.frame(request(&rt).0).unwrap().height - 34.0
+    };
+    assert!(!native::tab_bar_height_changed(), "nothing was built with it");
+    assert_eq!(height(), 62.0);
+    assert!(!native::tab_bar_height_changed());
+    // The window was made wide.
+    says.set(Some(44.0));
+    assert_eq!(height(), 62.0, "until the host asks again");
+    assert!(native::tab_bar_height_changed() && !native::tab_bar_height_changed());
+    assert_eq!(height(), 44.0);
+    for no_answer in [None, Some(0.0), Some(f32::NAN), Some(400.0)] {
+        says.set(no_answer);
+        assert!(!native::tab_bar_height_changed() && height() == 44.0, "{no_answer:?}");
+    }
+    native::set_tab_bar_measure(None);
+    assert_eq!(height(), NATIVE_TAB_BAR_HEIGHT);
+}
+
 #[test]
 fn a_tab_bar_the_platform_has_no_room_for_is_the_dock() {
     for count in [0, 1, 6] {

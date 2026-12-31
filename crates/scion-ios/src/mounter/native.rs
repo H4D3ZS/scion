@@ -519,7 +519,31 @@ pub(super) fn set_appearance(controller: &UIViewController, style: UIUserInterfa
     }
 }
 
+/// How high UIKit makes a tab bar in `room`, above the bottom inset. It is not the same on an iPhone, in a narrow window of an iPad
+/// and in a wide one, and in a bar that is lower than that the icons stand on their labels.
+fn tab_bar_height(room: &UIView, mtm: MainThreadMarker) -> f32 {
+    let size = room.bounds().size;
+    /// Where it stands decides which inset it has.
+    const NEAR_THE_EDGE: CGFloat = 60.0;
+    let frame = CGRect::new(CGPoint::new(0.0, size.height - NEAR_THE_EDGE), CGSize::new(size.width, NEAR_THE_EDGE));
+    let bar = UITabBar::initWithFrame(mtm.alloc(), frame);
+    let items = [0, 1].map(|tag| {
+        UITabBarItem::initWithTitle_image_tag(mtm.alloc(), Some(&NSString::from_str("Tab")), symbol("circle").as_deref(), tag)
+    });
+    bar.setItems(Some(&NSArray::from_retained_slice(&items)));
+    room.addSubview(&bar);
+    let height = bar.sizeThatFits(CGSize::new(size.width, size.height)).height - bar.safeAreaInsets().bottom;
+    bar.removeFromSuperview();
+    height as f32
+}
+
 impl IosMounter {
+    /// Has the layout ask UIKit how high a tab bar is, once an app builds one.
+    pub(crate) fn offer_tab_bar_height(&self) {
+        let (room, mtm) = (objc2::rc::Weak::from_retained(&self.root_container), self.mtm);
+        native::set_tab_bar_measure(Some(std::rc::Rc::new(move || room.load().map(|room| tab_bar_height(&room, mtm)))));
+    }
+
     /// Remembers `id` when its tag asks for a native component; says so when it is one iOS lacks.
     pub(super) fn note_request(&mut self, id: NodeId, runtime: &Runtime) {
         let Some(node) = runtime.get_node(id) else { return };

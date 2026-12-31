@@ -146,7 +146,7 @@ pub mod prelude {
     };
     pub use crate::native::{
         NATIVE_TAB_BAR_HEIGHT, NativeAppBar, NativeTabs, native_action_sheet, native_action_sheet_from, native_calendar_picker, native_context_menu, native_date_picker,
-        native_dropdown_menu, native_select_picker, native_stepper, native_tab_bar, native_time_picker,
+        native_dropdown_menu, native_select_picker, native_stepper, native_tab_bar, native_tab_bar_height, native_time_picker,
         native_toolbar,
     };
     pub use crate::rich::{RichText, Span, linkify, reactive_rich_text, rich_text, sale_price};
