@@ -3359,6 +3359,7 @@ impl ProductCard {
         let theme = self.theme;
         let title = self.title;
         let stage_a11y = format!("{title}, view details");
+        let title_a11y = title.clone();
         let price = self.price;
         let original_price = self.original_price;
         let rating = self.rating;
@@ -3421,12 +3422,16 @@ impl ProductCard {
             }
             let _ = stage;
 
-            // Title.
-            cx.text(title)
-                .font_size(theme.body)
-                .font_weight(700)
-                .text_color(theme.ink)
-                .on_tap(open_title);
+            // Title. It opens too, so it is as high as a finger needs.
+            cx.hstack(move |cx| {
+                cx.text(title).font_size(theme.body).font_weight(700).text_color(theme.ink).flex_shrink(1.0);
+            })
+            .width(Dimension::Percent(100.0))
+            .min_height(theme.min_hit)
+            .align_items(Align::Center)
+            .a11y_label(title_a11y)
+            .a11y_role(A11yRole::Button)
+            .on_tap(open_title);
 
             // Rating + decorative colorway dots.
             if rating.is_some() || !swatches.is_empty() {

@@ -839,3 +839,23 @@ fn carousel_dots_follow_the_settled_scroll_offset() {
     let _ = rt.flush_mutations();
     assert_eq!(rt.get_signal(active), 1);
 }
+
+/// `scion verify` found forty-six of these in the screens that `scion new` writes, once they were declared as routes.
+#[test]
+fn everything_a_product_card_takes_taps_with_is_as_high_as_a_finger() {
+    let mut rt = Runtime::with_viewport(Viewport { width: 375.0, height: 812.0, ..Viewport::default() });
+    let theme = Theme::for_mode(false);
+    rt.build(move |cx| {
+        cx.screen(move |cx| {
+            ProductCard::new("Starter Kit", "$0.00", theme).artwork_symbol("sparkles", theme.accent).mount(cx, || {}, |_| {}, |_| {});
+        });
+    });
+    rt.flush_mutations();
+    LayoutEngine::new().compute(&mut rt, &mut MockTextMeasurer::new());
+    let taps: Vec<_> = rt.nodes().filter(|(_, node)| node.event_handlers.contains_key(&EventKind::Tap)).collect();
+    assert_eq!(taps.len(), 2, "the stage and the title");
+    for (_, node) in taps {
+        assert!(node.frame.is_some_and(|frame| frame.height >= theme.min_hit), "{:?} {:?}", node.a11y_label, node.frame);
+        assert!(node.a11y_label.is_some());
+    }
+}
