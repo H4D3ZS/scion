@@ -137,6 +137,11 @@ checkout must be clean.
 - **It is run through the lock:** `scripts/gate/run.sh <log-name> scripts/gate/full-gate.sh`. Builds of all checkouts on a
   machine share Cargo's files and its memory, so they wait for each other. The log is in `~/.scion-gate/logs/`
   (`SCION_GATE_HOME` moves it).
+- **One job may be reserved to go next.** `echo <a log-name or its beginning> > ~/.scion-gate/reserved`, and every other
+  waiter gives the lock back until that one has had it; the reservation is spent when it takes the lock and lapses after
+  fifteen minutes, so a job that never comes cannot starve the machine. It exists because waiting itself used to confer
+  the privilege: a waiter calls itself first after ten minutes, and in a deep queue that makes everybody first and tells
+  nobody apart.
 - **It is never piped.** `full-gate.sh | tee log` exits with the status of `tee`. Only a last line
   `full-gate: passed` is a pass; the script warns when its output is a pipe.
 - **A full disk is not a failed test.** It ends the run with exit 75 and says so.
@@ -152,7 +157,7 @@ checkout must be clean.
 | --- | --- |
 | `full-gate.sh` | the steps, in six parts; `--part <n>` runs one |
 | `in-parts.sh` | the whole gate, giving the lock back after each part so that one other job runs in between. Not for the rounds of a candidate |
-| `run.sh`, `bin/cargo`, `storage.sh` | one heavy job at a time, in the order they came, under the storage guard, with its log and exit status kept |
+| `run.sh`, `bin/cargo`, `storage.sh` | one heavy job at a time, in the order they came or as `~/.scion-gate/reserved` says, under the storage guard, with its log and exit status kept |
 | `idle.py` | ends a job that did nothing for ten minutes (exit 124) and says what it waited for, such as a window that nobody closes |
 | `env.sh` | finds the JDK, the Android SDK and the NDK of this machine; a JDK has to make a key to be taken |
 | `setup.sh` | the directories, and a storage guard built from this checkout |

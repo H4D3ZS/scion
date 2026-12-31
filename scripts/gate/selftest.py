@@ -6,7 +6,8 @@
 2. Its output goes into a pipe, which would report the status of the pipe: it has to warn, and its last line to say FAILED.
 3. run.sh, storage.sh and the Cargo shim run against a disk that is full before the start, or in the middle of a suite:
    that is exit 75 and says so, and is not a failed test. The shim also finds the real Cargo behind a test's stand-in.
-4. Jobs that wait for the lock run in the order they came, and one that waits for somebody while it holds it is ended.
+4. Jobs that wait for the lock run in the order they came, a reserved one goes next although it came later, and one that waits
+   for somebody while it holds the lock is ended.
 5. The parts of the gate are the whole of it, and in-parts.sh passes when each of them did, and not when one did not.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
@@ -130,6 +131,45 @@ def in_turn():
         shutil.rmtree(h, ignore_errors=True)
 
 
+def reserved():
+    """Whether a job that is reserved goes next although it came last and is not the oldest, whether the reservation is spent
+    afterwards, and whether one for a job that never comes lapses instead of starving the machine."""
+    h = home(False)
+    jobs, tickets, file = [], h / ".scion-gate/queue", h / ".scion-gate/reserved"
+    try:
+        def job(name, command=None, **more):
+            jobs.append(subprocess.Popen([str(h / "checkout/scripts/gate/run.sh"), name, "bash", "-c", command or f"echo {name} >> '{h}/order'"],
+                                         cwd=h, env=env(h, **more), start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            return jobs[-1]
+
+        def until(holds):
+            end = time.time() + 60
+            while not holds() and time.time() < end:
+                time.sleep(0.02)
+
+        job("holds", f"until [ -e '{h}/go' ]; do /bin/sleep 0.05; done")
+        until((h / ".scion-gate/logs/holds.log").exists)
+        for number, name in enumerate("abc", 1):
+            job(name)
+            until(lambda: len(list(tickets.iterdir())) == number)
+        file.write_text("b\n")  # The one in the middle, neither the oldest nor the one that asked last.
+        (h / "go").touch()
+        for one in jobs:
+            one.wait(timeout=60)
+        went, spent = (h / "order").read_text().split(), not file.exists()
+        file.write_text("never\n")  # Nobody of that name will ever ask.
+        os.utime(file, (time.time() - 1200, time.time() - 1200))
+        late = job("d").wait(timeout=60)
+        return went, spent, late, (h / "order").read_text().split()[-1]
+    finally:
+        for one in jobs:
+            try:
+                os.killpg(one.pid, 9)
+            except ProcessLookupError:
+                pass
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def held():
     """What becomes of a job that waits for somebody, of one that works as long, and of one whose caller is stopped: exit status,
     whether the log names what it waited for, and what is left of it."""
@@ -231,6 +271,11 @@ def main():
 
     order = "".join(in_turn())
     judge(order == "acdefg", "jobs run in the order they came, not without their caller, and not never", f"jobs that came as a to g, b without its caller, ran as {order}")
+
+    went, spent, late, after = reserved()
+    judge(went == ["b", "a", "c"] and spent and late == 0 and after == "d",
+          "a reserved job goes next although it is not the oldest, the reservation is spent, and one for a job that never comes lapses",
+          f"jobs a, b, c with b reserved ran as {''.join(went)}; reservation spent: {spent}; after a lapsed one job d exits {late} and the last to run was {after}")
 
     got = held()
     judge(got == (124, True, 0, 143, []), "a job that waits for somebody is ended and named, one that works is not, and a stopped one leaves nothing",

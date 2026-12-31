@@ -8,6 +8,8 @@
 # Exits as the command does, 75 when the disk was too full, or 124 when the job did nothing for ten minutes (idle.py): then it waits
 # for somebody, and all the others for it. SCION_GATE_IDLE takes other seconds. Never pipe it: a pipe hides the exit status.
 # When it leaves less than 25 GiB free, or the number in SCION_GATE_ROOM, it runs reclaim.sh for the next one.
+# One job can be reserved to go next: `echo <a name or its beginning> > $SCION_GATE_HOME/reserved`. Every other waiter then gives
+# the lock back until that one has had it, and the reservation lapses after fifteen minutes.
 # `scripts/gate/setup.sh` prepares a machine for it, once.
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,11 +40,20 @@ fi
 if [ -n "${SCION_GATE_TICKET:-}" ]; then
   waits(){ [ -e "$1" ] && kill -0 "$((10#${1##*.}))" 2>/dev/null; }  # Its caller has not gone.
   waits "$SCION_GATE_TICKET" || exit $gave_way
+  # One job may be reserved to go next: every other waiter gives the lock back until that one has had it. The file holds a job's
+  # name or the beginning of one (`echo so3- > $SCION_GATE_HOME/reserved`), and it lapses after fifteen minutes, so a job that
+  # never comes cannot starve the machine. Whoever has waited ten minutes calls itself first below, and in a deep queue that
+  # makes everybody first and tells nobody apart; this does, and the reserved job is first as well while it lasts.
+  reserved=
+  if [ -s "$dir/reserved" ] && [ -n "$(find "$dir/reserved" -mmin -15 2>/dev/null)" ]; then
+    case $name in "$(cat "$dir/reserved" 2>/dev/null)"*) reserved=1; SCION_GATE_FIRST=1;; *) exit $gave_way;; esac
+  fi
   for older in "$dir"/queue/*; do
     [ "$older" = "$SCION_GATE_TICKET" ] && break
     waits "$older" || { rm -f "$older"; continue; }
     [ "${SCION_GATE_FIRST:-}" = 1 ] || exit $gave_way
   done
+  [ -n "$reserved" ] && rm -f "$dir/reserved"  # It has the lock; the reservation is spent.
   rm -f "$SCION_GATE_TICKET"; unset SCION_GATE_TICKET SCION_GATE_FIRST
 fi
 # Two gigabytes for each job: a machine that swaps is slower than one that waits.
