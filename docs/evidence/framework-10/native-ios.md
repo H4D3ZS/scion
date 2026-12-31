@@ -52,7 +52,8 @@ The rule stands: no route is pushed on a `UINavigationController`, and none is t
 **The controller is there for its bar only.** The one for a title has a single, empty page, for good: nothing to push and nothing to pop. The
 one for tabs has empty pages and asks first (`shouldSelectTab`): the router is told, answers, and only the tab it went to is selected.
 Neither knows where the user is. Scion's scroll view stays in Scion's tree with the frame Taffy gave it, and is only named to the
-title's controller. `source_a_controller_that_is_there_for_its_bar_has_empty_pages` keeps it so.
+title's controller. `source_a_controller_that_is_there_for_its_bar_has_empty_pages` keeps it so, and `mac_answers` presses a tab that the app
+refuses.
 
 | Tried in a small app of its own | Outcome |
 |---|---|
@@ -114,7 +115,9 @@ program links the native halves of an app's plugins too, which it did not before
 
 ## 8. What this does not show
 
-- iOS 15 to 18: every newer class or method is looked up before it is used, and no older runtime is installed here. **Not executed**.
-- An iPad: the popover of an action sheet and its arrow, two columns, the pointer. **Not executed**.
+- iOS 15 to 18: no older runtime is installed here. **Not executed**. This said that every newer method was looked up before it was used, and one was
+  not: a delegate's, for which a debug build would have ended at the first bar on iOS 15 to 17 ([the review](native-ios-review.md), finding 3).
+- An iPad: every page of the gallery was looked at on an iPad Pro 11-inch on the Simulator, 144 pictures without a finding that blocks. The popover of an
+  action sheet and its arrow, two columns, the pointer and a window of another size: **not executed**.
 - VoiceOver itself. The trees have each control's name, traits and value as UIKit gives them.
 - The speed of anything.
