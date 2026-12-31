@@ -70,6 +70,7 @@ Each finding of SCION026 and SCION027 now ends with what to do instead.
 | State | What |
 |---|---|
 | not executed | A second independent reading. Until it has been, the guide says not to rely on an approval |
+| not executed | `scion verify` on nine tabs of the starter templates: Search, Bag and Account of `commerce`, Explore, Inbox and Profile of `social`, Activity, Accounts and Settings of `dashboard`. A signal chooses the tab there and no router, so only the first tab of each can be opened. A router is the next change, and what the nine show then is reported here |
 | not executed | Signing on Windows and Linux, and with a hardware key. OpenSSH 10.0 on macOS with a key in a file only |
 | for the owner | Which key approves. Until there is one, everything that waits for a signature is *open* and holds nothing up |
 | known limits | In the guide, under "What this does not do": who can rewrite the history, who has a shell on the computer that checks, the first list of approvers, and that whoever can push can block |
