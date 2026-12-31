@@ -35,6 +35,21 @@ pub struct Bundletool {
     pub is_pinned: bool,
 }
 
+impl Bundletool {
+    /// What to say of one that is not the release that Scion names.
+    pub(crate) fn unpinned(&self) -> Option<String> {
+        (!self.is_pinned).then(|| format!("bundletool is {}, which {PATH_VAR} names, and not the release {VERSION} that Scion has the checksum of", self.path.display()))
+    }
+
+    /// What to say of it before a build, unless it is one that `for_a_store` refuses.
+    pub(crate) fn allowed(&self, for_a_store: bool) -> Result<Option<String>, String> {
+        match self.unpinned() {
+            Some(unpinned) if for_a_store => Err(format!("{unpinned}. A build for a store takes only that one: unset {PATH_VAR}")),
+            said => Ok(said),
+        }
+    }
+}
+
 /// Where the pinned release is kept.
 pub fn installed_jar() -> PathBuf {
     let dir = scion_home().join("tools").join("bundletool").join(VERSION);
@@ -199,7 +214,11 @@ mod tests {
         let opaque = write("opaque", "#!/bin/sh\nexec something\n");
         assert!(resolve(None, &absent, Some(&opaque)).unwrap_err().contains(PATH_VAR));
 
-        let named = Ok(Bundletool { path: other.clone(), is_pinned: false });
+        let named: Result<_, String> = Ok(Bundletool { path: other.clone(), is_pinned: false });
+        let unpinned = named.clone().unwrap();
+        assert!(unpinned.allowed(true).unwrap_err().ends_with("unset BUNDLETOOL_JAR"));
+        assert!(unpinned.allowed(false).unwrap().unwrap().contains("not the release"));
+        assert_eq!(pinned.clone().unwrap().allowed(true), Ok(None));
         assert_eq!(resolve(Some(&other), &good, None), named);
         assert!(resolve(Some(&absent), &good, None).unwrap_err().contains(PATH_VAR));
     }

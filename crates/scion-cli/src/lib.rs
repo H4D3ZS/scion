@@ -68,6 +68,7 @@ pub mod redact;
 pub mod reference_app;
 pub mod release;
 pub mod release_audit;
+pub mod repository;
 pub mod scaffold;
 pub mod templates;
 pub mod scion_toml;

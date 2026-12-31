@@ -112,7 +112,7 @@
       "ok": false,
       "optional": true,
       "detail": "tart not installed (optional: needed for --cloud macOS VM)",
-      "fix": "brew install cirruslabs/cli/tart"
+      "fix": "install a release from https://github.com/cirruslabs/tart/releases"
     },
     {
       "name": "build:gc",

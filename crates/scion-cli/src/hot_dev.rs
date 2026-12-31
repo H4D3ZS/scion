@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use scion_core::hot::protocol::{DiagnosticKind, HotDiagnostic, HotMessage, ShaderLang, ShaderSource};
 
 use crate::android_package;
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::build_lock;
 use crate::devtools::{self, Client};
 use crate::lockfile;
@@ -443,7 +444,9 @@ impl GuestBuilder {
     fn build(&self) -> Result<Vec<u8>, (HotDiagnostic, String)> {
         let failed = |text: String| (HotDiagnostic::new(DiagnosticKind::Build, text), String::new());
         self.fit().map_err(failed)?;
-        let mut cmd = lockfile::cargo();
+        // The generated crate is Scion's own, and builds beside itself. Another is the project's.
+        let runner = self.locks.is_empty().then(|| ScionCargoRunner::detect(BuildKind::Wasm, self.manifest.parent().unwrap_or(Path::new("."))));
+        let mut cmd = runner.as_ref().map_or_else(lockfile::cargo, ScionCargoRunner::command);
         cmd.arg("build").arg("--manifest-path").arg(&self.manifest).args(["--lib", "--target", "wasm32-unknown-unknown", "--message-format=json-diagnostic-rendered-ansi"]);
         cmd.current_dir(self.manifest.parent().unwrap_or(Path::new(".")));
         if self.locks.is_empty() {
@@ -877,8 +880,10 @@ fn build_ios(project: &Project, opts: &HotDevOptions, target: &str, place: &str)
     let adapters = crate::xcode::adapters::prepare("scion dev", &project.root, &opts.package, crate::xcode::adapters::Target::new(target, false))?;
     lockfile::require_features(&project.root, &opts.package, &feature, target)?;
     say(&format!("Building {} for {place} ({feature}) ...", opts.package));
-    let _lock = build_lock::hold(&project.root, None, "scion dev")?;
-    let mut cargo = lockfile::cargo();
+    // Not into the project's own `target/`: what lies there can have come with the repository.
+    let runner = ScionCargoRunner::detect(BuildKind::Cross, &project.root);
+    let _lock = build_lock::hold(&project.root, Some(runner.target_dir()), "scion dev")?;
+    let mut cargo = runner.command();
     cargo
         .args([adapters.verb(), "--target", target, "-p", &opts.package, "--bin", &opts.package, "--features", &feature, "--message-format=json-diagnostic-rendered-ansi"])
         .current_dir(&project.root);

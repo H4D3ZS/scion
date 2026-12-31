@@ -415,7 +415,7 @@ splash_dark_background = "#101418"
 team_id = "ABCDE12345"
 signing_identity = "Apple Distribution: Example (ABCDE12345)"
 frameworks = ["StoreKit"]    # beyond the ones Scion links
-xcframeworks = ["vendor/Scan.xcframework"]
+xcframeworks = ["vendor/Scan.xcframework <sha256>"]
 
 [ship]
 guest = "lippie-wasm"        # optional

@@ -2115,9 +2115,9 @@ fn doctor_fix(name: &str) -> Option<&'static str> {
         "android:adb" => "sdkmanager \"platform-tools\"",
         "android:emulator" => "sdkmanager \"emulator\"",
         "android:ndk" => "sdkmanager \"ndk;30.0.16248370\"",
-        "release:cargo-audit" => "cargo install cargo-audit",
+        "release:cargo-audit" => crate::doctor::CARGO_AUDIT_FIX,
         "release:bundletool" => crate::bundletool::INSTALL,
-        "release:tart" => "brew install cirruslabs/cli/tart",
+        "release:tart" => crate::doctor::TART_FIX,
         "build:gc" => {
             "mkdir -p .cargo && printf '\\n[build.gc]\\nenabled = false\\n' >> .cargo/config.toml"
         }

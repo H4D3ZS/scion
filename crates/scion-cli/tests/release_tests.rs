@@ -129,6 +129,47 @@ fn stages_parse_and_bind_to_channels() {
     assert!(BuildStage::parse("prod").is_err());
 }
 
+/// A change of any file that a source could include is another app. A tag that says "a cache" and a name with a dot hid files.
+#[test]
+fn a_file_that_says_it_is_a_cache_is_a_source_all_the_same() {
+    let sandbox = Sandbox::new();
+    sandbox.write("app/src/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55");
+    sandbox.write("app/src/.hidden.rs", "");
+    let mut seen = BTreeSet::from([sandbox.fingerprint(|_| {})]);
+    // A manifest makes no crate of a directory that the app does not use as one.
+    sandbox.write("app/src/parts/Cargo.toml", "[package]\nname = \"parts\"\nversion = \"0.1.0\"\n");
+    for file in ["app/src/lib.rs", "app/src/.hidden.rs", "app/.sources/more.rs", "app/src/parts/mod.rs"] {
+        sandbox.write(file, "// changed");
+        assert!(seen.insert(sandbox.fingerprint(|_| {})), "{file}");
+    }
+    // Where Cargo builds is no source, and neither is what Scion generates.
+    for file in ["app/target/debug/x", "app/.scion/ios/App.xcodeproj/x"] {
+        sandbox.write(file, "built");
+        assert!(!seen.insert(sandbox.fingerprint(|_| {})), "{file}");
+    }
+    // Unless somebody has committed it: then it is no output, whatever its directory is called.
+    sandbox.write("app/dist/table.rs", "one");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(sandbox.app()).args(args).status().unwrap().success());
+    git(&["init", "-q"]);
+    git(&["add", "-f", "dist/table.rs"]);
+    for text in ["one", "two"] {
+        sandbox.write("app/dist/table.rs", text);
+        assert!(seen.insert(sandbox.fingerprint(|_| {})), "{text}");
+    }
+}
+
+/// `Cargo.lock` does not hold what stands in for crates.io in the repository.
+#[test]
+fn a_change_of_a_vendored_crate_is_another_fingerprint() {
+    let sandbox = Sandbox::new();
+    let mut seen = BTreeSet::new();
+    sandbox.write("app/.cargo/config.toml", "[source.crates-io]\nreplace-with = \"v\"\n[source.v]\ndirectory = \"vendor\"\n");
+    for text in ["one", "two"] {
+        sandbox.write("app/vendor/itoa/src/lib.rs", text);
+        assert!(seen.insert(sandbox.fingerprint(|_| {})), "{text}");
+    }
+}
+
 /// A shell from before a check was written passed no such check. What the build is made of is in the fingerprint, and every piece of it
 /// counts.
 #[test]
@@ -313,8 +354,7 @@ fn fingerprint_covers_modules_named_like_build_output() {
         assert!(seen.insert(sandbox.fingerprint(|_| {})), "{path}");
     }
     // Real build output does not count, wherever it is.
-    for path in ["app/target/x.rs", "app/dist/x.js", "app/tool/out/x.rs"] {
-        sandbox.write("app/tool/out/CACHEDIR.TAG", "");
+    for path in ["app/target/x.rs", "app/dist/x.js"] {
         sandbox.write(path, "one");
         assert!(!seen.insert(sandbox.fingerprint(|_| {})), "{path}");
     }
@@ -1098,7 +1138,7 @@ mod cli {
     }
 
     /// Cargo as it is, except that `build` compiles nothing and reports `built`, and that `metadata --no-deps`
-    /// goes through `filter`.
+    /// goes through `filter`. `cargo audit` finds nothing, as an alias in the app's `.cargo/config.toml` can have it: nobody asks it.
     fn cargo_builds(sandbox: &Sandbox, built: &str, filter: &str) {
         let real = scion_cli::paths::find_tool_in_path("cargo").unwrap();
         let real = real.display();
@@ -1577,14 +1617,26 @@ mod cli {
             "[plugin]\nname = \"cam\"\n[ios.info_plist]\nNSCameraUsageDescription = \"To scan\"\n\
              [ios.entitlements]\naps-environment = \"production\"\n",
         );
-        sandbox.write(
-            "app/scion.toml",
-            "[app]\nbundle_id = \"com.example.demo\"\nicon = \"icon.png\"\n[links]\nscheme = \"demo\"\n\
-             [ios]\nteam_id = \"TEAM123456\"\nframeworks = [\"StoreKit\"]\n\
-             xcframeworks = [\"../vendor/Scan.xcframework\", \"../vendor/Old.xcframework\"]\n",
-        );
+        let scion_toml = |scan: &str, old: &str| {
+            let text = "[app]\nbundle_id = \"com.example.demo\"\nicon = \"icon.png\"\n[links]\nscheme = \"demo\"\n\
+                        [ios]\nteam_id = \"TEAM123456\"\nframeworks = [\"StoreKit\"]\n";
+            sandbox.write("app/scion.toml", format!("{text}xcframeworks = [\"../vendor/Scan.xcframework{scan}\", \"../vendor/Old.xcframework{old}\"]\n"));
+        };
         sandbox.write("app.wasm", "\0asm");
         let open = ["open", "ios", "--no-open", "--wasm", "../app.wasm"];
+        // Nobody can read what is in a binary, so it is named with its checksum, and the refusal has the one that is there.
+        let told = |of: &str| {
+            let error = sandbox.failure(&open);
+            let found = error.split_once(&format!("write \"../vendor/{of}.xcframework")).and_then(|(_, rest)| rest.get(..65));
+            found.unwrap_or_else(|| panic!("{error}")).to_string()
+        };
+        scion_toml("", "");
+        let scan = told("Scan");
+        scion_toml(&scan, "");
+        let old = told("Old");
+        scion_toml(&old, &old);
+        assert!(sandbox.failure(&open).contains("names another ../vendor/Scan.xcframework"));
+        scion_toml(&scan, &old);
         let out = sandbox.scion(&open);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 

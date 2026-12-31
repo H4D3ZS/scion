@@ -114,6 +114,25 @@ fn no_cargo_that_scion_starts_can_change_a_lockfile() {
     assert_eq!(free_cargos("let c = Command::new(\"cargo\"); c.args([\"build\", \"--release\"])").len(), 1);
 }
 
+/// A `target/` that somebody has committed stands in for a locked crate: Cargo takes it for its own work. So what puts an app onto a
+/// phone is built where Scion builds.
+#[test]
+fn an_app_is_compiled_where_scion_builds() {
+    let code = code();
+    for file in ["hot_dev.rs", "ios_deploy.rs", "android_package.rs", "ship.rs", "dev.rs"] {
+        let (_, text) = code.iter().find(|(path, _)| path.ends_with(&format!("scion-cli/src/{file}"))).unwrap();
+        let elsewhere: Vec<_> = compiles_elsewhere(text);
+        assert!(text.contains("ScionCargoRunner") && elsewhere.is_empty(), "{file} compiles beside the app: {elsewhere:?}");
+    }
+    assert_eq!(compiles_elsewhere("let mut cmd = crate::lockfile::cargo();\ncmd.arg(\"build\")").len(), 1);
+}
+
+/// The plain Cargos of `text` that compile.
+fn compiles_elsewhere(text: &str) -> Vec<String> {
+    let after = text.split("lockfile::cargo();").skip(1).map(|rest| rest.chars().take(160).collect::<String>());
+    after.filter(|rest| ["\"build\"", "\"rustc\"", "\"run\""].iter().any(|word| rest.contains(word))).collect()
+}
+
 /// What the text says of numbers and versions is what the code has.
 #[test]
 fn the_tables_count_what_is_committed() {

@@ -167,11 +167,7 @@ impl ReleaseSettings {
                 "SCION_IOS_IDENTITY",
                 "ios.signing_identity",
             ),
-            xcframeworks: config
-                .list("ios.xcframeworks")
-                .iter()
-                .map(|path| absolute(&opts.project_root.join(path)))
-                .collect(),
+            xcframeworks: if opts.platform == ShipPlatform::Ios { held_xcframeworks(&opts.project_root, &config.list("ios.xcframeworks"))? } else { Vec::new() },
             frameworks: config.list("ios.frameworks"),
             has_guest: opts.wasm.is_some()
                 || opts.guest.is_some()
@@ -185,6 +181,25 @@ impl ReleaseSettings {
         opts.splash = opts.splash.or(app.splash);
         Ok(settings)
     }
+}
+
+/// The frameworks that `lines` of `[ios] xcframeworks` name, each `<path> <sha256>`. A binary gets into the app, and nobody can read it
+/// in a diff: it is the one that somebody wrote the digest of.
+fn held_xcframeworks(root: &Path, lines: &[String]) -> Result<Vec<PathBuf>, String> {
+    let held = |line: &String| {
+        let (path, sha256) = line.rsplit_once(' ').filter(|(_, digest)| digest.len() == 64).unwrap_or((line, ""));
+        let framework = absolute(&root.join(path));
+        if !framework.is_dir() {
+            return Err(format!("scion.toml: [ios] xcframeworks names {path}, which is not there"));
+        }
+        let found = crate::supply_chain::tree_sha256(&framework, &[".DS_Store"])?;
+        match sha256 {
+            "" => Err(format!("scion.toml: [ios] xcframeworks has {path} without a checksum. If it is the one you mean, write \"{path} {found}\"")),
+            _ if sha256 == found => Ok(framework),
+            _ => Err(format!("scion.toml: [ios] xcframeworks names another {path}: its checksum is {found}")),
+        }
+    };
+    lines.iter().map(held).collect()
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -1239,6 +1254,7 @@ pub(crate) fn audit_package(
     if is_bundle {
         match crate::bundletool::find() {
             Ok(tool) => {
+                found.audit.warnings.extend(tool.unpinned());
                 let work = unpacked.with_extension("apks");
                 let bundle = crate::aab::audit_bundle(
                     &tool,

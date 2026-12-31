@@ -14,6 +14,12 @@ use crate::paths::{
 use crate::ship::{ShipOptions, ShipPlatform, store_checks};
 use crate::toolchain::{ToolchainFacts, is_fork, toolchain_checks};
 
+/// The version that this repository is audited with, built with its own lockfile (`scripts/setup/versions.env`).
+pub(crate) const CARGO_AUDIT_FIX: &str = "cargo install --locked cargo-audit@0.22.2";
+
+/// Homebrew installs whatever is newest, so this names where the releases are.
+pub(crate) const TART_FIX: &str = "install a release from https://github.com/cirruslabs/tart/releases";
+
 /// Homebrew's own `openjdk` is not visible to `java_home`; the Temurin package is.
 pub(crate) const JDK_FIX: &str =
     "brew install --cask temurin@21 && export JAVA_HOME=$(/usr/libexec/java_home -v 21)";
@@ -516,7 +522,7 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
         fix: if cargo_audit.is_some() {
             None
         } else {
-            Some("cargo install cargo-audit".to_string())
+            Some(CARGO_AUDIT_FIX.to_string())
         },
     });
 
@@ -552,7 +558,7 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
         fix: if tart.is_some() {
             None
         } else {
-            Some("brew install cirruslabs/cli/tart".to_string())
+            Some(TART_FIX.to_string())
         },
     });
 

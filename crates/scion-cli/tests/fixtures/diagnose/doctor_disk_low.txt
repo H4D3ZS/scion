@@ -16,7 +16,7 @@ Scion Doctor (CARGO_TARGET_DIR=/work/scion/target)
   [OPT    ] release:bundletool           bundletool not installed (needed for --format aab)
             fix: brew install bundletool
   [OPT    ] release:tart                 tart not installed (optional: needed for --cloud macOS VM)
-            fix: brew install cirruslabs/cli/tart
+            fix: install a release from https://github.com/cirruslabs/tart/releases
   [OK     ] build:gc                     [build.gc] enabled = false — host builds cannot evict cross-target artifacts
   [OK     ] build:eviction               never built on this host: aarch64-apple-ios-sim
   [MISSING] build:disk                   9.9 GiB free, reserve 10.0 GiB

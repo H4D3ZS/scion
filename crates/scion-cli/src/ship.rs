@@ -1118,15 +1118,16 @@ pub fn run_cargo_audit(project_root: &Path, policy: AuditPolicy) -> CargoAuditRe
         }
     };
 
-    if find_tool_in_path("cargo-audit").is_none() {
-        return unrun("cargo-audit is not installed, so run `cargo install cargo-audit`".to_string());
-    }
+    let Some(tool) = find_tool_in_path("cargo-audit") else {
+        return unrun(format!("cargo-audit is not installed, so run `{}`", crate::doctor::CARGO_AUDIT_FIX));
+    };
     let lockfile = project_root.join("Cargo.lock");
     if !lockfile.is_file() {
         return unrun("Cargo.lock is not in the project root, so there is nothing to audit".to_string());
     }
 
-    let output = Command::new("cargo")
+    // The program itself: as `cargo audit` an alias in the app's .cargo/config.toml could stand for it.
+    let output = Command::new(tool)
         .args(["audit", "--json", "--file"])
         .arg(&lockfile)
         .current_dir(project_root)
@@ -2696,7 +2697,7 @@ fn execute_tart_cloud_build(
 ) -> Result<ShipReport, String> {
     if find_tool_in_path("tart").is_none() {
         return Err(
-            "tart is not installed; install with `brew install cirruslabs/cli/tart` for `--cloud` macOS builds"
+            "tart is not installed; install it from https://github.com/cirruslabs/tart/releases for `--cloud` macOS builds"
                 .to_string(),
         );
     }
@@ -2855,6 +2856,9 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
         AndroidFormat::Aab if !adapters.needs_gradle() => Some(crate::bundletool::find()?),
         _ => None,
     };
+    if let Some(said) = bundletool.as_ref().map(|tool| tool.allowed(preflight.policy.blocks())).transpose()?.flatten() {
+        eprintln!("[scion ship] {said}");
+    }
     let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
 
     let runner_dex = crate::android_package::runner_dex(&opts.project_root)?;

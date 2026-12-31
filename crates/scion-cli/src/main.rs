@@ -62,6 +62,14 @@ fn dispatch() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    if let Err(err) = look_at_the_repository(&args) {
+        if args[0] == "verify" {
+            println!("{}", serde_json::json!({ "passed": false, "error": err }));
+        }
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+
     if args[0] == "storage" && args.get(1).is_some_and(|sub| sub == "guard") {
         // Its exit code is that of the command it runs.
         return ExitCode::from(u8::try_from(scion_cli::storage::guard::run(&args[2..])).unwrap_or(1));
@@ -146,6 +154,21 @@ fn dispatch() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Before a command starts the first Cargo in an app: a file there can name the Cargo.
+fn look_at_the_repository(args: &[String]) -> Result<(), String> {
+    let builds = ["ai", "bench", "build", "check", "deploy", "dev", "go", "lock", "mcp", "open", "ota", "plugin", "run", "ship", "verify", "web"];
+    if !builds.contains(&args[0].as_str()) {
+        return Ok(());
+    }
+    let named = flag_value(args, "--dir").or_else(|| flag_value(args, "--root")).map(PathBuf::from);
+    let path = args.get(1).filter(|path| args[0] == "check" && !path.starts_with('-')).map(PathBuf::from);
+    let root = named.or(path).unwrap_or_else(|| PathBuf::from("."));
+    for note in scion_cli::repository::look(&root)?.notes {
+        eprintln!("[scion {}] {note}", args[0]);
+    }
+    Ok(())
 }
 
 /// Refuses options that the command would ignore, and a password among them before anything repeats it.

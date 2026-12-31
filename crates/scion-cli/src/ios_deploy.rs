@@ -1155,7 +1155,8 @@ pub fn build_ios_app_bundle(
     if let Some(features) = features {
         crate::lockfile::require_features(&root, &app, features, "aarch64-apple-ios")?;
     }
-    let mut cmd = crate::lockfile::cargo();
+    let runner = crate::build_cache::ScionCargoRunner::detect(crate::build_cache::BuildKind::Cross, &root);
+    let mut cmd = runner.command();
     cmd.args([
         adapters.verb(),
         "--target",
@@ -1186,7 +1187,7 @@ pub fn build_ios_app_bundle(
     }
     adapters.finish(&mut cmd, &app);
 
-    let lock = crate::build_lock::hold(Path::new("."), None, "scion deploy --ios")?;
+    let lock = crate::build_lock::hold(Path::new("."), Some(runner.target_dir()), "scion deploy --ios")?;
     let output = crate::build_lock::output(&mut cmd)
         .map_err(|e| format!("failed to invoke cargo build for aarch64-apple-ios: {e}"))?;
     if !output.status.success() {

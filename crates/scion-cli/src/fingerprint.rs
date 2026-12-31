@@ -226,9 +226,14 @@ pub fn collect_inputs(
     }
 
     if coverage == SourceCoverage::Always || !settings.has_guest {
+        let output = crate::toolchain::reported_target_dir(root);
         for (name, dir) in &crates {
-            add_files(&mut inputs, name, dir, dir);
+            add_files(&mut inputs, name, dir, dir, &crates, output.as_deref());
         }
+    }
+    // What stands in for crates.io in this repository. Cargo.lock does not hold it.
+    for dir in crate::repository::look(root)?.vendored {
+        inputs.add(format!("vendored:{}", dir.display()), sha256_path_recursive(&dir)?);
     }
     // What the native packages were resolved to. An app that is a member of a workspace can have them at the root, which
     // is no crate of its own.
@@ -273,37 +278,55 @@ fn signing_identity(opts: &ShipOptions, settings: &ReleaseSettings) -> Result<St
     })
 }
 
-/// Build output, what shipping itself writes and the settings, which are an input of their own, at the
-/// top of a crate. Deeper down these are ordinary names, such as that of a `target` module.
-const NOT_SOURCES: [&str; 5] = ["target", "dist", "scion-abi.lock", "Cargo.lock", "scion.toml"];
+/// Files at the top of a crate that are inputs of their own, or none. Deeper down these are ordinary names.
+const NOT_SOURCES: [&str; 3] = ["scion-abi.lock", "Cargo.lock", "scion.toml"];
 
-fn add_files(inputs: &mut FingerprintInputs, label: &str, root: &Path, dir: &Path) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.')
-            || name == "node_modules"
-            || (dir == root && NOT_SOURCES.contains(&name.as_ref())) {
+/// Adds every file in `dir` of the crate at `root`. Whatever is left out could be included by a source, and a change of it would
+/// ship an old package, so little is: the crates in `crates`, which are inputs of their own, `output`, where Cargo builds, and what
+/// was built or generated, as far as Git has nothing of it.
+fn add_files(inputs: &mut FingerprintInputs, label: &str, root: &Path, dir: &Path, crates: &BTreeMap<String, PathBuf>, output: Option<&Path>) {
+    let mut add = |path: &Path| {
+        if path.is_file()
+            && let Ok(digest) = sha256_file(path)
+        {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            inputs.add(format!("source:{label}:{}", relative.display()), digest);
+        }
+    };
+    let (mut pending, mut seen) = (vec![dir.to_path_buf()], BTreeSet::new());
+    while let Some(dir) = pending.pop() {
+        // A link can lead to a directory, also to one above it.
+        if !dir.canonicalize().is_ok_and(|real| seen.insert(real)) {
             continue;
         }
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_dir() {
-            // A nested crate is an input of its own if the app uses it. Cargo tags its build output.
-            if !path.join("Cargo.toml").is_file() && !path.join("CACHEDIR.TAG").is_file() {
-                add_files(inputs, label, root, &path);
+        let of_a_crate = dir.join("Cargo.toml").is_file();
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let (name, path) = (entry.file_name(), entry.path());
+            let name = name.to_string_lossy();
+            if [".git", ".DS_Store"].contains(&name.as_ref()) || (dir == root && NOT_SOURCES.contains(&name.as_ref())) {
+                continue;
             }
-        } else if path.is_file()
-            && let Ok(digest) = sha256_file(&path)
-        {
-            let relative = path.strip_prefix(root).unwrap_or(&path);
-            inputs.add(format!("source:{label}:{}", relative.display()), digest);
+            let generated = [".scion", "node_modules"].contains(&name.as_ref()) || (of_a_crate && ["target", "dist"].contains(&name.as_ref()));
+            if !path.is_dir() {
+                add(&path);
+            } else if generated || output == Some(&path) {
+                in_git(&path).iter().for_each(|file| add(file));
+            } else if !crates.values().any(|other| *other == path) {
+                pending.push(path);
+            }
         }
     }
 }
 
+/// The files below `dir` that are in Git.
+fn in_git(dir: &Path) -> Vec<PathBuf> {
+    let listed = Command::new("git").arg("-C").arg(dir).args(["ls-files", "-z"]).output();
+    let listed = listed.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+    listed.split('\0').filter(|file| !file.is_empty()).map(|file| dir.join(file)).collect()
+}
+
 /// The nearest directory from `root` up whose manifest has a `[workspace]`, or `root` itself.
-fn workspace_root(root: &Path) -> PathBuf {
+pub(crate) fn workspace_root(root: &Path) -> PathBuf {
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     root.ancestors()
         .find(|dir| {
