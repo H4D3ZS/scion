@@ -153,7 +153,9 @@ asked() {
 cd "$root" || exit 2
 export ANDROID_SERIAL=$serial
 # With `--dir`: the name of the app, its plugins and its locked libraries are in its own directory.
-cargo run -q -p scion-cli --bin scion -- dev --once --platform android --dir examples/plugin-tour --package plugin-tour || exit 2
+# With APK, a package that was built before is installed and nothing is compiled.
+if [ -n "${APK:-}" ]; then on install -r "$APK" || exit 2
+else cargo run -q -p scion-cli --bin scion -- dev --once --platform android --dir examples/plugin-tour --package plugin-tour || exit 2; fi
 [ -n "$(sh "pm path $app")" ] || { echo "$app was not installed on $serial"; exit 2; }
 for part in $parts; do
   echo "--- $part"; "$part" || true; said >"$out/$part.log"
