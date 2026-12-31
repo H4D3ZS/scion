@@ -2,10 +2,13 @@
 //! browser asks the page it runs in ([`HostDisk`]). Everything above this line is the same code on all
 //! of them, so a damaged save is treated the same way everywhere.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 /// The few things storage asks of a disk.
 ///
@@ -63,13 +66,20 @@ impl Disk for Files {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
+        clear_old_parts(path);
+        // A name of its own: with one for all, two that write the same file would write into each other's.
+        static PARTS: AtomicU64 = AtomicU64::new(0);
         let mut part = path.as_os_str().to_owned();
-        part.push(".part");
-        let mut file = fs::File::create(&part)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&part, path)
+        part.push(format!(".{}-{}.part", std::process::id(), PARTS.fetch_add(1, Ordering::Relaxed)));
+        let written = fs::File::create_new(&part).and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        });
+        let moved = written.and_then(|()| fs::rename(&part, path));
+        if moved.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        moved
     }
 
     fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -99,6 +109,26 @@ impl Disk for Files {
             names.extend(entry?.file_name().into_string());
         }
         Ok(names)
+    }
+}
+
+/// Deletes the `.part` files that a process left when it was ended in the middle of a write, once for each file. One that
+/// is less than an hour old may be of another process that writes now.
+fn clear_old_parts(path: &Path) {
+    static CLEARED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    if !CLEARED.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_owned()) {
+        return;
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|name| name.to_str())) else { return };
+    let is_old = |entry: &fs::DirEntry| {
+        let changed = entry.metadata().and_then(|data| data.modified()).ok();
+        changed.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(3600))
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let is_part = entry.file_name().to_str().is_some_and(|other| other.starts_with(name) && other.ends_with(".part"));
+        if is_part && is_old(&entry) {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -42,11 +43,20 @@ fn relaunched(dir: &Path, route: Route) -> (Harness, Store, App) {
     (h, store, app)
 }
 
-/// A directory where the store's temporary file goes, so every write fails until it is removed.
-fn jam(dir: &Path) -> PathBuf {
-    let part = dir.join("scion-kv.json.part");
-    fs::create_dir(&part).unwrap();
-    part
+/// A folder in which nothing can be made while this lives, so every write fails.
+struct Jammed(PathBuf);
+
+impl Jammed {
+    fn new(dir: &Path) -> Self {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        Self(dir.to_owned())
+    }
+}
+
+impl Drop for Jammed {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
 }
 
 /// What the toast on the screen says, if there is one.
@@ -68,12 +78,12 @@ fn a_change_the_disk_took_is_confirmed() {
 #[test]
 fn a_change_the_disk_refused_is_not_called_saved() {
     let (dir, mut h, _store, _app) = launched("refused", Route::City(1));
-    let part = jam(&dir);
+    let jammed = Jammed::new(&dir);
     assert!(h.tap("Save Lisbon", A11yRole::Button));
     assert_eq!(toast(&h).as_deref(), Some("Your last change is not saved"));
 
     // Once the disk takes it, so does the confirmation.
-    fs::remove_dir(part).unwrap();
+    drop(jammed);
     assert!(h.tap("Dismiss notification", A11yRole::Button));
     assert!(h.tap("Remove Lisbon from saved", A11yRole::Button));
     assert_eq!(toast(&h).as_deref(), Some("Lisbon removed"));
@@ -98,7 +108,7 @@ fn no_screen_claims_a_save_the_disk_refused() {
     ];
     for (name, route, drive) in cases {
         let (dir, mut h, _store, _app) = launched(name, route);
-        jam(&dir);
+        let _jammed = Jammed::new(&dir);
         assert!(drive(&mut h), "{name}: the screen could not be driven: {:?}", h.texts());
         assert_eq!(toast(&h).as_deref(), Some("Your last change is not saved"), "{name}");
     }

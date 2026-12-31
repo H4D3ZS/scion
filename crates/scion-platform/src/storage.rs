@@ -6,9 +6,11 @@
 //! the app data directory. It is 100% Safe Rust and host-testable via [`kv_at`]. In a browser the page
 //! keeps the file ([`disk`]).
 
-use std::collections::HashMap;
+#[cfg(any(feature = "sqlite", feature = "sdk-sqlite"))]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -110,14 +112,31 @@ impl KvStore {
         }
     }
 
+    /// Everything that reads this file and writes it again does it under this lock: two threads that did it side by side
+    /// would each write what they had read, and the one that is done first would be gone though it was told that it is
+    /// saved.
+    fn lock(&self) -> Arc<Mutex<()>> {
+        static FILES: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+        let path = self.map_path();
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only the ones somebody holds.
+        files.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(files.entry(path).or_default())
+    }
+
     fn save(&self, map: &HashMap<String, serde_json::Value>) -> Result<(), StorageError> {
         Ok(self.disk.replace(&self.map_path(), &serde_json::to_vec(map)?)?)
     }
 
     /// Stores `value` under `key`, serialized as JSON.
     pub fn set<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StorageError> {
+        // The value first: what serializes it may use this store.
+        let value = serde_json::to_value(value)?;
+        let file = self.lock();
+        let _turn = file.lock().unwrap_or_else(PoisonError::into_inner);
         let mut map = self.load()?;
-        map.insert(key.to_string(), serde_json::to_value(value)?);
+        map.insert(key.to_string(), value);
         self.save(&map)
     }
 
@@ -132,6 +151,8 @@ impl KvStore {
 
     /// Removes `key` if present.
     pub fn remove(&self, key: &str) -> Result<(), StorageError> {
+        let file = self.lock();
+        let _turn = file.lock().unwrap_or_else(PoisonError::into_inner);
         let mut map = self.load()?;
         if map.remove(key).is_some() {
             self.save(&map)?;
@@ -172,6 +193,10 @@ pub fn open_db(name: &str, migrations: &[&str]) -> Result<rusqlite::Connection, 
     Ok(conn)
 }
 
+/// A row that points to nothing: its table, its number, and the table and the key it points with.
+#[cfg(any(feature = "sqlite", feature = "sdk-sqlite"))]
+type PointsToNothing = (String, Option<i64>, String, i64);
+
 /// Brings `conn` to version `migrations.len()`, each step whole or not at all: a process can end between a step and
 /// the note that it was made, and `ALTER TABLE` cannot be made twice.
 ///
@@ -192,14 +217,14 @@ pub(crate) fn migrate(conn: &rusqlite::Connection, migrations: &[&str]) -> rusql
     }
     let enforced = number_of("PRAGMA foreign_keys")? != 0;
     conn.pragma_update(None, "foreign_keys", false)?;
-    let lost = || -> rusqlite::Result<usize> {
+    let lost = || -> rusqlite::Result<BTreeSet<PointsToNothing>> {
         let mut check = conn.prepare("PRAGMA foreign_key_check")?;
-        let mut rows = check.query([])?;
-        let mut lost = 0;
-        while rows.next()?.is_some() {
-            lost += 1;
-        }
-        Ok(lost)
+        let rows = check.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        rows.collect()
+    };
+    let is_there = |table: &str| {
+        conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |row| row.get::<_, i64>(0))
+            .map(|tables| tables > 0)
     };
     let steps = || {
         for (number, migration) in (found.max(0) + 1..).zip(migrations.iter().skip(made)) {
@@ -208,9 +233,14 @@ pub(crate) fn migrate(conn: &rusqlite::Connection, migrations: &[&str]) -> rusql
             if number_of("PRAGMA user_version")? < number {
                 let before = lost()?;
                 step.execute_batch(migration)?;
-                let after = lost()?;
-                if after > before {
-                    return refuse(format!("step {number} leaves {} rows that point to nothing", after - before));
+                let new = lost()?.difference(&before).count();
+                // One that was wrong before and is in a table with another name now is no new one.
+                let mut renamed = 0;
+                for (table, ..) in &before {
+                    renamed += usize::from(!is_there(table)?);
+                }
+                if new > renamed {
+                    return refuse(format!("step {number} leaves {new} rows that point to nothing"));
                 }
                 step.pragma_update(None, "user_version", number)?;
             }

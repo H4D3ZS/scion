@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -283,20 +284,34 @@ fn a_recovery_that_cannot_be_written_leaves_the_original_in_its_place() {
     assert_eq!(again.traveller().name, "After");
 }
 
+/// A folder in which nothing can be made while this lives, so every write fails.
+struct Jammed(PathBuf);
+
+impl Jammed {
+    fn new(dir: &Path) -> Self {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        Self(dir.to_owned())
+    }
+}
+
+impl Drop for Jammed {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
 #[test]
 fn a_write_that_fails_half_way_leaves_the_last_good_save() {
     let dir = dir("half");
     a_used_atlas(&dir);
     let good = fs::read(save_file(&dir)).unwrap();
     let (_rt, store) = launch(&dir);
-    // A directory where the temporary file goes: the write fails before the rename.
-    let part = dir.join("scion-kv.json.part");
-    fs::create_dir(&part).unwrap();
+    let jammed = Jammed::new(&dir);
     store.update_traveller(|me| me.name = "Kept In Memory".into());
     assert!(matches!(store.storage_fault(), Some(StorageFault::NotSaved { .. })));
     assert_eq!(fs::read(save_file(&dir)).unwrap(), good);
 
-    fs::remove_dir(&part).unwrap();
+    drop(jammed);
     store.remember_search("coast");
     let (_rt, again) = launch(&dir);
     assert_eq!(again.traveller().name, "Kept In Memory", "the change that failed was dropped");

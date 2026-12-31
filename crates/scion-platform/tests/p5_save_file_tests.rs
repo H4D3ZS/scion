@@ -240,3 +240,50 @@ fn a_number_is_read_back_as_it_was_written() {
     file.save(&places).unwrap();
     assert_eq!(open(&dir).load(), Loaded::Found(places));
 }
+
+/// A task writes settings while a screen saves its document. Both are in one file, and `Ok` means that it is there.
+#[test]
+fn two_threads_that_write_one_file_lose_nothing() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = dir("threads");
+    let file = open(&dir);
+    assert_eq!(file.load::<Vec<u32>>(), Loaded::Missing);
+    let is_over = Arc::new(AtomicBool::new(false));
+    let writers: Vec<_> = ["one", "two"]
+        .map(|key| {
+            let (dir, is_over) = (dir.to_path_buf(), Arc::clone(&is_over));
+            std::thread::spawn(move || {
+                let mut last = 0_u32;
+                while !is_over.load(Ordering::SeqCst) {
+                    last += 1;
+                    kv_at(&*dir).set(key, &last).unwrap();
+                }
+                (key, last)
+            })
+        })
+        .into();
+    for n in 0..100_u32 {
+        file.save(&vec![n]).unwrap();
+        assert_eq!(open(&dir).load(), Loaded::Found(vec![n]), "save {n} said that it is there");
+    }
+    is_over.store(true, Ordering::SeqCst);
+    for writer in writers {
+        let (key, last) = writer.join().unwrap();
+        assert!(last > 0);
+        assert_eq!(kv_at(&*dir).get::<u32>(key).unwrap(), Some(last), "the last setting {key} is there as well");
+    }
+    let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+/// Somebody saves without having looked. What is there may be years of work.
+#[test]
+fn a_document_that_nobody_has_read_is_not_written_over() {
+    let dir = dir("unread");
+    open(&dir).save(&vec![1u32]).unwrap();
+    let blind = open(&dir);
+    assert_eq!(blind.save(&vec![2u32]), Err(StorageFault::ChangedElsewhere));
+    assert_eq!(blind.load(), Loaded::Found(vec![1u32]));
+    blind.save(&vec![2u32]).unwrap();
+}

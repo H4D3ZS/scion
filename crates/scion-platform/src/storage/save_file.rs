@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -221,6 +221,9 @@ impl SaveFile {
 
     /// Reads the document. One that cannot be read is copied beside itself before this returns.
     pub fn load<T: DeserializeOwned>(&self) -> Loaded<T> {
+        // A setting that is written on another thread meanwhile is not copied half.
+        let file = self.kv.lock();
+        let _turn = file.lock().unwrap_or_else(PoisonError::into_inner);
         // Read once, so that what is judged, what is given back and what a save is compared with are the same.
         let mut map = match self.kv.load() {
             Ok(map) => map,
@@ -256,8 +259,8 @@ impl SaveFile {
     /// # Errors
     ///
     /// [`StorageFault::NotSaved`] when the disk refused, [`StorageFault::Locked`] when writing would destroy a save
-    /// nobody has read, and [`StorageFault::ChangedElsewhere`] when another handle saved since this one read. The disk
-    /// holds what it held before.
+    /// nobody has read, and [`StorageFault::ChangedElsewhere`] when another handle saved since this one read, or when this
+    /// one has never read what is there. The disk holds what it held before. Read again, and save then.
     pub fn save<T: Serialize>(&self, document: &T) -> Result<(), StorageFault> {
         let start_over = match &*self.access.borrow() {
             Access::Locked(fault) => return Err(fault.clone()),
@@ -265,9 +268,14 @@ impl SaveFile {
             Access::Open => false,
         };
         let not_saved = |e: StorageError| StorageFault::NotSaved { reason: e.to_string() };
+        // First, and outside of the lock: what serializes it may read a setting.
+        let document = serde_json::to_value(document).map_err(|e| not_saved(e.into()))?;
+        let file = self.kv.lock();
+        let _turn = file.lock().unwrap_or_else(PoisonError::into_inner);
         if start_over {
+            let written = fingerprint(Some(&document));
             self.replace_file(document).map_err(not_saved)?;
-            self.seen.set(serde_json::to_value(document).ok().map(|document| fingerprint(Some(&document))));
+            self.seen.set(Some(written));
         } else if !self.replace_document(document).map_err(not_saved)? {
             return Err(StorageFault::ChangedElsewhere);
         }
@@ -288,12 +296,13 @@ impl SaveFile {
     /// The document and its version in one write: a process that ended between two would leave a new document that
     /// says it is an old one, and the next start would upgrade it once more. `false`, with nothing written, when the
     /// document is no longer the one this handle saw.
-    fn replace_document<T: Serialize>(&self, document: &T) -> Result<bool, StorageError> {
+    fn replace_document(&self, document: Value) -> Result<bool, StorageError> {
         let mut map = self.kv.load()?;
-        if self.seen.get().is_some_and(|seen| seen != fingerprint(map.get(self.key))) {
+        // One that nobody has read is not the one this handle saw either.
+        let nothing = fingerprint(None);
+        if self.seen.get().unwrap_or(nothing) != fingerprint(map.get(self.key)) {
             return Ok(false);
         }
-        let document = serde_json::to_value(document)?;
         let written = fingerprint(Some(&document));
         map.insert(self.key.to_owned(), document);
         map.insert(self.version_key.to_owned(), serde_json::to_value(self.version)?);
@@ -305,11 +314,11 @@ impl SaveFile {
     /// Replaces a file `scion::storage` will not touch because it cannot read it. The new one is
     /// finished in a directory of its own and moved over in one step, so there is never a moment
     /// with nothing there, which the next launch would take for a first one.
-    fn replace_file<T: Serialize>(&self, document: &T) -> Result<(), StorageError> {
+    fn replace_file(&self, document: Value) -> Result<(), StorageError> {
         let staging = self.dir.join(format!("{FILE}.fresh"));
         // One write with both, so that what an earlier attempt left there is replaced as well.
         let map = HashMap::from([
-            (self.key.to_owned(), serde_json::to_value(document)?),
+            (self.key.to_owned(), document),
             (self.version_key.to_owned(), serde_json::to_value(self.version)?),
         ]);
         KvStore::on(Arc::clone(&self.disk), staging.clone()).save(&map)?;
