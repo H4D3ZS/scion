@@ -38,6 +38,8 @@ pub struct App {
     pub compare: Signal<(u32, u32)>,
     /// Which list a place is being filed into, if the sheet is open.
     pub filing: Signal<Option<PlaceRef>>,
+    /// The city a journey is being planned in, for the form that opens over its page.
+    pub planning_in: Signal<Option<u32>>,
 }
 
 /// A place as two numbers, for saved state.

@@ -123,7 +123,10 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
                     map_card(cx, app, id, &on_map);
                     button(cx, "Plan a journey here", ButtonVariant::Secondary, theme)
                         .width(Dimension::Percent(100.0))
-                        .on_tap(move || router.present(Route::JourneyForm(None)));
+                        .on_tap(move || {
+                            app.planning_in.set(Some(id));
+                            router.present(Route::JourneyForm(None));
+                        });
                 },
             );
             if let Some(country) = country {
@@ -171,7 +174,7 @@ pub fn attraction(cx: &mut UiContext<'_>, app: App, id: u32) {
                         ("clock", "Allow", duration(sight.minutes)),
                         ("ticket", "Entry", entry_price(sight.price, &unit)),
                     ]);
-                    key_value_row(cx, "Open", sight.hours.clone(), false, theme);
+                    key_value_row(cx, "Open", crate::format::hours(&sight.hours), false, theme);
                     tip(cx, sight.tip.clone(), theme);
                     button(cx, "Add to a list", ButtonVariant::Secondary, theme)
                         .width(Dimension::Percent(100.0))

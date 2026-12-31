@@ -13,8 +13,10 @@ use scion::storage::{self, Loaded, SaveFile, StorageFault};
 
 use crate::data::{
     Alert, Appearance, Atlas, Attraction, City, Collection, Country, Day, Document, Journey, JourneyDay,
-    PlaceKind, PlaceRef, TravelList, Traveller, Units, generate,
+    PlaceKind, PlaceRef, Stop, TravelList, Traveller, Units, generate,
 };
+use crate::domain::hours::{A_DAY, Hours, Shut};
+use crate::domain::trip::{Plan, Taken, When};
 use crate::domain::{discovery, saved as places, trip};
 
 mod saved;
@@ -38,7 +40,7 @@ pub struct Store {
     atlas: Signal<Rc<Atlas>>,
     /// Counts the changes, so a screen can be keyed on "the atlas moved" without reading it all.
     revision: Signal<u64>,
-    /// Today, fixed at launch so a countdown does not change date under the traveller.
+    /// Today. At midnight the screens are built again, over a store with the next day.
     pub today: Day,
     /// Where to save. `None` is no file at all.
     file: Signal<Option<Rc<SaveFile>>>,
@@ -438,6 +440,15 @@ impl Store {
         });
     }
 
+    /// Puts a place back into a list, where it was.
+    pub fn put_back_in_list(self, id: u32, place: PlaceRef, at: usize) {
+        self.update(move |a| {
+            if let Some(list) = a.lists.iter_mut().find(|l| l.id == id) {
+                places::put_back(list, place, at);
+            }
+        });
+    }
+
     /// Moves one place of a list up or down by one.
     pub fn move_in_list(self, id: u32, from: usize, delta: i32) {
         self.update(move |a| {
@@ -449,12 +460,18 @@ impl Store {
 
     // -- journeys ----------------------------------------------------------------------------
 
-    /// Every journey, soonest first.
+    /// Every journey: the one that is on, then the next ones, then those that are over.
     #[must_use]
     pub fn journeys(self) -> Vec<Journey> {
         let mut out = self.with(|a| a.journeys.clone());
-        out.sort_by_key(|j| j.start.epoch_day());
+        trip::in_order(&mut out, self.today);
         out
+    }
+
+    /// Where a journey is in time.
+    #[must_use]
+    pub fn when(self, journey: &Journey) -> When {
+        trip::when(journey, self.today)
     }
 
     /// One journey.
@@ -469,10 +486,10 @@ impl Store {
         self.today.days_until(journey.start)
     }
 
-    /// The next journey that has not started yet.
+    /// The journey that is on, or the next one.
     #[must_use]
     pub fn next_journey(self) -> Option<Journey> {
-        self.journeys().into_iter().find(|j| self.days_until(j) >= 0)
+        self.journeys().into_iter().find(|j| !matches!(self.when(j), When::Over(_)))
     }
 
     /// Starts a journey and hands back its id.
@@ -480,6 +497,13 @@ impl Store {
         let name = name.into();
         let mut id = 0;
         self.update(|a| id = trip::begin(a, name, start, travellers, budget));
+        id
+    }
+
+    /// Starts the journey that a form describes, and hands back its id.
+    pub fn plan_journey(self, plan: Plan) -> u32 {
+        let mut id = 0;
+        self.update(|a| id = trip::begin_as(a, plan));
         id
     }
 
@@ -537,19 +561,47 @@ impl Store {
         sight.map_or(60, |sight| sight.minutes)
     }
 
-    /// The first time of a day at which `length` minutes are free.
+    /// The hours a place keeps, where it keeps any.
     #[must_use]
-    pub fn first_free(self, journey: u32, day: usize, length: u32) -> u32 {
-        self.journey_day(journey, day).map_or(9 * 60, |day| trip::first_free(&day, length, |place| self.length_of(place)))
+    pub fn hours_of(self, place: PlaceRef) -> Option<Hours> {
+        let sight = (place.kind == PlaceKind::Attraction).then(|| self.attraction(place.id)).flatten();
+        sight.and_then(|sight| Hours::read(&sight.hours))
+    }
+
+    /// Why a stop at `place` does not fit into its hours, on that day from minute `at` on.
+    #[must_use]
+    pub fn shut_at(self, journey: u32, day: usize, place: PlaceRef, at: u32) -> Option<Shut> {
+        let date = self.journey_day(journey, day)?.date;
+        self.hours_of(place)?.shut(date, at, self.length_of(place))
+    }
+
+    /// The first time of a day at which there is time for `place`, and it is open.
+    #[must_use]
+    pub fn first_free(self, journey: u32, day: usize, place: Option<PlaceRef>) -> u32 {
+        let (length, hours) = place.map_or((60, None), |place| (self.length_of(place), self.hours_of(place)));
+        self.journey(journey).map_or(9 * 60, |journey| trip::first_free(&journey, day, length, hours, |place| self.length_of(place)))
     }
 
     /// What is planned already for some of the time from `at` on: its name, and when it begins and ends. `except` is the stop that
     /// moves.
     #[must_use]
     pub fn in_the_way(self, journey: u32, day: usize, at: u32, length: u32, except: Option<u32>) -> Option<(String, u32, u32)> {
-        let day = self.journey_day(journey, day)?;
-        let stop = trip::in_the_way(&day, at, length, except, |place| self.length_of(place))?;
-        Some((self.describe(stop.place).0, stop.at_minute, stop.at_minute + self.length_of(stop.place)))
+        let journey = self.journey(journey)?;
+        let taken = trip::in_the_way(&journey, day, at, length, except, |place| self.length_of(place))?;
+        Some(self.named(taken))
+    }
+
+    /// What is not over yet when a stop begins: its name, and when it begins and ends.
+    #[must_use]
+    pub fn not_over_at(self, journey: u32, day: usize, stop: &Stop) -> Option<(String, u32, u32)> {
+        let journey = self.journey(journey)?;
+        trip::not_over_at(&journey, day, stop, |place| self.length_of(place)).map(|taken| self.named(taken))
+    }
+
+    /// Something that is planned, by its name and by the clock. Before midnight and after it are times of day like any other.
+    fn named(self, taken: Taken) -> (String, u32, u32) {
+        let on_the_clock = |minute: i32| minute.rem_euclid(A_DAY as i32) as u32;
+        (self.describe(taken.place).0, on_the_clock(taken.from), on_the_clock(taken.until))
     }
 
     /// Takes a stop off a day.
@@ -570,6 +622,15 @@ impl Store {
         });
     }
 
+    /// Has a stop begin at another time of its day.
+    pub fn time_stop(self, journey: u32, day: usize, stop: u32, at_minute: u32) {
+        self.update_journey(journey, move |j| {
+            if let Some(day) = j.days.get_mut(day) {
+                trip::set_time(day, stop, at_minute);
+            }
+        });
+    }
+
     /// Writes a note against a stop.
     pub fn note_stop(self, journey: u32, day: usize, stop: u32, note: impl Into<String>) {
         let note = note.into();
@@ -583,6 +644,27 @@ impl Store {
     /// Adds a day to the end of a journey, in the city its last day ends in.
     pub fn add_day(self, journey: u32) {
         self.update_journey(journey, trip::add_day);
+    }
+
+    /// Says where a day is.
+    pub fn set_day_city(self, journey: u32, index: usize, city: u32) {
+        self.update_journey(journey, move |j| {
+            if let Some(day) = j.days.get_mut(index) {
+                day.city = city;
+            }
+        });
+    }
+
+    /// Takes a day out of a journey, and the days after it come one earlier. What it hands back can be put back.
+    pub fn remove_day(self, journey: u32, index: usize) -> Option<JourneyDay> {
+        let mut gone = None;
+        self.update_journey(journey, |j| gone = trip::remove_day(j, index));
+        gone
+    }
+
+    /// Puts a day back where it was.
+    pub fn put_day_back(self, journey: u32, index: usize, day: JourneyDay) {
+        self.update_journey(journey, move |j| trip::put_day_back(j, index, day));
     }
 
     /// Ticks or unticks one item of a journey's packing list.

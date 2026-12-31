@@ -39,6 +39,13 @@ pub fn file(list: &mut TravelList, place: PlaceRef) -> bool {
     fresh
 }
 
+/// Puts `place` back at `at`, where it was taken from by mistake.
+pub fn put_back(list: &mut TravelList, place: PlaceRef, at: usize) {
+    if !list.places.contains(&place) {
+        list.places.insert(at.min(list.places.len()), place);
+    }
+}
+
 /// Moves the place at `from` by one, up for a negative `delta` and down for a positive one. A move
 /// off either end does nothing.
 pub fn shift(list: &mut TravelList, from: usize, delta: i32) {
@@ -71,6 +78,21 @@ mod tests {
         assert_eq!(saved, [TOWER], "it took the wrong one");
         assert!(toggle(&mut saved, LAGOS));
         assert_eq!(saved, [TOWER, LAGOS], "saved again goes to the end");
+    }
+
+    #[test]
+    fn what_is_put_back_is_where_it_was() {
+        let whole = list(&[LAGOS, CUSCO, JAPAN]);
+        for at in 0..3 {
+            let mut now = whole.clone();
+            let gone = now.places.remove(at);
+            put_back(&mut now, gone, at);
+            put_back(&mut now, gone, 0);
+            assert_eq!(now, whole);
+        }
+        let mut empty = list(&[]);
+        put_back(&mut empty, JAPAN, 2);
+        assert_eq!(empty.places, [JAPAN], "the others have gone since");
     }
 
     #[test]

@@ -135,7 +135,7 @@ pub fn search(atlas: &Atlas, query: &str, filter: &Filter) -> Found {
 #[must_use]
 pub fn stop_candidates(atlas: &Atlas, query: &str) -> Vec<PlaceRef> {
     if query.trim().is_empty() {
-        return atlas.saved.clone();
+        return atlas.saved.iter().filter(|place| place.kind != PlaceKind::Country).copied().collect();
     }
     let found = search(atlas, query, &Filter::default());
     let cities = found.cities.iter().map(|c| PlaceRef::new(PlaceKind::City, c.id));
@@ -362,7 +362,9 @@ mod tests {
     #[test]
     fn a_stop_is_offered_what_is_saved_until_something_is_typed() {
         let world = world();
-        assert_eq!(stop_candidates(&world, "  "), world.saved);
+        let mut kept = world.clone();
+        kept.saved.push(PlaceRef::new(PlaceKind::City, 20));
+        assert_eq!(stop_candidates(&kept, "  "), [PlaceRef::new(PlaceKind::City, 20)], "a whole country is saved as well, and is no stop");
         assert_eq!(
             stop_candidates(&world, "harbour"),
             [

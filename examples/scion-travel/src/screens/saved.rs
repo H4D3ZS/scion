@@ -252,7 +252,7 @@ fn list_places(cx: &mut UiContext<'_>, app: App, id: u32) {
                         icon_button(cx, "minus.circle", "Remove", theme.danger, theme).on_tap(move || {
                             store.remove_from_list(id, place);
                             let (name, _) = store.describe(place);
-                            app.can_undo(format!("{name} taken off"), move || store.add_to_list(id, place));
+                            app.can_undo(format!("{name} taken off"), move || store.put_back_in_list(id, place, index));
                         });
                     });
                 })

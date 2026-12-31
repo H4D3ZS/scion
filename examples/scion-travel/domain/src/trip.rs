@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use crate::data::{Atlas, Day, Journey, JourneyDay, Pace, PlaceRef, Stop};
+use crate::hours::{A_DAY, Hours};
 
 /// How long a journey's name may be, in characters.
 pub const LONGEST_NAME: usize = 48;
@@ -11,6 +12,11 @@ pub const TRAVELLERS: RangeInclusive<u32> = 1..=9;
 /// What a journey can be budgeted at, in whole units.
 pub const BUDGET: RangeInclusive<u32> = 1..=1_000_000;
 
+/// How many days a journey can have.
+pub const DAYS: RangeInclusive<u32> = 1..=60;
+/// What a journey's money goes on. A plan and an expense are each for one of these.
+pub const CATEGORIES: [&str; 5] = ["Flights", "Stays", "Food", "Getting about", "Seeing things"];
+
 /// What the journey form decides, once it is valid.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -18,6 +24,10 @@ pub struct Plan {
     pub name: String,
     /// The first day.
     pub start: Day,
+    /// The last one.
+    pub end: Day,
+    /// Where the days are that it adds. `None` is where the day before them is.
+    pub city: Option<u32>,
     /// How many are going.
     pub travellers: u32,
     /// What it is budgeted at.
@@ -32,7 +42,78 @@ impl Plan {
         journey.travellers = self.travellers;
         journey.budget = self.budget;
         reschedule(journey, self.start);
+        set_length(journey, days_between(self.start, self.end), self.city);
     }
+}
+
+/// How many days there are from `start` to `end`, both of them counted, and never more than a journey can have.
+#[must_use]
+pub fn days_between(start: Day, end: Day) -> u32 {
+    (start.days_until(end).max(0) as u32 + 1).clamp(*DAYS.start(), *DAYS.end())
+}
+
+/// Gives a journey `days` days. What is too many goes from its end, with what was planned on it. What is new is in `city`, or
+/// where the day before it is.
+pub fn set_length(journey: &mut Journey, days: u32, city: Option<u32>) {
+    let days = days.clamp(*DAYS.start(), *DAYS.end()) as usize;
+    journey.days.truncate(days);
+    while journey.days.len() < days {
+        add_day(journey);
+        if let (Some(day), Some(city)) = (journey.days.last_mut(), city) {
+            day.city = city;
+        }
+    }
+}
+
+/// Takes day `index` out, with what was planned on it, and the days after it come one earlier. A journey keeps its last day.
+pub fn remove_day(journey: &mut Journey, index: usize) -> Option<JourneyDay> {
+    if journey.days.len() < 2 || index >= journey.days.len() {
+        return None;
+    }
+    let gone = journey.days.remove(index);
+    let start = journey.start;
+    reschedule(journey, start);
+    Some(gone)
+}
+
+/// Puts a day back that [`remove_day`] took out.
+pub fn put_day_back(journey: &mut Journey, index: usize, day: JourneyDay) {
+    journey.days.insert(index.min(journey.days.len()), day);
+    let start = journey.start;
+    reschedule(journey, start);
+}
+
+/// Where a journey is in time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// It begins in so many days.
+    Ahead(u32),
+    /// It is on: which day it is, counted from 1, and of how many.
+    Running(u32, u32),
+    /// It ended so many days ago.
+    Over(u32),
+}
+
+/// Where `journey` is on `today`.
+#[must_use]
+pub fn when(journey: &Journey, today: Day) -> When {
+    let (since, left) = (journey.start.days_until(today), today.days_until(journey.end()));
+    if since < 0 {
+        When::Ahead(since.unsigned_abs())
+    } else if left < 0 {
+        When::Over(left.unsigned_abs())
+    } else {
+        When::Running(since as u32 + 1, (since + left) as u32 + 1)
+    }
+}
+
+/// Puts journeys in the order they matter in: the one that is on, then the next ones, then those that are over, the latest first.
+pub fn in_order(journeys: &mut [Journey], today: Day) {
+    journeys.sort_by_key(|journey| match when(journey, today) {
+        When::Running(day, _) => (0, day),
+        When::Ahead(days) => (1, days),
+        When::Over(days) => (2, days),
+    });
 }
 
 /// Moves a journey so it starts on `start`.
@@ -55,18 +136,21 @@ pub fn can_start_on(start: Day, today: Day, already: Option<Day>) -> bool {
     start >= today || already == Some(start)
 }
 
-/// A typed budget, in whole units, or `None` when it is not a figure a journey can have.
+/// A typed amount in whole units, or `None` when it is not a figure a journey can have.
+///
+/// A point or a comma before three figures stands between thousands, whichever of the two it is: nobody plans a journey to a
+/// thousandth. Before one or two figures it is the decimal sign, and the amount is rounded.
 #[must_use]
 pub fn parse_budget(text: &str) -> Option<u32> {
-    let amount = text.trim().parse::<f64>().ok().filter(|v| v.is_finite())?.round();
-    let bounds = f64::from(*BUDGET.start())..=f64::from(*BUDGET.end());
-    bounds.contains(&amount).then_some(amount as u32)
-}
-
-/// A time of day, in minutes from midnight, from the hour and whether it is half past.
-#[must_use]
-pub fn at_minute(hour: u8, half_past: bool) -> u32 {
-    u32::from(hour) * 60 + if half_past { 30 } else { 0 }
+    let is_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let mut groups: Vec<&str> = text.trim().split(['.', ',', ' ', '\u{a0}', '\u{202f}', '\'', '\u{2019}']).collect();
+    let decimals = if groups.len() > 1 && groups.last().is_some_and(|last| last.len() < 3) { groups.pop() } else { None };
+    if !groups.iter().chain(decimals.iter()).all(|group| is_digits(group)) || groups[1..].iter().any(|group| group.len() != 3) {
+        return None;
+    }
+    let round_up = decimals.is_some_and(|decimals| decimals.as_bytes()[0] >= b'5');
+    let amount = groups.concat().parse::<u32>().ok()?.checked_add(u32::from(round_up))?;
+    BUDGET.contains(&amount).then_some(amount)
 }
 
 /// The pace a journey is planned at, worked out from how full its days are.
@@ -110,8 +194,10 @@ pub struct Reckoning {
     pub limit: u32,
     /// Everything spent.
     pub spent: u32,
-    /// The budget, shared between the travellers.
+    /// What the budget is for each traveller, rounded up: together they have to have it all.
     pub each: u32,
+    /// How much of the budget is not planned for anything yet. Negative where the plans come to more than the budget.
+    pub unplanned: i64,
     /// Every category that is planned for or spent on, the planned ones first.
     pub categories: Vec<Category>,
 }
@@ -159,18 +245,42 @@ pub fn reckon(journey: &Journey) -> Reckoning {
     Reckoning {
         limit: journey.budget,
         spent: journey.spent_total(),
-        each: journey.budget.checked_div(journey.travellers).unwrap_or(journey.budget),
+        each: journey.budget.div_ceil(journey.travellers.max(1)),
+        unplanned: i64::from(journey.budget) - journey.planned.iter().map(|(_, planned)| i64::from(*planned)).sum::<i64>(),
         categories,
     }
 }
 
-/// The latest a stop can be, in minutes after midnight.
-const LATEST: i32 = 23 * 60 + 30;
+/// Plans `amount` for one category of a journey. Nothing takes the category out of the plan.
+pub fn plan_for(journey: &mut Journey, category: &str, amount: u32) {
+    match journey.planned.iter_mut().find(|(name, _)| name == category) {
+        Some((_, planned)) => *planned = amount,
+        None => journey.planned.push((category.to_string(), amount)),
+    }
+    journey.planned.retain(|(_, planned)| *planned > 0);
+}
 
-/// Starts a journey with one empty day in the first city there is, and gives its id.
+/// Writes an expense down.
+pub fn spend(journey: &mut Journey, category: &str, amount: u32) {
+    if amount > 0 {
+        journey.spent.push((category.to_string(), amount));
+    }
+}
+
+/// The latest a stop can begin, in minutes after midnight.
+const LATEST: i32 = A_DAY as i32 - 1;
+
+/// Starts a journey with one empty day, and gives its id. It is somewhere new until somebody says where.
 pub fn begin(atlas: &mut Atlas, name: String, start: Day, travellers: u32, budget: u32) -> u32 {
+    begin_as(atlas, Plan { name, start, end: start, city: None, travellers, budget })
+}
+
+/// Starts the journey that `plan` is, and gives its id.
+pub fn begin_as(atlas: &mut Atlas, plan: Plan) -> u32 {
     let id = atlas.journeys.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let city = atlas.cities.first().map_or(1, |c| c.id);
+    let city = plan.city.or_else(|| crate::discovery::feature(atlas).map(|city| city.id)).unwrap_or(1);
+    let days = days_between(plan.start, plan.end);
+    let Plan { name, start, travellers, budget, .. } = plan;
     atlas.journeys.push(Journey {
         id,
         name,
@@ -182,6 +292,9 @@ pub fn begin(atlas: &mut Atlas, name: String, start: Day, travellers: u32, budge
         days: vec![JourneyDay { date: start, city, stops: Vec::new() }],
         checklist: Vec::new(),
     });
+    if let Some(journey) = atlas.journeys.last_mut() {
+        set_length(journey, days, None);
+    }
     id
 }
 
@@ -195,33 +308,97 @@ pub fn add_day(journey: &mut Journey) {
 const MORNING: u32 = 9 * 60;
 const EVENING: u32 = 21 * 60;
 
-/// The stop that takes some of the time from `at` on, for `length` minutes, if one does. `length_of` is how long a place takes, and
-/// `except` is a stop that does not count, because it is the one that moves.
+/// Something that is planned already for some of the time that is wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// What is planned.
+    pub place: PlaceRef,
+    /// When it begins, in minutes from the midnight that the day begins with. Before 0 it is a stop of the day before.
+    pub from: i32,
+    /// When it is over. After the 1440th minute it is the next day.
+    pub until: i32,
+}
+
+/// Every stop of a journey that has to do with day `index`, by when it is there: its own, those of the day before that go on
+/// over midnight, and those of the day after, for something that does itself. The first one is the one that begins first.
+fn around(journey: &Journey, index: usize, except: Option<u32>, length_of: &impl Fn(PlaceRef) -> u32) -> Vec<Taken> {
+    let a_day = A_DAY as i32;
+    let near = [(index.checked_sub(1), -a_day), (Some(index), 0), (index.checked_add(1), a_day)];
+    let mut taken: Vec<Taken> = Vec::new();
+    for (day, shift) in near {
+        let Some(day) = day.and_then(|day| journey.days.get(day)) else { continue };
+        for stop in day.stops.iter().filter(|stop| shift != 0 || Some(stop.id) != except) {
+            let from = stop.at_minute as i32 + shift;
+            taken.push(Taken { place: stop.place, from, until: from + length_of(stop.place) as i32 });
+        }
+    }
+    taken.sort_by_key(|taken| taken.from);
+    taken
+}
+
+/// What takes some of the time on day `index` from `at` on, for `length` minutes, if something does. `length_of` is how long a
+/// place takes, and `except` is a stop of that day that does not count, because it is the one that moves.
 #[must_use]
 pub fn in_the_way(
-    day: &JourneyDay,
+    journey: &Journey,
+    index: usize,
     at: u32,
     length: u32,
     except: Option<u32>,
     length_of: impl Fn(PlaceRef) -> u32,
-) -> Option<&Stop> {
-    let others = day.stops.iter().filter(|stop| Some(stop.id) != except);
-    others.into_iter().find(|stop| at < stop.at_minute + length_of(stop.place) && stop.at_minute < at + length)
+) -> Option<Taken> {
+    let (from, until) = (at as i32, (at + length) as i32);
+    around(journey, index, except, &length_of).into_iter().find(|taken| from < taken.until && taken.from < until)
 }
 
-/// The first time of a day at which `length` minutes are free, on a half hour. A day that is full begins again after its last stop.
+/// What is not over yet when `stop` of day `index` begins, and lasts longest.
 #[must_use]
-pub fn first_free(day: &JourneyDay, length: u32, length_of: impl Fn(PlaceRef) -> u32) -> u32 {
-    let is_free = |at: &u32| in_the_way(day, *at, length, None, &length_of).is_none();
-    let in_the_day = (MORNING..=EVENING.saturating_sub(length)).step_by(30).find(is_free);
-    let after_the_last = || day.stops.iter().map(|stop| stop.at_minute + length_of(stop.place)).max().unwrap_or(MORNING);
-    in_the_day.unwrap_or_else(|| after_the_last().next_multiple_of(30).min(LATEST as u32))
+pub fn not_over_at(journey: &Journey, index: usize, stop: &Stop, length_of: impl Fn(PlaceRef) -> u32) -> Option<Taken> {
+    let at = stop.at_minute as i32;
+    let is_before = |taken: &Taken| taken.from < at || (taken.from == at && earlier_in_list(journey, index, stop, taken));
+    around(journey, index, Some(stop.id), &length_of).into_iter().filter(|taken| is_before(taken) && taken.until > at).max_by_key(|taken| taken.until)
+}
+
+/// Of two stops that begin at the same minute, only the second one is told about the other.
+fn earlier_in_list(journey: &Journey, index: usize, stop: &Stop, taken: &Taken) -> bool {
+    let Some(day) = journey.days.get(index) else { return false };
+    let place = |of: &dyn Fn(&&Stop) -> bool| day.stops.iter().position(|held| of(&held));
+    let other = place(&|held| held.id != stop.id && held.place == taken.place && held.at_minute == stop.at_minute);
+    other < place(&|held| held.id == stop.id) && other.is_some()
+}
+
+/// The first time of day `index` at which `length` minutes are free, on a half hour, while the place is open where it has
+/// `hours`. A day that has no such time is offered the first that is free at all, and a full one the time after its last stop.
+#[must_use]
+pub fn first_free(journey: &Journey, index: usize, length: u32, hours: Option<Hours>, length_of: impl Fn(PlaceRef) -> u32) -> u32 {
+    let is_free = |at: &u32| in_the_way(journey, index, *at, length, None, &length_of).is_none();
+    let date = journey.days.get(index).map_or(journey.start, |day| day.date);
+    let is_open = |at: &u32| hours.is_none_or(|hours| hours.shut(date, *at, length).is_none());
+    let in_the_day = || (MORNING..=EVENING.saturating_sub(length)).step_by(30);
+    let all_day = (0..A_DAY).step_by(30);
+    let after_the_last = || {
+        let last = journey.days.get(index).and_then(|day| day.stops.iter().map(|stop| stop.at_minute + length_of(stop.place)).max());
+        last.unwrap_or(MORNING).next_multiple_of(30).min(A_DAY - 30)
+    };
+    in_the_day()
+        .find(|at| is_free(at) && is_open(at))
+        .or_else(|| hours.and_then(|_| all_day.clone().find(|at| is_free(at) && is_open(at))))
+        .or_else(|| in_the_day().find(is_free))
+        .unwrap_or_else(after_the_last)
 }
 
 /// Adds a stop to a day, in time order.
 pub fn add_stop(day: &mut JourneyDay, place: PlaceRef, at_minute: u32, note: String) {
     let id = day.stops.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     day.stops.push(Stop { id, place, at_minute, note });
+    day.stops.sort_by_key(|s| s.at_minute);
+}
+
+/// Has a stop begin at another minute of its day, and keeps the day in order.
+pub fn set_time(day: &mut JourneyDay, stop: u32, at_minute: u32) {
+    if let Some(s) = day.stops.iter_mut().find(|s| s.id == stop) {
+        s.at_minute = at_minute.min(LATEST as u32);
+    }
     day.stops.sort_by_key(|s| s.at_minute);
 }
 
@@ -268,21 +445,74 @@ mod tests {
 
     #[test]
     fn a_new_stop_begins_when_there_is_time_for_it() {
-        let mut plan = day(Day::new(2027, 1, 22), 0);
+        let mut trip = journey(Day::new(2027, 1, 22), &[0, 0]);
         let an_hour = |_| 60;
-        assert_eq!(first_free(&plan, 60, an_hour), 9 * 60, "an empty day begins in the morning");
+        let free = |trip: &Journey, length, hours| first_free(trip, 0, length, hours, an_hour);
+        assert_eq!(free(&trip, 60, None), 9 * 60, "an empty day begins in the morning");
         for at in [9 * 60, 12 * 60 + 30, 17 * 60] {
-            add_stop(&mut plan, PlaceRef::new(PlaceKind::City, 1), at, String::new());
+            add_stop(&mut trip.days[0], PlaceRef::new(PlaceKind::City, 1), at, String::new());
         }
-        assert_eq!(first_free(&plan, 60, an_hour), 10 * 60);
-        assert_eq!(first_free(&plan, 180, an_hour), 13 * 60 + 30, "three hours are not free before lunch");
-        assert_eq!(first_free(&plan, 300, an_hour), 18 * 60, "and five only after the last one");
+        assert_eq!(free(&trip, 60, None), 10 * 60);
+        assert_eq!(free(&trip, 180, None), 13 * 60 + 30, "three hours are not free before lunch");
+        assert_eq!(free(&trip, 300, None), 18 * 60, "and five only after the last one");
+        let evenings = Hours { opens: 19 * 60, closes: 23 * 60, shut_on: None };
+        assert_eq!(free(&trip, 60, Some(evenings)), 19 * 60, "not while it is shut");
+        let late = Hours { opens: 22 * 60, closes: 24 * 60, shut_on: None };
+        assert_eq!(free(&trip, 60, Some(late)), 22 * 60, "later than a day ends by itself");
+        let fridays_off = Hours { shut_on: Some(4), ..evenings };
+        assert_eq!(free(&trip, 60, Some(fridays_off)), 10 * 60, "shut all day, so when there is time, and the day says what is wrong");
 
-        let first = plan.stops[0].id;
-        assert_eq!(in_the_way(&plan, 9 * 60 + 30, 30, None, an_hour).map(|stop| stop.id), Some(first));
-        assert_eq!(in_the_way(&plan, 8 * 60 + 30, 60, None, an_hour).map(|stop| stop.id), Some(first));
-        assert_eq!(in_the_way(&plan, 10 * 60, 60, None, an_hour), None, "one ends as the other begins");
-        assert_eq!(in_the_way(&plan, 9 * 60, 60, Some(first), an_hour), None, "nothing is in its own way");
+        let first = trip.days[0].stops[0].id;
+        let way = |at, length, except| in_the_way(&trip, 0, at, length, except, an_hour).map(|taken| taken.from);
+        assert_eq!(way(9 * 60 + 30, 30, None), Some(540));
+        assert_eq!(way(8 * 60 + 30, 60, None), Some(540));
+        assert_eq!(way(10 * 60, 60, None), None, "one ends as the other begins");
+        assert_eq!(way(9 * 60, 60, Some(first)), None, "nothing is in its own way");
+    }
+
+    #[test]
+    fn midnight_is_no_wall() {
+        let mut trip = journey(Day::new(2027, 1, 22), &[0, 0]);
+        let long = |_| 150;
+        add_stop(&mut trip.days[0], PlaceRef::new(PlaceKind::City, 1), 23 * 60, String::new());
+        let taken = in_the_way(&trip, 1, 30, 60, None, long).expect("it goes on until half past one");
+        assert_eq!((taken.from, taken.until), (-60, 90));
+        assert_eq!(in_the_way(&trip, 1, 90, 60, None, long), None);
+        add_stop(&mut trip.days[1], PlaceRef::new(PlaceKind::City, 2), 60, String::new());
+        let early = trip.days[1].stops[0].clone();
+        assert_eq!(not_over_at(&trip, 1, &early, long).map(|taken| taken.until), Some(90));
+        assert_eq!(not_over_at(&trip, 0, &trip.days[0].stops[0], long), None, "the later one says so, and only that one");
+        assert!(in_the_way(&trip, 0, 23 * 60 + 30, 120, trip.days[0].stops.first().map(|s| s.id), long).is_some(), "and the other way round");
+    }
+
+    #[test]
+    fn a_journey_gets_longer_and_shorter() {
+        let mut trip = journey(Day::new(2026, 12, 30), &[1, 2, 3]);
+        let whole = trip.clone();
+        set_length(&mut trip, 5, Some(4));
+        assert_eq!((trip.days.len(), trip.end(), trip.days[2].city, trip.days[4].city), (5, Day::new(2027, 1, 3), 7, 4));
+        set_length(&mut trip, 0, None);
+        assert_eq!(trip.days.len(), 1, "a journey has a day");
+        assert_eq!(remove_day(&mut trip, 0), None, "and keeps it");
+
+        let mut trip = whole.clone();
+        let gone = remove_day(&mut trip, 1).expect("there are three");
+        assert_eq!((trip.days.len(), trip.end(), trip.days[1].stops.len()), (2, Day::new(2026, 12, 31), 3), "the third comes a day earlier");
+        put_day_back(&mut trip, 1, gone);
+        assert_eq!(trip, whole);
+    }
+
+    #[test]
+    fn a_journey_knows_whether_it_is_on() {
+        let today = Day::new(2027, 1, 10);
+        let at = |days| journey(today.plus_days(days), &[0, 0, 0, 0]);
+        assert_eq!(when(&at(3), today), When::Ahead(3));
+        assert_eq!((when(&at(0), today), when(&at(-1), today), when(&at(-3), today)), (When::Running(1, 4), When::Running(2, 4), When::Running(4, 4)));
+        assert_eq!(when(&at(-4), today), When::Over(1));
+        let mut all: Vec<Journey> = [-40, 9, -1, 2, -9].into_iter().map(at).collect();
+        in_order(&mut all, today);
+        let starts: Vec<i32> = all.iter().map(|j| today.days_until(j.start)).collect();
+        assert_eq!(starts, [-1, 2, 9, -9, -40]);
     }
 
     #[test]
@@ -313,7 +543,7 @@ mod tests {
         let before = journey(Day::new(2027, 1, 4), &[2, 1]);
         let mut after = before.clone();
         let start = Day::new(2027, 1, 10);
-        Plan { name: "After".into(), start, travellers: 5, budget: 70 }.apply(&mut after);
+        Plan { name: "After".into(), start, end: start.plus_days(1), city: None, travellers: 5, budget: 70 }.apply(&mut after);
         assert_eq!((after.name.as_str(), after.start, after.travellers, after.budget), ("After", start, 5, 70));
         assert_eq!(dates(&after), [start, Day::new(2027, 1, 11)]);
         assert_eq!(after.checklist, before.checklist);
@@ -339,16 +569,12 @@ mod tests {
         assert_eq!(parse_budget("99.6"), Some(100));
         assert_eq!(parse_budget("1"), Some(1));
         assert_eq!(parse_budget("1000000"), Some(1_000_000));
-        for text in ["", "0", "-5", "0.4", "1000001", "nan", "inf", "-inf", "1e30", "lots", "1,800"] {
+        for text in ["1,800", "1.800", "1 800", "1800,00", "1'800", "1.800,40"] {
+            assert_eq!(parse_budget(text), Some(1_800), "{text:?}");
+        }
+        for text in ["", "0", "-5", "0.4", "1000001", "nan", "inf", "-inf", "1e30", "lots", "1,80,000", ",800", "1.80.0"] {
             assert_eq!(parse_budget(text), None, "{text:?}");
         }
-    }
-
-    #[test]
-    fn a_time_is_on_the_hour_or_half_past() {
-        assert_eq!(at_minute(0, false), 0);
-        assert_eq!(at_minute(9, true), 570);
-        assert_eq!(at_minute(23, true), 1_410);
     }
 
     #[test]
@@ -381,6 +607,16 @@ mod tests {
         assert_eq!(sum.categories.iter().map(Category::is_over).collect::<Vec<_>>(), [false, true, true]);
         assert_eq!(sum.largest(), 400);
         assert!((sum.fraction() - 0.14).abs() < 1e-6);
+        assert_eq!(sum.unplanned, 500);
+        plan_for(&mut trip, "Food", 700);
+        plan_for(&mut trip, "Flights", 300);
+        plan_for(&mut trip, "Stays", 0);
+        assert_eq!((trip.planned.clone(), reckon(&trip).unplanned), (vec![("Food".into(), 700), ("Flights".into(), 300)], 0));
+        spend(&mut trip, "Flights", 0);
+        spend(&mut trip, "Flights", 260);
+        assert_eq!(reckon(&trip).spent, 400);
+        trip.travellers = 3;
+        assert_eq!(reckon(&trip).each, 334, "three times 333 is a unit short");
     }
 
     #[test]
@@ -400,7 +636,7 @@ mod tests {
         let mut trip = journey(Day::new(2027, 1, 1), &[]);
         (trip.budget, trip.travellers) = (0, 0);
         let sum = reckon(&trip);
-        assert_eq!((sum.each, sum.largest(), sum.categories.len()), (0, 1, 0));
+        assert_eq!((sum.each, sum.unplanned, sum.largest(), sum.categories.len()), (0, 0, 1, 0));
         assert!(sum.fraction().abs() < f32::EPSILON);
     }
 }

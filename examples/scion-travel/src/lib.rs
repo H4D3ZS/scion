@@ -21,9 +21,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use scion::prelude::*;
+use scion::scion_core::region::{self, CalendarDate};
 
 pub mod format;
 pub mod media;
@@ -59,13 +59,6 @@ pub(crate) fn with_mounted(rt: &mut Runtime, change: impl FnOnce(Store)) {
     }
 }
 
-// Today, as the application sees it: read once and then fixed for the whole session, so a countdown
-// does not change under the traveller, and settable so a test and a screenshot always show the same
-// dates.
-thread_local! {
-    static TODAY: Cell<Option<Day>> = const { Cell::new(None) };
-}
-
 /// Whether the tabs may be shown.
 fn access_granted() -> bool {
     ACCESS.load(Ordering::Relaxed)
@@ -81,19 +74,16 @@ pub fn restart() {
     ACCESS.store(false, Ordering::Relaxed);
 }
 
-/// The day the application treats as today: the one [`set_today`] fixed, or the day it is.
+/// The day it is where the phone is. A screen that reads it is built again at midnight, and when its owner travels.
 #[must_use]
 pub fn today() -> Day {
-    TODAY.with(|t| {
-        let day = t.get().unwrap_or_else(the_day_it_is);
-        t.set(Some(day));
-        day
-    })
+    let CalendarDate { year, month, day } = region::today();
+    Day::new(year, u32::from(month), u32::from(day))
 }
 
-/// Fixes the day the application treats as today, before it is built.
+/// Says that it is `day`, for a test and a picture.
 pub fn set_today(day: Day) {
-    TODAY.with(|t| t.set(Some(day)));
+    region::set_today(Some(CalendarDate::new(day.year, day.month as u8, day.day as u8)));
 }
 
 /// The screen `scion verify --screen` / `scion dev --screen` asked this launch to open on.
@@ -116,17 +106,6 @@ fn asked_to_open_on() -> Option<Route> {
 #[cfg(not(debug_assertions))]
 fn asked_to_open_on() -> Option<Route> {
     None
-}
-
-/// The date in UTC: the framework offers the name of the device's time zone and not its offset, so
-/// for the hours the two disagree a countdown is a day out.
-fn the_day_it_is() -> Day {
-    // A `wasm32` guest has no clock, and asking for one is a panic.
-    if cfg!(target_family = "wasm") {
-        return Day::new(2026, 12, 12);
-    }
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    Day::from_epoch_day((since.as_secs() / 86_400) as i64)
 }
 
 /// The entry point `run_app` and `android_entry!` call.
@@ -170,6 +149,7 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         filter: cx.create_signal(Rc::new(Filter::default())),
         query: cx.create_signal(String::new()),
         compare: cx.create_signal((first, second)),
+        planning_in: cx.create_signal(None),
         filing: cx.create_signal(None),
     };
     // Back where the traveller was after the system ended the app. The search box comes back by itself.
@@ -256,22 +236,22 @@ scion::android_entry!(build_app);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     #[test]
-    fn the_application_opens_on_the_day_it_is_unless_one_was_fixed() {
-        // A thread of its own, because the fixed day belongs to the thread.
-        std::thread::spawn(|| {
-            let read = || Command::new("date").args(["-u", "+%Y-%-m-%-d"]).output().expect("a clock").stdout;
-            let before = read();
-            let here = today();
-            let said = format!("{}-{}-{}\n", here.year, here.month, here.day).into_bytes();
-            assert!(said == before || said == read(), "the application thinks it is {here:?}");
-
-            set_today(Day::new(2030, 1, 2));
-            assert_eq!(today(), Day::new(2030, 1, 2), "a test and a screenshot can fix it");
-        })
-        .join()
-        .expect("the day");
+    fn a_journey_begins_at_midnight() {
+        let eve = Day::new(2026, 12, 31);
+        set_today(eve);
+        let app = |rt: &mut Runtime| rt.build(|cx| mount(cx, Store::in_memory(cx, today())));
+        let mut rt = Runtime::new();
+        let store = app(&mut rt).store;
+        let id = store.add_journey("Silvester", eve.plus_days(1), 2, 900);
+        rt.flush_mutations();
+        set_today(eve.plus_days(1));
+        assert!(rt.needs_restyle());
+        let mut next = rt.successor();
+        let store = app(&mut next).store;
+        let journey = store.journey(id).expect("it is still there");
+        assert_eq!(store.when(&journey), domain::trip::When::Running(1, 1));
+        region::set_today(None);
     }
 }

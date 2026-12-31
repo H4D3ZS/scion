@@ -132,7 +132,7 @@ fn a_form_refuses_an_empty_submission_and_keeps_what_was_typed() {
     assert_eq!(after.len(), before + 1, "a filled form created nothing");
     let fresh = after.iter().find(|j| j.name == "Andes again").expect("the new journey");
     assert_eq!(fresh.budget, 1_800);
-    assert_eq!(fresh.days.len(), 1, "a new journey starts with one day");
+    assert_eq!(fresh.days.len(), 3, "as many days as the form said");
 }
 
 #[test]
@@ -906,4 +906,53 @@ fn both_systems_take_the_name_the_app_is_installed_under() {
     let id = settings.lines().find_map(|line| line.strip_prefix("bundle_id = ")).expect("an id").trim_matches('"');
     let is_part = |part: &str| part.starts_with(|c: char| c.is_ascii_alphabetic()) && part.chars().all(|c| c.is_ascii_alphanumeric());
     assert!(id.split('.').count() > 1 && id.split('.').all(is_part), "{id}");
+}
+
+#[test]
+fn a_journey_is_planned_where_and_for_how_long_one_says() {
+    let (mut h, store, app) = whole_app(phone());
+    app.router.push(Route::City(4));
+    h.relayout();
+    assert!(h.tap_text("Plan a journey here"));
+    assert!(h.shows("Kyoto") && h.shows("3 days in all."), "{:?}", h.texts());
+    assert!(h.enter("Name", "Temples") && h.tap_text("Create"));
+    let made = store.journeys().into_iter().find(|j| j.name == "Temples").expect("made");
+    assert_eq!((made.days.len(), made.days.iter().all(|day| day.city == 4)), (3, true));
+    // The next one is not in Kyoto because the last one was.
+    app.router.present(Route::JourneyForm(None));
+    h.relayout();
+    assert!(app.planning_in.get().is_none());
+}
+
+#[test]
+fn a_budget_is_planned_and_spent_on_its_own_page() {
+    let (mut h, store) = prepared(Route::Budget(4), phone(), |s| {
+        s.add_journey("Mine", TODAY.plus_days(9), 2, 900);
+    });
+    assert!(h.shows("$900 of the budget is not planned for anything yet."), "{:?}", h.texts());
+    assert!(h.tap("Food, Not planned, plan", A11yRole::Button), "{:?}", h.texts());
+    assert!(h.enter("Planned", "1.000") && h.tap_text("Save"));
+    assert_eq!(store.journey(4).expect("mine").planned, [("Food".to_string(), 1_000)]);
+    assert!(h.shows("The plans come to $100 more than the budget."), "{:?}", h.texts());
+
+    assert!(h.tap("Add an expense", A11yRole::Button) && h.enter("How much", "120") && h.tap_text("Write it down"));
+    assert!(h.shows("$120 spent of $900, which is $450 for each of 2"), "{:?}", h.texts());
+    assert!(h.shows("$120 of $1,000"), "on the category it was for: {:?}", h.texts());
+    assert!(h.tap("Take off Food, $120", A11yRole::Button), "{:?}", h.texts());
+    assert_eq!(store.journey(4).expect("mine").spent_total(), 0);
+    let problems = h.audit("a budget that is being used");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn a_day_can_be_somewhere_else_and_can_go() {
+    let (mut h, store, app) = whole_app(phone());
+    app.router.push(Route::Day(1, 1));
+    h.relayout();
+    let before = store.journey(1).expect("the journey");
+    assert!(h.tap_text("Take this day out"), "{:?}", h.texts());
+    let after = store.journey(1).expect("the journey");
+    assert_eq!((after.days.len(), after.end()), (before.days.len() - 1, before.end().plus_days(-1)));
+    assert!(h.tap_text("Undo"), "{:?}", h.texts());
+    assert_eq!(store.journey(1), Some(before));
 }

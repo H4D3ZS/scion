@@ -11,6 +11,7 @@
 
 pub mod data;
 pub mod discovery;
+pub mod hours;
 pub mod saved;
 pub mod sights;
 pub mod traveller;
