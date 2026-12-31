@@ -58,6 +58,8 @@ writes `<screen>/<look>.png` and `.json`, and all of them on one page, `index.ht
 - **A screen that ends the app** is reported as failed, and the others are still shown.
 - **What a picture shows:** all that UIKit draws in the window, Liquid Glass, bars and blur included. A sheet is in a
   window of its own on a Mac, with a picture of its own, `<look>.sheet.png`; how high it stands says nothing about a phone.
+- **On a Simulator that is booted**, with `--device sim`, the program is an app of its own: its bundle id is the app's with
+  `.scion-verify` behind it, and it is removed at the end. Your copy of the app and what it saved are not touched.
 - None of this is in a build for a phone, or in any release build (`native_verify.rs` searches one).
 
 ## Counting what ran

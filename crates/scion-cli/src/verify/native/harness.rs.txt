@@ -8,15 +8,13 @@ use scion_ios::capture::{Look, Screen, directory, run};
 use scion_router::ScreenState;
 use scion_router::probe::{RouterProbe, record};
 
-/// The home that may be emptied between two screens. On a Simulator an app has one of its own. On a Mac it is the one that
-/// `scion verify --native` made, marked and named, if this runs in it. Anybody can open this program like any other, with a double
+/// The home that may be emptied between two screens: the one that `scion verify --native` made and marked, if this runs in it. On
+/// a Mac it is named too, as an app there runs in the home of whoever opens it. Anybody can open this program like any other, with a double
 /// click or with "Reopen" after a crash, and then the home is theirs: nothing is deleted, and nothing is shown.
 fn home_to_empty(told: Option<PathBuf>) -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?).canonicalize().ok()?;
-    if cfg!(target_env = "sim") {
-        return Some(home);
-    }
-    (told?.canonicalize().ok()? == home && home.join("{{mark}}").is_file()).then_some(home)
+    let ours = cfg!(target_env = "sim") || told?.canonicalize().ok()? == home;
+    (ours && home.join("{{mark}}").is_file()).then_some(home)
 }
 
 /// Forgets what the app saved, so that a screen does not show what the one before it did.

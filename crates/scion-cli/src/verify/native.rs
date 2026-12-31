@@ -99,15 +99,77 @@ pub struct NativeOptions {
 enum Host {
     /// In windows on this Mac, from this bundle.
     Mac(PathBuf),
-    /// On the Simulator with this id, as the app of this bundle id.
+    /// On the Simulator with this id, as an app of its own with this bundle id.
     Simulator { udid: String, app: String },
+}
+
+/// What stands behind the bundle id of an app in that of the program that shows its screens. The two are different apps to a
+/// Simulator: the copy a developer has there stays, with everything it saved.
+const OF_ITS_OWN: &str = ".scion-verify";
+
+fn simctl(args: &[&str]) -> Result<String, String> {
+    let ran = Command::new("xcrun").arg("simctl").args(args).stdin(Stdio::null()).output().map_err(|e| format!("cannot run xcrun: {e}"))?;
+    if ran.status.success() {
+        Ok(String::from_utf8_lossy(&ran.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&ran.stderr).trim().to_string())
+    }
+}
+
+/// Gives the staged `bundle` a bundle id of its own, made from the one it has, and signs it again. Returns the new one.
+fn rename(bundle: &Path) -> Result<String, String> {
+    let plist = bundle.join("Info.plist");
+    let run = |program: &str, args: &[&str], at: &Path| {
+        let ran = Command::new(program).args(args).arg(at).stdin(Stdio::null()).output().map_err(|e| format!("cannot run {program}: {e}"))?;
+        let said = String::from_utf8_lossy(if ran.status.success() { &ran.stdout } else { &ran.stderr }).trim().to_string();
+        if ran.status.success() { Ok(said) } else { Err(format!("{}: {said}", at.display())) }
+    };
+    let id = run("plutil", &["-extract", "CFBundleIdentifier", "raw", "-o", "-"], &plist)? + OF_ITS_OWN;
+    run("plutil", &["-replace", "CFBundleIdentifier", "-string", &id], &plist)?;
+    run("codesign", &["--force", "--sign", "-"], bundle)?;
+    Ok(id)
+}
+
+/// Whether the app `id`, whose saved data is in `home`, may be replaced and emptied: only what an earlier run left behind.
+fn is_ours(id: &str, home: &Path) -> Result<(), String> {
+    if home.join(MARK).is_file() {
+        return Ok(());
+    }
+    Err(format!("the Simulator has an app `{id}` that `scion verify --native` did not make, so it is left alone; remove it or rename it"))
+}
+
+/// Puts the program on the Simulator `udid`, beside the app itself.
+fn install(udid: &str, app: &super::ProjectApp, bin: &Path) -> Result<Host, String> {
+    let bundle = crate::dev::stage_ios_app(&app.root, &app.package, bin)?;
+    let id = rename(&bundle)?;
+    match simctl(&["get_app_container", udid, &id, "data"]) {
+        Ok(home) => {
+            is_ours(&id, Path::new(&home))?;
+            simctl(&["uninstall", udid, &id])?;
+        }
+        // So it says that there is none.
+        Err(why) if why.contains("No such file") => {}
+        Err(why) => return Err(format!("cannot see whether the Simulator has `{id}`: {why}")),
+    }
+    simctl(&["install", udid, &bundle.display().to_string()]).map_err(|why| format!("the app cannot be installed on the Simulator: {why}"))?;
+    // From here on it is removed again, whatever happens.
+    let host = Host::Simulator { udid: udid.to_string(), app: id.clone() };
+    let home = PathBuf::from(simctl(&["get_app_container", udid, &id, "data"])?);
+    mark(&home)?;
+    Ok(host)
+}
+
+/// Says in `home` that it may be emptied.
+fn mark(home: &Path) -> Result<(), String> {
+    fs::write(home.join(MARK), "`scion verify --native` made this home and empties it.\n").map_err(|e| format!("{}: {e}", home.display()))
 }
 
 impl Drop for Host {
     /// Nobody needs the program afterwards, and macOS offers every app it has seen to whoever looks for one by its name.
     fn drop(&mut self) {
-        if let Self::Mac(bundle) = self {
-            let _ = fs::remove_dir_all(bundle);
+        match self {
+            Self::Mac(bundle) => drop(fs::remove_dir_all(bundle)),
+            Self::Simulator { udid, app } => drop(simctl(&["uninstall", udid, app])),
         }
     }
 }
@@ -314,7 +376,7 @@ fn build(app: &super::ProjectApp, udid: Option<&str>) -> Result<(Host, HarnessSl
     };
     let host = match udid {
         None => Host::Mac(mac_host::stage_as(&app.root, &app.package, &bin, &harness.join(format!("{}.app", app.package)))?),
-        Some(udid) => Host::Simulator { udid: udid.to_string(), app: crate::dev::install_on(udid, &app.root, &app.package, &bin)? },
+        Some(udid) => install(udid, app, &bin)?,
     };
     Ok((host, slot))
 }
@@ -355,7 +417,7 @@ fn run_once(host: &Host, args: &[String], told: &mut Told) -> Result<String, Str
     let mut command = match host {
         Host::Mac(bundle) => {
             let (mut program, home) = (mac_host::command(bundle, WINDOWS[0].1)?, mac_host::home_of(bundle));
-            fs::write(home.join(MARK), "`scion verify --native` made this home and empties it.\n").map_err(|e| format!("{}: {e}", home.display()))?;
+            mark(&home)?;
             program.arg("--home").arg(home);
             program
         }
@@ -590,6 +652,29 @@ mod tests {
         let bundle = bundle.clone();
         drop(host);
         assert!(!bundle.exists(), "nothing is left that somebody could open");
+    }
+
+    /// It had the id of the app itself: it replaced the developer's copy on the Simulator, and emptied what that had saved.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_program_is_an_app_of_its_own_on_a_simulator() {
+        let dir = crate::ship::TempDirGuard::new("native_identity").unwrap();
+        let bundle = dir.path().join("Mine.app");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::copy("/usr/bin/true", bundle.join("mine")).unwrap();
+        let plist = |id: &str| {
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>mine</string><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>\n")
+        };
+        fs::write(bundle.join("Info.plist"), plist("com.example.mine")).unwrap();
+        assert_eq!(rename(&bundle).unwrap(), "com.example.mine.scion-verify");
+        assert!(fs::read_to_string(bundle.join("Info.plist")).unwrap().contains("<string>com.example.mine.scion-verify</string>"));
+
+        // An app with that id that somebody else made keeps what it has.
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        assert!(is_ours("com.example.mine.scion-verify", &home).unwrap_err().contains("com.example.mine.scion-verify"));
+        mark(&home).unwrap();
+        assert_eq!(is_ours("com.example.mine.scion-verify", &home), Ok(()));
     }
 
     #[test]
