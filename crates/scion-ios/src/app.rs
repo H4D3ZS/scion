@@ -637,6 +637,12 @@ impl IosAppState {
         if told {
             scion_platform::plugin_bridge::lifecycle(event);
         }
+        // The appearance may have changed while the app was away.
+        if event == LifecycleEvent::Foreground
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            self.sync_viewport_and_flush(mtm, None);
+        }
         told
     }
 
@@ -659,6 +665,11 @@ impl IosAppState {
         if let Some((w, h)) = probe::viewport_override() {
             next.width = w;
             next.height = h;
+        }
+        // iOS shows every app that leaves the screen in the other appearance and back, for its pictures. Built again for
+        // each, the app would come back without its keyboard. When it does come back it looks again.
+        if self.runtime.lifecycle_state() == Some(LifecycleEvent::Background) {
+            next.dark_mode = self.runtime.host_viewport().dark_mode;
         }
         if next != self.runtime.host_viewport() {
             self.runtime.set_viewport(next);

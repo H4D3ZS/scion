@@ -927,11 +927,14 @@ impl<R: Route> Bloc for RouterBloc<R> {
                 predicate,
                 fallback,
             } => {
+                // An app that is built again, for another appearance, installs its gate again. What is open over it stays:
+                // a sign-up goes on where it was.
+                let open = state.gate.take().filter(|gate| gate.active && gate.fallback == fallback);
                 state.gate = Some(RouteGate {
                     predicate,
                     fallback,
-                    stack: EntryStack::new(),
-                    active: false,
+                    active: open.is_some(),
+                    stack: open.map_or_else(EntryStack::new, |gate| gate.stack),
                 });
                 apply_gate(state);
                 // An open one had nothing over it, and one that closes later starts at its own screen.

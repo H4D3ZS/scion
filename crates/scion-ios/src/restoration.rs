@@ -63,8 +63,9 @@ pub(crate) fn take(session: &UISceneSession) {
         return;
     }
     session.setStateRestorationActivity(None);
-    // Somebody may have signed out since, and the app was ended before it left the screen again.
-    let left = state_in(&activity).filter(|state| Person::of_this_app().left(state));
+    // Somebody may have signed out since, and the app was ended before it left the screen again. Or a start before this
+    // one has used it and crashed: UIKit writes the line above down when it finds the time.
+    let left = state_in(&activity).and_then(|state| Person::of_this_app().take(state));
     LEFT.with(|cell| cell.replace(left));
 }
 

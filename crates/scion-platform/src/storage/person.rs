@@ -3,9 +3,12 @@
 //! app leaves the screen again, and no call takes it back for certain. So each state carries a mark, a sign-out makes a
 //! new one ([`scion_core::signed_out`]), and a state with another mark is not used.
 //!
+//! A state is also used once only. An app that ends itself while it is built from one, or right after, would be given the
+//! same one by the next start: iOS writes down that a scene has none any more when the app is up, which it never is.
+//!
 //! For a platform host.
 
-use std::hash::{BuildHasher, Hasher, RandomState};
+use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,6 +19,8 @@ use super::disk::{self, Disk};
 
 const FILE: &str = "scion-person";
 const KEY: &str = "scion:person";
+/// Beside the mark: which state a start has used, until the app has left the screen again.
+const USED: &str = "scion-used";
 
 /// The mark of the person who uses the app now, in a file of its own.
 #[derive(Clone)]
@@ -46,13 +51,28 @@ impl Person {
     /// Puts the mark into `state`. `false` when it cannot be read: such a state could be anybody's, so do not keep it.
     #[must_use]
     pub fn mark(&self, state: &mut StateSnapshot) -> bool {
+        // The app is well, so what it was built from may come again, should it be the same.
+        let _ = self.disk.remove(&self.used());
         self.read().map(|mark| state.insert(KEY, mark)).is_some()
     }
 
-    /// Whether `state` was left by the person who uses the app now.
+    /// `state`, if it was left by the person who uses the app now and no start has used it. From here on one has.
     #[must_use]
-    pub fn left(&self, state: &StateSnapshot) -> bool {
-        self.read().is_some_and(|mark| state.get(KEY) == Some(mark.as_str()))
+    pub fn take(&self, state: StateSnapshot) -> Option<StateSnapshot> {
+        self.read().filter(|mark| state.get(KEY) == Some(mark.as_str()))?;
+        let mut hasher = DefaultHasher::new();
+        hasher.write(&state.to_bytes());
+        let name = format!("{:016x}", hasher.finish());
+        if self.disk.read(&self.used()).is_ok_and(|used| used == name.as_bytes()) {
+            return None;
+        }
+        // On a full disk the user has their screens all the same.
+        let _ = self.disk.replace(&self.used(), name.as_bytes());
+        Some(state)
+    }
+
+    fn used(&self) -> PathBuf {
+        self.file.with_file_name(USED)
     }
 
     /// Empty while nobody has ever signed out. `None` when the file is there and cannot be read.

@@ -582,6 +582,37 @@ fn what_is_open_over_a_closed_gate_comes_back_over_the_same_gate_only() {
     assert_eq!(rt.enter(|| (router.current(), router.depth())), (SavedRoute::Gone, 1), "a lock, where there was a sign-up");
 }
 
+/// iOS shows every app that leaves the screen in the other appearance too, for its pictures, so this happens each time.
+#[test]
+fn a_switch_to_dark_leaves_a_sign_up_where_it_is() {
+    OPEN.set(false);
+    let app = |rt: &mut Runtime| {
+        let router = Router::new(rt, SavedRoute::Home);
+        rt.enter(|| router.gate(|| OPEN.get(), SavedRoute::Account));
+        rt.build(|cx| {
+            cx.text("Sign up");
+        });
+        router
+    };
+    let mut rt = Runtime::new();
+    let router = app(&mut rt);
+    rt.enter(|| router.push(SavedRoute::Order(1)));
+    for dark_mode in [true, false] {
+        rt.set_viewport(Viewport { dark_mode, ..rt.viewport() });
+        let mut next = rt.successor();
+        let router = app(&mut next);
+        assert_eq!(next.enter(|| (router.current(), router.depth())), (SavedRoute::Order(1), 2), "dark: {dark_mode}");
+        rt = next;
+    }
+    OPEN.set(true);
+    let mut rt = {
+        rt.set_viewport(Viewport { dark_mode: true, ..rt.viewport() });
+        rt.successor()
+    };
+    let router = app(&mut rt);
+    assert_eq!(rt.enter(|| router.current()), SavedRoute::Home, "and it opens when it may");
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
     Home,

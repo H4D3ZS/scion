@@ -34,6 +34,12 @@ impl Disk for Full {
     }
 }
 
+/// Whether `state` would be given to the app that starts now, as if none had started before.
+fn is_given(person: &Person, state: &StateSnapshot) -> bool {
+    let _ = person.mark(&mut StateSnapshot::new());
+    person.take(state.clone()).is_some()
+}
+
 #[test]
 fn a_state_from_before_a_sign_out_is_nobodys() {
     let dir = std::env::temp_dir().join(format!("scion-person-{}", std::process::id()));
@@ -45,12 +51,12 @@ fn a_state_from_before_a_sign_out_is_nobodys() {
     let _rt = Runtime::new();
     let mut ada = StateSnapshot::new();
     assert!(person.mark(&mut ada));
-    assert!(person.left(&ada), "nobody has signed out yet");
+    assert!(is_given(&person, &ada), "nobody has signed out yet");
 
     assert!(signed_out().left.is_empty());
-    assert!(!person.left(&ada), "the system gives Ada's screens to the next one");
+    assert!(!is_given(&person, &ada), "the system gives Ada's screens to the next one");
     let mut ben = StateSnapshot::new();
-    assert!(person.mark(&mut ben) && person.left(&ben));
+    assert!(person.mark(&mut ben) && is_given(&person, &ben));
 
     // The mark cannot be written: the sign-out says so, and is no plain success.
     disk.0.store(true, Ordering::SeqCst);
@@ -60,6 +66,32 @@ fn a_state_from_before_a_sign_out_is_nobodys() {
 
     // A mark that is there and cannot be read could be anybody's.
     std::fs::write(dir.join("scion-person"), [0xFF, 0xFE]).unwrap();
-    assert!(!person.left(&ben) && !person.mark(&mut StateSnapshot::new()));
+    assert!(!is_given(&person, &ben) && !person.mark(&mut StateSnapshot::new()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The app ends itself while it is built from the state, or right after, and the system has the same one for the next start.
+#[test]
+fn a_state_is_used_once_until_the_app_has_left_the_screen_again() {
+    let dir = std::env::temp_dir().join(format!("scion-person-used-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let disk = Arc::new(Full::default());
+    let person = || Person::on(Arc::clone(&disk) as Arc<dyn Disk>, dir.join("scion-person"));
+    let mut left = StateSnapshot::new();
+    left.insert("cart", "3");
+    assert!(person().mark(&mut left));
+    assert_eq!(person().take(left.clone()), Some(left.clone()));
+    assert_eq!(person().take(left.clone()), None, "the start before this one had it and is gone");
+    assert_eq!(person().take(left.clone()), None);
+
+    // It starts afresh, is left at the same place and ended by the system: this one is good.
+    assert!(person().mark(&mut StateSnapshot::new()));
+    assert_eq!(person().take(left.clone()), Some(left.clone()));
+
+    // Another state is another matter, and a full disk takes nobody's screens away.
+    let mut other = left.clone();
+    other.insert("cart", "4");
+    disk.0.store(true, Ordering::SeqCst);
+    assert_eq!(person().take(other.clone()), Some(other));
     let _ = std::fs::remove_dir_all(&dir);
 }

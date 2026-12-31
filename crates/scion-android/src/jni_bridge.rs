@@ -1245,7 +1245,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         // A sign-out makes what Android keeps of the screens worthless.
         let person = scion_platform::storage::person::Person::of_this_app();
         person.install();
-        if let Some(left) = LEFT.with(RefCell::take).filter(|left| person.left(left)) {
+        if let Some(left) = LEFT.with(RefCell::take).and_then(|left| person.take(left)) {
             runtime.restore_state(&left);
         }
         // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
