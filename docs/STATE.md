@@ -32,10 +32,22 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
 
 - Call `restores` **right after the hook**: the saved value is there when it returns, so what you compute next is right.
 - What `cx.dynamic` and `cx.keyed` are keyed on has to come back too, or what is under the key is not found. A revision counter needs `restores`.
-- A route comes back through `Route::from_route_id`. One it does not know is left out, with what was opened from it.
-- **Secrets are left out**, though not yet in every case (see the note above): a masked field, a `content_type` of `Password`, `NewPassword` or `OneTimeCode`, and a field marked `.private()`.
-  A keypad of your own is not bound to a field, so it is not saved either, unless you ask for it with `restores`. Do not.
-- Another build of the app starts its screens fresh. So does a field whose record has changed since, and a value behind a list that has another length.
+- **A screen comes back whole or not at all.** When one of its values no longer fits, all of the screen starts afresh: a field whose record has
+  changed since, a choice whose option is gone, another build of the app. `cx.started_afresh()` tells you, so that you can say it.
+- A value has the line of your code that made its signal for a name. So **rows need `cx.keyed`**: a signal made in a `for` has the same line for
+  each row, nobody can say which row of today it belongs to, and the screen starts afresh. A helper that makes signals needs `#[track_caller]`.
+- What starts from the clock or from another signal starts from something else the next time. Say what it is until somebody chooses:
+  `restores_as` with a text for "today", or an `Option` that begins as `None`.
+- A choice of `select_picker`, `radio_group` and the segmented control comes back as what was chosen, not as its number.
+- **A setting that you store when its switch is turned** is right where you stored it: `cx.never_restores(signal)`.
+- A route comes back through `Route::from_route_id`. One it does not know is not written, nor is what was opened from it. `Route::comes_back` can
+  say no, and a screen that was opened for a result does not come back; its caller does. The id of a sheet or a route is written down as it is,
+  so it is no place for data.
+- **Secrets are left out**: a masked field, a `content_type` of a password, a code or a card, and one marked `Field::private(..)` or `.private()`. The
+  signal is a secret from then on, for life. A keypad of your own is not bound to a field, so it is not saved either, unless you ask for it with
+  `restores`. Do not.
+- 200 KiB is all there is room for. Of what is more, the largest store or screen goes first; a debug build says which, and the app can ask `left_out()`.
+- An app that ends itself while it comes back, starts afresh the time after.
 - Alerts, menus, toasts, the keyboard and the focus do not come back.
 
 Try it: `rt.snapshot_state(|_| None)`, a new `Runtime`, `restore_state(&saved)`, your builder. `examples/scion-finance/tests/restoration.rs`
@@ -62,6 +74,9 @@ for left in signed_out().left {    // then this, on the UI thread, in the one pl
   token first, and name whom each push is for: [NOTIFICATIONS.md](NOTIFICATIONS.md#whom-a-push-is-for).
 - Somebody else can come without a sign-out: the sign-in ran out, and another person signs in. Compare, and call it then too.
 - Never ignore `left`. It names what is still there and why.
+- **One document for each account**, in a place of its own: `app_data_path(&format!("people/{id}"))`, with an id that is no name and no address. A document
+  for everybody shows the first account to the second.
+- Changes that still wait for the server are in that document. Send them before, or ask: `waiting()` and `held()` say how many are lost with it.
 - `request_rebuild()` starts over too, and is **no** sign-out: what the system holds stays good.
 
 ## A request ends in one of six ways
@@ -87,9 +102,14 @@ Two screens share a query by making it at the root and passing the handle. Two q
 `Replica` is what the server had, plus the changes made here. Save it in the same `SaveFile` as everything else, so that a change and the note
 to send it are one write. `waiting()` is your "not there yet", `held()` what the user has to decide, `on_conflict` your rule.
 
+- Hand `settle` the entry that you sent. What the user changed in the meantime is still to be sent, and an answer that comes late or twice changes
+  nothing.
+- One handle writes a document. A second one, of an extension or a second store, gets `StorageFault::ChangedElsewhere` and loses nothing.
+
 ## A new version of the app
 
 - A new field: `#[serde(default)]`, and nothing else.
 - Another shape: raise the version and give the way there. `SaveFile::new(.., 3).upgrade(|from, saved| ..)`, one version at a time.
-- SQLite: `db.migrate(&["CREATE ..", "ALTER .."])`. Never change a step that was shipped.
+- SQLite: `db.migrate(&["CREATE ..", "ALTER .."])`. Never change a step that was shipped. A step may rebuild a table that others point to: the rows
+  stay, and a step that leaves one pointing at nothing is taken back.
 - Test it from **every** version you shipped. Without a way, the old document is set aside, not deleted.
