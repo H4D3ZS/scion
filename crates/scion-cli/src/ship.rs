@@ -20,7 +20,7 @@ use crate::release_audit::AuditedBinary;
 use crate::build_lock;
 use crate::check::{CheckReport, GateStatus, run_check};
 use crate::paths::{
-    android_abi_spec, android_cc_env, cached_android_keystore, find_android_ndk_linker,
+    android_abi_spec, android_cc_env, cached_android_keystore,
     find_android_sdk, find_jdk_tool,
     find_tool_in_path,
 };
@@ -828,9 +828,8 @@ fn own_checkout(project_root: &Path) -> Option<PathBuf> {
     project_root.canonicalize().ok()?.starts_with(&built_from).then_some(built_from)
 }
 
-/// The precompiled Android runner in `templates/android-runner` of the framework's own checkout, for the apps in it, so that
-/// a rebuilt one is used before the CLI is. Everywhere else the runner is the one in this `scion`
-/// ([`crate::android_package::runner_dex`]): a file of that name in an app, or in a directory above it, is nobody's runner.
+/// The precompiled Android runner in `templates/android-runner` of the framework's own checkout, for the apps in it. It is only
+/// compared: what is packaged is the one in this `scion` ([`crate::android_package::runner_dex`]), everywhere.
 pub fn android_runner_dex(project_root: &Path) -> Option<PathBuf> {
     let dex = own_checkout(project_root)?.join("templates/android-runner/classes.dex");
     dex.is_file().then_some(dex)
@@ -844,7 +843,9 @@ pub(crate) fn check_runner_in_use(project_root: &Path) -> Result<(), String> {
     if !checkout.join("scion.lock").is_file() {
         return Err(format!("{} has no scion.lock, which pins the Android runner in its templates/", checkout.display()));
     }
-    crate::sdk::check_android_runner(&checkout)
+    crate::sdk::check_android_runner(&checkout)?;
+    // A path is no proof that this is where `scion` was built, and a rebuilt runner is not in it yet.
+    crate::android_package::refuse_another_runner(&checkout.join("templates/android-runner"))
 }
 
 /// Verifies that `[profile.release]` in `project_root/Cargo.toml` configures size optimization,
@@ -1266,6 +1267,12 @@ pub(crate) fn run_preflight_for(opts: &ShipOptions, native: NativeBuild) -> Resu
             opts.package,
             verify["not_run"].as_str().unwrap_or("no reason given")
         ));
+    }
+    // Which Scion built it is asked of every package that a store has.
+    match crate::framework_lock::difference(&opts.project_root)? {
+        Some(difference) if policy.blocks() => store_blockers.push(difference),
+        Some(difference) => eprintln!("[scion ship] {difference}"),
+        None => {}
     }
     if !cargo_audit.clean {
         // Without what an advisory run says it did about it.
@@ -2190,7 +2197,19 @@ pub fn run_ship(opts: &ShipOptions) -> Result<ShipReport, String> {
         ShipPlatform::Android => ship_android(opts, preflight),
     }?;
     report.notes.extend(adapter_notes);
+    report.notes.extend(made_with(&opts.project_root)?);
     Ok(report)
+}
+
+/// What a report says of what the app was made with: the framework, Rust, and what a file of the repository decided.
+///
+/// # Errors
+/// When the installed Rust is not the release that it says it is.
+pub(crate) fn made_with(root: &Path) -> Result<Vec<String>, String> {
+    let mut notes: Vec<String> = crate::framework_lock::built_with(root).into_iter().collect();
+    notes.push(crate::toolchain::held_rust(root)?);
+    notes.extend(crate::repository::look(root)?.notes);
+    Ok(notes)
 }
 
 fn provisioning_profile(opts: &ShipOptions) -> Option<PathBuf> {
@@ -2613,8 +2632,7 @@ pub(crate) fn compile_android_libs(
         let (triple, linker_env, _) = android_abi_spec(abi).ok_or_else(|| {
             format!("unsupported Android ABI '{abi}' (expected arm64-v8a, armeabi-v7a, or x86_64)")
         })?;
-        let linker = find_android_ndk_linker(sdk, abi)
-            .ok_or_else(|| format!("Android NDK clang linker not found for ABI '{abi}'"))?;
+        let linker = crate::android_sdk::ndk_linker(sdk, abi)?;
 
         let mut cmd = runner.command();
         cmd.args([
@@ -2850,7 +2868,6 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
 
     // Looked up first: compiling takes minutes.
     let mut adapters = android_adapters::find(&opts.project_root, &opts.package)?;
-    crate::gradle::require_for(&adapters)?;
     let bundletool = match opts.android_format {
         // Gradle makes a bundle itself.
         AndroidFormat::Aab if !adapters.needs_gradle() => Some(crate::bundletool::find()?),

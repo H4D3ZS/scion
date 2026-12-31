@@ -133,7 +133,7 @@ fn workspace(dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// The Scion checkout that a package of the project at `root` depends on by its path.
-fn framework(root: &Path) -> Option<PathBuf> {
+pub(crate) fn framework(root: &Path) -> Option<PathBuf> {
     let out = Command::new("cargo").args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(root).output().ok()?;
     let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let packages = metadata["packages"].as_array()?;
@@ -220,6 +220,57 @@ pub(crate) fn require_features(root: &Path, package: &str, features: &str, targe
     ))
 }
 
+/// How many new crates are asked about. More than that is a new app, and nobody reads a list of them.
+const ASKED: usize = 25;
+
+/// What crates.io says of `crates`, each `<name> <version>`: one line of JSON for each that answered. Without a network, none.
+fn ask(crates: &[&str]) -> String {
+    if crates.is_empty() || crates.len() > ASKED {
+        return String::new();
+    }
+    let addresses: String = crates.iter().map(|it| format!("url = \"https://crates.io/api/v1/crates/{}\"\n", it.replace(' ', "/"))).collect();
+    let mut curl = Command::new("curl");
+    // crates.io answers nobody without a name.
+    curl.args(["-sS", "--proto", "=https", "--max-time", "20", "-A", "scion-cli", "-w", "\\n", "-K", "-"]);
+    curl.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let asked = curl.spawn().and_then(|mut curl| {
+        std::io::Write::write_all(&mut curl.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?, addresses.as_bytes())?;
+        curl.wait_with_output()
+    });
+    asked.map(|out| text(&out.stdout)).unwrap_or_default()
+}
+
+/// The crates of the project at `dir` that run code on this computer while they are built, as `<name> <version>`.
+fn runs_when_built(dir: &Path) -> BTreeSet<String> {
+    let out = cargo().args(["metadata", "--format-version", "1"]).current_dir(dir).output();
+    let metadata: serde_json::Value = out.ok().and_then(|out| serde_json::from_slice(&out.stdout).ok()).unwrap_or_default();
+    let packages = metadata["packages"].as_array().cloned().unwrap_or_default();
+    let runs = |package: &&serde_json::Value| {
+        let kinds = package["targets"].as_array().into_iter().flatten().filter_map(|target| target["kind"].as_array()).flatten();
+        kinds.into_iter().any(|kind| kind == "custom-build" || kind == "proc-macro")
+    };
+    let name = |package: &serde_json::Value| format!("{} {}", package["name"].as_str().unwrap_or_default(), package["version"].as_str().unwrap_or_default());
+    packages.iter().filter(runs).map(name).collect()
+}
+
+/// `crates` in words that a person can judge.
+fn described(crates: &[&str], answers: &str, running: &BTreeSet<String>) -> Vec<String> {
+    let answers: Vec<serde_json::Value> = answers.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let about = |it: &&str| {
+        let (name, number) = it.split_once(' ').unwrap_or((it, ""));
+        let version = answers.iter().map(|answer| &answer["version"]).find(|version| version["crate"] == name && version["num"] == number);
+        let who = version.and_then(|version| version["published_by"]["login"].as_str()).unwrap_or("somebody crates.io does not name");
+        let when = version.and_then(|version| version["created_at"].as_str()).and_then(|at| at.get(..10));
+        let runs = if running.contains(*it) { ", runs code while it is built" } else { "" };
+        match when {
+            Some(when) => format!("{it}: published by {who} on {when}{runs}"),
+            None => format!("{it}: crates.io was not reached{runs}"),
+        }
+    };
+    let shown = if crates.len() > ASKED { &[] } else { crates };
+    shown.iter().map(about).collect()
+}
+
 /// `scion lock`.
 ///
 /// # Errors
@@ -230,7 +281,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [flag, dir] if flag == "--dir" => PathBuf::from(dir),
         _ => return Err("usage: scion lock [--dir <app>]".to_string()),
     };
-    print!("{}", bring_along(&dir)?);
+    let changes = bring_along(&dir)?;
+    print!("{changes}");
+    let new: Vec<&str> = changes.added.iter().filter_map(|line| line.strip_suffix(" (crates.io)")).collect();
+    for line in described(&new, &ask(&new), &runs_when_built(&dir)) {
+        println!("    {line}");
+    }
+    print!("{}", crate::framework_lock::take_over(&dir)?);
     Ok(())
 }
 
@@ -463,6 +520,21 @@ mod tests {
         let error = fit(&dir, &[&own]).unwrap_err();
         assert!(error.contains("no Cargo.lock that was committed has itoa 1.") && error.contains("scion lock"), "{error}");
         assert!(fit(&dir, &[&project.0.path().join("none")]).unwrap_err().contains("no Cargo.lock to build with"));
+    }
+
+    #[test]
+    fn a_new_crate_is_described_for_a_person() {
+        let answers = "{\"version\":{\"crate\":\"rand\",\"num\":\"0.10.4\",\"created_at\":\"2026-11-02T10:00:00Z\",\"published_by\":{\"login\":\"ada\"}}}\n\
+                       {\"version\":{\"crate\":\"old\",\"num\":\"1.0.0\",\"created_at\":\"2015-01-02T10:00:00Z\",\"published_by\":null}}\nno json\n";
+        let running = BTreeSet::from(["rand 0.10.4".to_string()]);
+        assert_eq!(
+            described(&["rand 0.10.4", "old 1.0.0", "lost 0.1.0"], answers, &running),
+            [
+                "rand 0.10.4: published by ada on 2026-11-02, runs code while it is built",
+                "old 1.0.0: published by somebody crates.io does not name on 2015-01-02",
+                "lost 0.1.0: crates.io was not reached",
+            ]
+        );
     }
 
     #[test]

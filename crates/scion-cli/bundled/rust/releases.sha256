@@ -1,0 +1,24 @@
+# What a release of Rust is made of, for the hosts and the phones that Scion builds with: `<version> <component> <target> <sha256>`.
+# The SHA-256 is of the .tar.xz, as the release's manifest on static.rust-lang.org has it. scripts/rust-release.py makes and checks it.
+1.98.1 cargo aarch64-apple-darwin de51d4fade4f31ad8ec405261cc96bedc000d905f98980027610d6e288dbe21b
+1.98.1 cargo aarch64-unknown-linux-gnu c09425a7f300af148c0bdfded0e7d5f1fe7c075b2b9674e8935afa769297b2f6
+1.98.1 cargo x86_64-apple-darwin 74b1282253c31fb89926d51d57e47a06c6cd26c93657de72edf622a4ab66396f
+1.98.1 cargo x86_64-pc-windows-msvc d6e8c738a0503b16b04db3838a38769620d553e436f632d2ebf667f793b2d44d
+1.98.1 cargo x86_64-unknown-linux-gnu ea1de9f9e23107d97ee2b41a72c552f34064a593da503789218387aee59f3ba4
+1.98.1 rust-std aarch64-apple-darwin 2de831ef563ce772519a4d18ba2659f0f7428d497ef66dad24b5a35e8f8cd177
+1.98.1 rust-std aarch64-apple-ios ce5ddfb5d970ba38e26dbf657da7a4dd11e747d215786ed44c541f521e84881a
+1.98.1 rust-std aarch64-apple-ios-macabi 7a50b707a07e8e70192fba19773bb28695e2b6bfafc631a625bed3c5d0c32eb6
+1.98.1 rust-std aarch64-apple-ios-sim 63c2a5337695522b3158bd2d67dca8f5ed517321be303b8174447b3900c9a982
+1.98.1 rust-std aarch64-linux-android d7c4949bb77b007bed188c9b15b8267a3222dc9b9c517f05d1899f9e885fb79e
+1.98.1 rust-std aarch64-unknown-linux-gnu 9bf796a6ec5b004813ebd0b650775a7c6a4f3aae97ad362ae294798dca4f3b23
+1.98.1 rust-std armv7-linux-androideabi 334eafa31f3f4e5746306e20761566305e5e2c3a0caf04e54db4e733d303be62
+1.98.1 rust-std wasm32-unknown-unknown cf1fcf68880d8b2b90128cede7416cfb82ad3584357ce9fb668f2b6244c26e55
+1.98.1 rust-std x86_64-apple-darwin 48b9835058a8baa4ff5e4387f3772c572a017a2b13393c46e151615c54e322e9
+1.98.1 rust-std x86_64-linux-android fe51f7fd73553b197b5c4be776df681958a23ff65bc8c95dd2e176d14443a506
+1.98.1 rust-std x86_64-pc-windows-msvc 42727764a01a54db7423e43db08a9c818405679af6a9a677068e8cd4b8361242
+1.98.1 rust-std x86_64-unknown-linux-gnu fa3ff450172a16c026944030230c5069947af93c728d9179971d44e5e0cfb561
+1.98.1 rustc aarch64-apple-darwin 738e3f60114b20550fcf4f8a57c9cea0544239f214709f45594ff3fde327f577
+1.98.1 rustc aarch64-unknown-linux-gnu 89fb83041993b48816514815606f53a5264729b8b449671a6b291e6f0ae74f40
+1.98.1 rustc x86_64-apple-darwin 641c301bd19c3cead114cbb61919c5ed2475ce53e2d011fe0c990e16c5a1b04b
+1.98.1 rustc x86_64-pc-windows-msvc cb5370843a9d15ce6e6cf6461b4c997722220d268d0d813c2b2b86f3ed59ac24
+1.98.1 rustc x86_64-unknown-linux-gnu e974f036b28565f37c0f3bd92ddefa809bee16c04f9dcf07b9ed96e05aaaf7c4

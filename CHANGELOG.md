@@ -90,8 +90,18 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - **Breaking**: Android builds use `build-tools;37.0.0` and `platforms;android-36` and no other version, each compared with committed
   checksums before anything of it runs. The refusal has the `sdkmanager` command.
 - **Breaking**: `scion ship --cloud` has no default image. `--tart-image` takes one with its digest, and the VM runs your own `scion`.
-- An app cannot bring an Android runner of its own: the one inside `scion` is used.
-- Gradle runs with a home of its own, `~/.scion/cache/gradle`, and installs nothing of the Android SDK. Of `~/.gradle` only the
+- **Breaking**: a package for a store takes the framework that the app's new `scion.lock` names, by its commit and a checksum of its files,
+  and no other. `scion lock` writes it, and shows the commits since the one before. `scion dev` says in a line when it is another.
+- **Breaking**: the NDK is `ndk;30.0.16248370` whatever else is installed, compared with committed checksums on a Mac, and an entry of
+  `[ios] xcframeworks` needs its SHA-256 behind the path. The refusal prints the line.
+- **Breaking**: a `rust-toolchain.toml` with a `path`, `paths` or a source outside the repository in `.cargo/config.toml`, and a `target/` or
+  `.scion/ios/` that is in Git are refused. Each let a build use something that no lockfile shows.
+- The report of `scion ship` has the framework, Rust, and what a file of the repository decided. The Rust that rustup installed is compared
+  with the release.
+- `scion lock` says who published a new crate, when, and whether it runs code while it is built. `scion plugin lock` prints Swift packages with
+  their commits.
+- An app cannot bring an Android runner of its own: the one inside `scion` is used, for the framework's examples too.
+- Gradle runs with a home of its own, `~/.scion/cache/gradle`, and installs nothing of the Android SDK. Scion loads its archive itself, and no installed Gradle runs. Of `~/.gradle` only the
   address of a proxy is read, so its first build loads its tools again.
 - `docs/SUPPLY_CHAIN.md` says for everything that a command loads what holds it, and what nothing holds.
 

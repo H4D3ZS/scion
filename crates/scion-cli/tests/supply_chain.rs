@@ -139,7 +139,7 @@ fn the_tables_count_what_is_committed() {
     let text = fs::read_to_string(root().join("docs/SUPPLY_CHAIN.md")).unwrap();
     let list = |path: &str| fs::read_to_string(root().join("crates/scion-cli/bundled").join(path)).unwrap().lines().filter(|line| !line.starts_with('#')).count();
     assert!(text.contains(&format!("the SHA-256 of {} files, for macOS, Linux and Windows", list("android-gradle/toolchain.sha256"))));
-    assert_eq!(list("android-sdk/packages.sha256"), 5);
+    assert_eq!(list("android-sdk/packages.sha256"), 6);
     // Every action of CI is named by its commit.
     for (file, text) in code().into_iter().filter(|(file, _)| file.starts_with(".github/")) {
         for line in text.lines().filter_map(|line| line.trim().trim_start_matches("- ").strip_prefix("uses: ")) {

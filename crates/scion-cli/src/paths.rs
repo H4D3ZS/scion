@@ -132,27 +132,6 @@ pub fn android_abi_spec(abi: &str) -> Option<(&'static str, &'static str, &'stat
     }
 }
 
-/// Resolves the Android NDK LLVM clang linker for `abi` inside `sdk`.
-pub fn find_android_ndk_linker(sdk: &Path, abi: &str) -> Option<PathBuf> {
-    let (_, _, clang_name) = android_abi_spec(abi)?;
-    let ndk = latest_subdir(&sdk.join("ndk"))?;
-    let prebuilt = ndk.join("toolchains").join("llvm").join("prebuilt");
-    let host_candidates: &[&str] = if cfg!(target_os = "macos") {
-        &["darwin-x86_64", "darwin-arm64"]
-    } else if cfg!(target_os = "windows") {
-        &["windows-x86_64"]
-    } else {
-        &["linux-x86_64", "linux-aarch64"]
-    };
-    for host_tag in host_candidates {
-        let candidate = prebuilt.join(host_tag).join("bin").join(clang_name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 /// Environment variables pointing C build scripts (such as `ring`'s) at the NDK toolchain that
 /// contains `linker`. Cargo's own linker setting is invisible to them.
 pub fn android_cc_env(triple: &str, linker: &Path) -> [(String, PathBuf); 2] {

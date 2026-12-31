@@ -11,7 +11,6 @@ use scion_wasm_abi::native_abi_fingerprint;
 
 use crate::app_assets;
 use crate::build_cache::cargo_configs;
-use crate::paths::{find_android_sdk, latest_subdir};
 use crate::plugin::{PluginManifest, discover_app_plugins, sha256_file, sha256_path_recursive};
 use crate::release::ReleaseSettings;
 use crate::scion_toml::ScionToml;
@@ -210,11 +209,8 @@ pub fn collect_inputs(
             for abi in &opts.android_abis {
                 inputs.add("abi-filter", abi);
             }
-            // Its path names the version.
-            if let Some(ndk) = find_android_sdk().and_then(|sdk| latest_subdir(&sdk.join("ndk"))) {
-                inputs.add("ndk", ndk.to_string_lossy());
-            }
-            inputs.add("android-runner", crate::android_package::runner_dex_sha256(root)?);
+            inputs.add("ndk", crate::android_sdk::NDK);
+            inputs.add("android-runner", crate::android_package::runner_dex_sha256());
             // They are in the shell whether or not a guest brings the app's code.
             for (dir, plugin) in crate::plugin::app_plugin_crates(root, &opts.package)? {
                 let adapter = dir.join("native/android");

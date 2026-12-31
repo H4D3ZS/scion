@@ -11,7 +11,7 @@ use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::build_lock;
 use crate::device::{DeviceInfo, attached_android_devices};
 use crate::paths::{
-    android_abi_spec, android_cc_env, find_adb, find_android_ndk_linker,
+    android_abi_spec, android_cc_env, find_adb,
     find_android_sdk, scion_home,
 };
 use crate::plugin::{discover_app_plugins, sha256_file, sha256_hex};
@@ -30,32 +30,36 @@ const RUNNER_AAR: &[u8] = include_bytes!("../bundled/android-runner/ScionActivit
 /// The activity that hosts every app.
 const ACTIVITY: &str = "dev.scion.runner.ScionActivity";
 
-/// The runner's `classes.dex` for the app at `project_root`: the one this CLI was built with, or, for an app in the
-/// framework's own checkout, the one there.
+/// The runner's `classes.dex` for the app at `project_root`: the one this CLI was built with. In the framework's own checkout the one
+/// there has to be the same.
 pub fn runner_dex(project_root: &Path) -> Result<PathBuf, String> {
     check_runner_in_use(project_root)?;
     let theirs = project_root.join("templates/android-runner");
     if theirs.is_dir() && android_runner_dex(project_root).is_none() {
         eprintln!("[scion android] {} is not used: the Android runner is the one that comes with scion", theirs.display());
     }
-    match android_runner_dex(project_root) {
-        Some(dex) => Ok(dex),
-        None => materialise(&runner_cache(), "classes.dex", RUNNER_DEX),
-    }
+    materialise(&runner_cache(), "classes.dex", RUNNER_DEX)
 }
 
 /// The runner's `.aar`, found as [`runner_dex`] is.
 pub(crate) fn runner_aar(project_root: &Path) -> Result<PathBuf, String> {
     check_runner_in_use(project_root)?;
-    match android_runner_dex(project_root) {
-        Some(dex) => Ok(dex.with_file_name("ScionActivity.aar")),
-        None => materialise(&runner_cache(), "ScionActivity.aar", RUNNER_AAR),
+    materialise(&runner_cache(), "ScionActivity.aar", RUNNER_AAR)
+}
+
+/// Fails when the runner in `dir`, that of the framework's checkout, is not the one in this `scion`.
+pub(crate) fn refuse_another_runner(dir: &Path) -> Result<(), String> {
+    for (name, own) in [("classes.dex", RUNNER_DEX), ("ScionActivity.aar", RUNNER_AAR)] {
+        if fs::read(dir.join(name)).ok().as_deref() != Some(own) {
+            return Err(format!("{} is not the Android runner in this scion: build scion again, and it takes the new one in", dir.join(name).display()));
+        }
     }
+    Ok(())
 }
 
 /// The SHA-256 of what [`runner_dex`] returns.
-pub(crate) fn runner_dex_sha256(project_root: &Path) -> Result<String, String> {
-    android_runner_dex(project_root).map_or_else(|| Ok(sha256_hex(RUNNER_DEX)), |dex| sha256_file(&dex))
+pub(crate) fn runner_dex_sha256() -> String {
+    sha256_hex(RUNNER_DEX)
 }
 
 fn runner_cache() -> PathBuf {
@@ -159,9 +163,7 @@ pub fn build_debug_apk(opts: &ShipOptions, abi: &str, features: Option<&str>) ->
         .ok_or("the Android SDK was not found: set ANDROID_HOME to it (`scion doctor` lists what is missing)")?;
     let (triple, linker_env, _) =
         android_abi_spec(abi).ok_or_else(|| format!("unsupported Android ABI '{abi}'"))?;
-    let linker = find_android_ndk_linker(&sdk, abi).ok_or_else(|| {
-        format!("the Android NDK has no linker for {abi}: install one under {}", sdk.join("ndk").display())
-    })?;
+    let linker = crate::android_sdk::ndk_linker(&sdk, abi)?;
     let runner_dex = runner_dex(&opts.project_root)?;
     let icon = app_icon::source(opts)?;
     let mut adapters = android_adapters::find(&opts.project_root, &opts.package)?;
@@ -366,7 +368,6 @@ mod tests {
         assert_eq!(materialise(dir.path(), "classes.dex", RUNNER_DEX).unwrap(), path);
         assert_eq!(fs::read(&path).unwrap(), RUNNER_DEX);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
-        assert_eq!(runner_dex_sha256(dir.path()).unwrap(), sha256_hex(RUNNER_DEX));
     }
 
     /// A pull request can put a file into an app, and an app is built in a directory that others write to.
@@ -382,10 +383,10 @@ mod tests {
         }
         assert_eq!(fs::read(runner_dex(&app).unwrap()).unwrap(), RUNNER_DEX);
         assert_eq!(fs::read(runner_aar(&app).unwrap()).unwrap(), RUNNER_AAR);
-        assert_eq!(runner_dex_sha256(&app).unwrap(), sha256_hex(RUNNER_DEX));
-        // The framework's own examples take the one beside them, which scion.lock pins.
+        // Nor is one that lies where the framework's own would: the checkout is known by its path, and by what is in it.
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello-lippie");
-        assert!(runner_aar(&example).unwrap().ends_with("templates/android-runner/ScionActivity.aar"));
+        assert_eq!(fs::read(runner_aar(&example).unwrap()).unwrap(), RUNNER_AAR);
+        assert!(refuse_another_runner(&dir.path().join("templates/android-runner")).unwrap_err().contains("is not the Android runner in this scion"));
     }
 
     #[test]

@@ -156,7 +156,8 @@ fn dispatch() -> ExitCode {
     }
 }
 
-/// Before a command starts the first Cargo in an app: a file there can name the Cargo.
+/// Before a command starts the first Cargo in an app: a file there can name the Cargo. `scion dev` also says when the framework is
+/// not the one that the app names.
 fn look_at_the_repository(args: &[String]) -> Result<(), String> {
     let builds = ["ai", "bench", "build", "check", "deploy", "dev", "go", "lock", "mcp", "open", "ota", "plugin", "run", "ship", "verify", "web"];
     if !builds.contains(&args[0].as_str()) {
@@ -167,6 +168,11 @@ fn look_at_the_repository(args: &[String]) -> Result<(), String> {
     let root = named.or(path).unwrap_or_else(|| PathBuf::from("."));
     for note in scion_cli::repository::look(&root)?.notes {
         eprintln!("[scion {}] {note}", args[0]);
+    }
+    if args[0] == "dev"
+        && let Some(difference) = scion_cli::framework_lock::difference(&root)?
+    {
+        eprintln!("[scion dev] {difference}");
     }
     Ok(())
 }
@@ -216,7 +222,8 @@ COMMANDS:
                                         enterprise also ports and stores (app-core, infra-device),
                                         fullstack also a server (backend, api-contract, infra-api)
     lock [--dir <app>]                  Bring Cargo.lock along with a Cargo.toml that was changed by hand,
-                                        and show what comes in. No build of an app changes it
+                                        and show what comes in. Take over the framework as it is now, in
+                                        scion.lock, and show its commits. No build changes either file
     add <module...> | add --list        Enable native SDK modules (push, camera, photos, audio,
                                         biometrics, location, secure-store, sqlite, ...): writes the
                                         [sdk] block in scion.toml and reports the Cargo features,

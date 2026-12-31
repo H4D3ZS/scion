@@ -14,6 +14,8 @@ import argparse, concurrent.futures, hashlib, os, pathlib, struct, sys, urllib.r
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIST = ROOT / "crates/scion-cli/bundled/android-sdk/packages.sha256"
 SDK = pathlib.Path(os.environ.get("ANDROID_HOME", pathlib.Path.home() / "Library/Android/sdk"))
+# Of the NDK a build uses the compilers with their C library, and nothing beside them.
+NDK_PART = "toolchains/llvm/prebuilt/darwin-x86_64"
 HERE = "macos" if sys.platform == "darwin" else "linux"
 BASE = "https://dl.google.com/android/repository/"
 # Package, system and archive. The names are in https://dl.google.com/android/repository/repository2-3.xml.
@@ -23,6 +25,7 @@ ARCHIVES = [
     ("build-tools;37.0.0", "windows", "build-tools_r37_windows.zip"),
     ("platforms;android-36", "any", "platform-36_r02.zip"),
     ("platforms;android-37.0", "any", "platform-37.0_r02.zip"),
+    ("ndk;30.0.16248370;" + NDK_PART.replace("/", ";"), "macos", "android-ndk-r30-darwin.zip"),
 ]
 
 
@@ -33,8 +36,8 @@ def ranged(url, start, end):
         return answer.read()
 
 
-def index(archive):
-    """The files of an archive on the server: name -> (CRC-32, size, method, offset of its header, packed size)."""
+def index(archive, part=""):
+    """The files of an archive on the server, below `part`: name -> (CRC-32, size, method, offset of its header, packed size)."""
     url = BASE + archive
     with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60) as answer:
         size = int(answer.headers["Content-Length"])
@@ -48,7 +51,12 @@ def index(archive):
         files[directory[at + 46:at + 46 + name].decode()] = (crc, full, method, offset, packed)
         at += 46 + name + extra + comment
     # sdkmanager unpacks what is below the one directory that an archive has.
-    return {name.split("/", 1)[1]: about for name, about in files.items() if not name.endswith("/")}
+    files = {name.split("/", 1)[1]: about for name, about in files.items() if not name.endswith("/")}
+    return {name.removeprefix(part): about for name, about in files.items() if name.startswith(part)}
+
+
+def part_of(package):
+    return NDK_PART + "/" if package.startswith("ndk;") else ""
 
 
 def member(archive, about):
@@ -68,8 +76,10 @@ def installed(package):
     files = {}
     for path in top.rglob("*"):
         if path.is_symlink():
-            sys.exit(f"{path} is a link, and no archive has one")
-        if path.is_file():
+            # In an archive a link is a file with the name of what it points to.
+            to = os.readlink(path)
+            files[path.relative_to(top).as_posix()] = (zlib.crc32(to.encode()), len(to.encode()), "-> " + to)
+        elif path.is_file():
             data = path.read_bytes()
             files[path.relative_to(top).as_posix()] = (zlib.crc32(data), len(data), hashlib.sha256(data).hexdigest())
     files.pop("package.xml", None)  # sdkmanager adds it.
@@ -94,7 +104,7 @@ def check():
         if files is None:
             print(f"{package}: not executed, it is not installed in {SDK}")
             continue
-        served = {name: about[:2] for name, about in index(archive).items()}
+        served = {name: about[:2] for name, about in index(archive, part_of(package)).items()}
         differ = [name for name in served.keys() | files.keys() if served.get(name) != files.get(name, (None,))[:2]]
         mine = [str(len(files)), digest({name: about[2] for name, about in files.items()})]
         good = not differ and listed.get((package, system)) == mine
@@ -105,7 +115,7 @@ def check():
 
 def make():
     for package, system, archive in ARCHIVES:
-        here, served = installed(package) or {}, index(archive)
+        here, served = installed(package) or {}, index(archive, part_of(package))
         files = {name: here[name][2] for name, about in served.items() if name in here and here[name][:2] == about[:2]}
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             rest = [name for name in served if name not in files]

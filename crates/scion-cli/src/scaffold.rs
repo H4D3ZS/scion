@@ -439,6 +439,9 @@ fn with_versions_of(source: &ScionSource, mut made: ScaffoldResult) -> ScaffoldR
     let ScionSource::LocalPath(framework) = source else { return made };
     if framework.join("Cargo.lock").is_file() && crate::lockfile::bring_along(&made.root).is_ok() {
         made.files.push("Cargo.lock".to_string());
+        if crate::framework_lock::take_over(&made.root).is_ok_and(|said| !said.is_empty()) {
+            made.files.push(crate::framework_lock::LOCK.to_string());
+        }
     }
     made
 }

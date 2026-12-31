@@ -54,7 +54,7 @@ fn a_short_list_is_not_reported_as_repeated_copy_but_four_equal_cards_are() {
 fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
     let tmp = unique_temp_dir("new");
     let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
-    assert_eq!(res.files.len(), 17);
+    assert_eq!(res.files.len(), 18);
     // A modular workspace: a thin root package, the shell, the tokens and one feature crate.
     for rel in [
         "Cargo.toml",
@@ -72,6 +72,7 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
         "crates/features/home/src/screens/home.rs",
         "tests/app.rs",
         "Cargo.lock",
+        "scion.lock",
     ] {
         assert!(res.root.join(rel).is_file(), "{rel}");
     }
@@ -1236,7 +1237,9 @@ fn a_new_app_starts_on_the_versions_of_the_framework() {
 
     let tmp = unique_temp_dir("scaffold_versions");
     let app = scaffold_project(&tmp, "pinned-app").expect("scaffold pinned-app");
-    assert_eq!(app.files.last().map(String::as_str), Some("Cargo.lock"));
+    // And it says which framework that is.
+    assert_eq!(app.files[app.files.len() - 2..], ["Cargo.lock", "scion.lock"]);
+    assert_eq!(scion_cli::framework_lock::difference(&app.root), Ok(None));
     let (app, framework) = (versions_in(&app.root.join("Cargo.lock")), versions_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock")));
     assert!(app.contains_key("taffy") && app.contains_key("jni"), "{app:?}");
     for (name, versions) in &app {

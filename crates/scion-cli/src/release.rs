@@ -492,6 +492,7 @@ pub fn run_release_in(opts: &ShipOptions, scion_home: &Path) -> Result<ReleaseRe
         return Ok(report);
     }
     validate(&opts, stage)?;
+    report.notes.extend(crate::ship::made_with(&opts.project_root)?);
     if opts.platform == ShipPlatform::Ios {
         // For a cached shell too: it was built without the adapter. A build without Xcode refuses a pinned
         // archive below.

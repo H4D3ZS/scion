@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,12 +27,60 @@ use crate::doctor::DoctorCheck;
 /// when `Cargo.lock` changes.
 pub const MIN_RUST: (u32, u32) = (1, 91);
 
-/// Restores the rustup proxy on a host where the fork's own installer replaced it.
+/// Restores the rustup proxy on a host where the fork's own installer replaced it. The fork's own way back is a script from the
+/// network, piped into a shell. A proxy is rustup itself under another name.
 const FORK_UNINSTALL: &str = if cfg!(windows) {
-    "& ([scriptblock]::Create((irm https://huacnlee.github.io/cargo/install.ps1))) -Uninstall"
+    "copy \"%USERPROFILE%\\.cargo\\bin\\rustup.exe\" \"%USERPROFILE%\\.cargo\\bin\\cargo.exe\""
 } else {
-    "curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh -s -- --uninstall"
+    "ln -sf rustup \"${CARGO_HOME:-$HOME/.cargo}/bin/cargo\""
 };
+
+/// `<version> <component> <target> <sha256>`, made by `scripts/rust-release.py`.
+const RELEASES: &str = include_str!("../bundled/rust/releases.sha256");
+
+/// Which Rust builds the project at `root`, for a report, and whether it is the release that it says it is: rustup keeps the
+/// manifest that it installed from, with the SHA-256 of every archive.
+///
+/// # Errors
+/// When one of them is not the one of that release.
+pub(crate) fn held_rust(root: &Path) -> Result<String, String> {
+    let ask = |args: &[&str]| {
+        let out = Command::new("rustc").args(args).current_dir(root).output().ok().filter(|out| out.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let Some((line, sysroot)) = ask(&["-V"]).zip(ask(&["--print", "sysroot"])) else { return Err("rustc does not say which it is".into()) };
+    let version = line.split(' ').nth(1).unwrap_or_default().to_string();
+    let manifest = std::fs::read_to_string(Path::new(&sysroot).join("lib/rustlib/multirust-channel-manifest.toml")).unwrap_or_default();
+    compared_rust(&version, &manifest, RELEASES)
+}
+
+fn compared_rust(version: &str, manifest: &str, releases: &str) -> Result<String, String> {
+    let mut installed: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut at = None;
+    for line in manifest.lines() {
+        if let Some(table) = line.strip_prefix("[pkg.").and_then(|rest| rest.strip_suffix(']')) {
+            at = table.split_once(".target.").map(|(part, target)| (part.trim_matches('"').to_string(), target.trim_matches('"').to_string()));
+        } else if line.starts_with('[') {
+            at = None;
+        } else if let Some((at, sha256)) = at.clone().zip(line.strip_prefix("xz_hash = \"").and_then(|rest| rest.strip_suffix('"'))) {
+            installed.insert(at, sha256.to_string());
+        }
+    }
+    let listed: Vec<Vec<&str>> = releases.lines().filter(|line| !line.starts_with('#')).map(|line| line.split(' ').collect()).filter(|row: &Vec<&str>| row[0] == version).collect();
+    if listed.is_empty() {
+        return Ok(format!("built with Rust {version}, a release that Scion has no checksums of"));
+    }
+    if installed.is_empty() {
+        return Ok(format!("built with Rust {version}, which rustup did not install: nothing says what it is made of"));
+    }
+    for row in listed {
+        let found = installed.get(&(row[1].to_string(), row[2].to_string()));
+        if found.is_some_and(|found| found != row[3]) {
+            return Err(format!("the installed Rust {version} is not the release: its manifest has another {} for {}. Install it again: rustup toolchain uninstall {version}, and then install it", row[1], row[2]));
+        }
+    }
+    Ok(format!("built with Rust {version}, whose archives are those of the release"))
+}
 
 /// Whether a `cargo --version` line comes from the `huacnlee/cargo` fork.
 pub fn is_fork(version_line: &str) -> bool {
@@ -440,6 +489,22 @@ fn exe(tool: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_of_rust_is_the_one_that_is_listed() {
+        let list = |sum: &str| format!("# a comment\n1.98.1 rustc aarch64-apple-darwin {sum}\n1.98.1 rust-std aarch64-apple-ios bbbb\n");
+        let manifest = "date = \"2026-09-03\"\n[pkg.rustc]\nversion = \"1\"\n[pkg.rustc.target.aarch64-apple-darwin]\nhash = \"zz\"\nxz_hash = \"aaaa\"\n[pkg.other]\nxz_hash = \"cccc\"\n";
+        assert!(compared_rust("1.98.1", manifest, &list("aaaa")).unwrap().ends_with("whose archives are those of the release"));
+        let error = compared_rust("1.98.1", manifest, &list("dddd")).unwrap_err();
+        assert!(error.contains("is not the release") && error.contains("rustc for aarch64-apple-darwin"), "{error}");
+        // What cannot be compared is said, and is no reason to stop: a newer Rust comes every six weeks.
+        assert!(compared_rust("1.99.0", manifest, &list("aaaa")).unwrap().contains("no checksums of"));
+        assert!(compared_rust("1.98.1", "", &list("aaaa")).unwrap().contains("rustup did not install"));
+        // The one that this repository is accepted with is on the list.
+        let versions = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/setup/versions.env")).unwrap();
+        let accepted = versions.lines().find_map(|line| line.strip_prefix("RUST_TOOLCHAIN=")).unwrap();
+        assert!(RELEASES.lines().any(|line| line.starts_with(&format!("{accepted} rustc "))), "scripts/rust-release.py --make {accepted}");
+    }
     use std::fs;
 
     const FORK: &str = "cargo 1.102.0 (6ac1245fa 2026-12-14) (huacnlee/cargo 0.103.0-3, https://huacnlee.github.io/cargo/)";
@@ -530,7 +595,7 @@ mod tests {
             let check = get(&facts, id);
             assert!(!check.ok && check.optional, "{id}");
         }
-        assert!(get(&facts, "build:cargo-proxy").fix.is_some_and(|f| f.contains("ninstall")));
+        assert!(get(&facts, "build:cargo-proxy").fix.is_some_and(|f| f.contains("rustup") && !f.contains("http")));
         // Another binary in the proxy's place has nothing to uninstall.
         facts.cargo = healthy().cargo;
         assert_eq!(get(&facts, "build:cargo-proxy").fix.as_deref(), Some("rustup self update"));

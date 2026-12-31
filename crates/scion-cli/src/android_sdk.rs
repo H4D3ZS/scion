@@ -20,8 +20,7 @@ pub(crate) const BUILD_TOOLS: &str = "37.0.0";
 /// The platform an app is compiled against.
 pub(crate) const PLATFORM: &str = "android-36";
 
-/// The NDK that this repository is built and accepted with. Its compiler and its C library get into an app, and it is not
-/// held to anything here: any installed one is taken.
+/// The NDK that this repository is built and accepted with. Its compiler and its C library get into an app.
 pub(crate) const NDK: &str = "ndk;30.0.16248370";
 
 /// What `sdkmanager` adds to a package by itself.
@@ -36,6 +35,21 @@ pub fn tool(sdk: &Path, tool: &str) -> Result<PathBuf, String> {
 /// The `android.jar` that an app is compiled against, after its package was compared.
 pub fn platform_jar(sdk: &Path) -> Result<PathBuf, String> {
     Ok(held(sdk, &platform())?.join("android.jar"))
+}
+
+/// The linker of the [`NDK`] for `abi`. On macOS what a build uses of the NDK is compared as the packages above are. For the other
+/// systems this repository has no digest of it, and the version alone is held.
+pub fn ndk_linker(sdk: &Path, abi: &str) -> Result<PathBuf, String> {
+    let (_, _, clang) = crate::paths::android_abi_spec(abi).ok_or_else(|| format!("unsupported Android ABI '{abi}'"))?;
+    let host = match std::env::consts::OS {
+        "macos" => "darwin-x86_64",
+        "windows" => "windows-x86_64",
+        _ => "linux-x86_64",
+    };
+    let used = format!("{NDK};toolchains;llvm;prebuilt;{host}");
+    let dir = if expected(&used).is_ok() { held(sdk, &used)? } else { present(sdk, &used)? };
+    let linker = dir.join("bin").join(clang);
+    if linker.is_file() { Ok(linker) } else { Err(format!("{NDK} has no {clang}")) }
 }
 
 /// `build-tools;37.0.0`, as `sdkmanager` names it.
@@ -79,15 +93,28 @@ fn held(sdk: &Path, package: &str) -> Result<PathBuf, String> {
     held_to(sdk, package, expected(package)?, &scion_home().join("cache/android-sdk"))
 }
 
-fn held_to(sdk: &Path, package: &str, sha256: &str, seen: &Path) -> Result<PathBuf, String> {
+/// The directory of `package` in `sdk`. It can be a part of a package, and then the whole is what gets installed.
+fn present(sdk: &Path, package: &str) -> Result<PathBuf, String> {
     let dir = package.split(';').fold(sdk.to_path_buf(), |at, part| at.join(part));
+    let package = whole(package);
     if !dir.is_dir() {
         return Err(format!(
             "{package} is not in the Android SDK at {}, and Scion builds with no other version. Install it: {}",
             sdk.display(),
-            install(package)
+            install(&package)
         ));
     }
+    Ok(dir)
+}
+
+/// The package that `package` is a part of, or itself.
+fn whole(package: &str) -> String {
+    package.split(';').take(2).collect::<Vec<_>>().join(";")
+}
+
+fn held_to(sdk: &Path, package: &str, sha256: &str, seen: &Path) -> Result<PathBuf, String> {
+    let dir = present(sdk, package)?;
+    let package = whole(package);
     // Hashing takes seconds, and looking at sizes and times does not.
     let state = format!("{sha256} {}", state(&dir)?);
     let mark = seen.join(&scion_ota::sha256_hex(dir.display().to_string().as_bytes())[..24]);
@@ -100,7 +127,7 @@ fn held_to(sdk: &Path, package: &str, sha256: &str, seen: &Path) -> Result<PathB
             "{package} in {} is not what Google released: a file in it was changed, added or lost (its digest is {found}, and Scion's list \
              has {sha256}). Nothing of it was used. Remove that directory and install it again: {}",
             dir.display(),
-            install(package)
+            install(&package)
         ));
     }
     let written = fs::create_dir_all(seen).and_then(|()| fs::write(&mark, state));
@@ -174,6 +201,11 @@ mod tests {
         }
         assert!(held(&sha256).is_ok());
         assert!(held(&"0".repeat(64)).is_err(), "the mark is of another list");
+        // A part of a package is refused with the command for the whole.
+        let error = held_to(&sdk, "ndk;1.0;toolchains;llvm", "", &seen).unwrap_err();
+        assert!(error.starts_with("ndk;1.0 is not in the Android SDK") && error.ends_with("sdkmanager \"ndk;1.0\""), "{error}");
+        fs::create_dir_all(sdk.join("ndk/9.9/toolchains/llvm")).unwrap();
+        assert!(ndk_linker(&sdk, "arm64-v8a").unwrap_err().starts_with(&format!("{NDK} is not in")), "a newer one is another one");
     }
 
     #[test]
@@ -183,6 +215,7 @@ mod tests {
         let systems = |package: &str| rows.iter().filter(|row| row[0] == package).map(|row| row[1]).collect::<Vec<_>>();
         assert_eq!(systems(&build_tools()), ["linux", "macos", "windows"]);
         assert_eq!(systems(&platform()), ["any"]);
+        assert_eq!(systems(&format!("{NDK};toolchains;llvm;prebuilt;darwin-x86_64")), ["macos"]);
         // scripts/setup installs what is asked for here, so nobody meets the refusal on a machine it prepared.
         let versions = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/setup/versions.env")).unwrap();
         let installed = versions.lines().find_map(|line| line.strip_prefix("ANDROID_PACKAGES=")).unwrap();
@@ -199,7 +232,7 @@ mod tests {
             eprintln!("not executed: no Android SDK");
             return;
         };
-        for made in [tool(&sdk, "aapt2"), platform_jar(&sdk)] {
+        for made in [tool(&sdk, "aapt2"), platform_jar(&sdk), ndk_linker(&sdk, "arm64-v8a")] {
             match made {
                 Ok(path) => assert!(path.is_file(), "{}", path.display()),
                 Err(why) if why.contains("is not in the Android SDK") && std::env::var_os("SCION_REQUIRE_JVM").is_none() => eprintln!("not executed: {why}"),

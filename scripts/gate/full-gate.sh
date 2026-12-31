@@ -48,6 +48,7 @@ step python3 scripts/setup/test_bootstrap.py
 step python3 scripts/test_android_lists.py
 step python3 scripts/android-gradle-list.py
 step python3 scripts/android-sdk-packages.py
+step python3 scripts/rust-release.py
 step cargo update --workspace --locked --offline
 step python3 scripts/setup/test_acceptance.py
 step cargo clippy --workspace --all-targets --no-deps -- -D warnings

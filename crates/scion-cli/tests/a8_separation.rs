@@ -329,7 +329,7 @@ fn a_starter_app_has_no_file_and_no_rule_of_a_larger_one() {
     assert_eq!(files, [
         ".cargo/config.toml", ".gitignore", ".mcp.json", "Cargo.lock", "Cargo.toml", "README.md", "crates/app-shell/Cargo.toml",
         "crates/app-shell/src/lib.rs", "crates/design-tokens/Cargo.toml", "crates/design-tokens/src/lib.rs",
-        "crates/features/home/Cargo.toml", HOME_LIB, HOME, "scion.toml", "src/lib.rs", "src/main.rs", "tests/app.rs",
+        "crates/features/home/Cargo.toml", HOME_LIB, HOME, "scion.lock", "scion.toml", "src/lib.rs", "src/main.rs", "tests/app.rs",
     ]);
     assert!(!app.read("Cargo.toml").contains("metadata"));
     let report = app.check();

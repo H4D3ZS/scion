@@ -862,6 +862,7 @@ mod cli {
             // The versions this workspace builds with, so that Cargo has them all.
             self.write("app/Cargo.lock", read("Cargo.lock"));
             scion_cli::lockfile::bring_along(&self.app()).unwrap();
+            scion_cli::framework_lock::take_over(&self.app()).unwrap();
             // `scion check` looks for an Android SDK, and a store build is refused where it finds none.
             self.write("home/Library/Android/sdk/.keep", "");
             self.audit_finds(false);
@@ -1147,7 +1148,7 @@ mod cli {
             &format!(
                 "locked=; [ \"$1\" = --locked ] && {{ locked=$1; shift; }}\n\
                  case \"$1 $2\" in\n\"metadata --no-deps\") '{real}' \"$@\" | {filter} ;;\n\
-                 build*) echo '{built}' ;;\n*) exec '{real}' $locked \"$@\" ;;\nesac"
+                 build*) echo '{built}' ;;\naudit*) echo '{{\"vulnerabilities\":{{\"list\":[]}},\"warnings\":{{}}}}' ;;\n*) exec '{real}' $locked \"$@\" ;;\nesac"
             ),
         );
     }
@@ -1207,6 +1208,14 @@ mod cli {
         refused("scion check reported DEGRADED", "never ran");
         sandbox.write("home/Library/Android/sdk/.keep", "");
 
+        // Another framework than the one that the app names, and an app that names none.
+        let lock = fs::read_to_string(sandbox.app().join("scion.lock")).unwrap();
+        sandbox.write("app/scion.lock", lock.replace("tree_sha256 = \"", "tree_sha256 = \"0"));
+        refused("`scion lock` takes this one over", "never ran");
+        fs::remove_file(sandbox.app().join("scion.lock")).unwrap();
+        refused("does not say which framework", "never ran");
+        sandbox.write("app/scion.lock", lock);
+
         // An app that does not use Scion has nothing to verify, and `--static-only` does not try.
         cargo_builds(&sandbox, "", "sed 's/\"name\":\"scion-ui\"/\"name\":\"other\"/'");
         refused("scion verify never ran for `hello-lippie`", "RUSTSEC");
@@ -1226,11 +1235,11 @@ mod cli {
     impl Android {
         fn new() -> Option<Self> {
             use scion_cli::android_sdk;
-            use scion_cli::paths::{find_android_ndk_linker, find_android_sdk, find_jdk_tool};
+            use scion_cli::paths::{find_android_sdk, find_jdk_tool};
             let found = find_android_sdk().and_then(|sdk| {
                 android_sdk::tool(&sdk, "apksigner").ok()?;
                 find_jdk_tool("keytool")?;
-                Some((sdk.display().to_string(), find_android_ndk_linker(&sdk, "arm64-v8a")?))
+                Some((sdk.display().to_string(), android_sdk::ndk_linker(&sdk, "arm64-v8a").ok()?))
             });
             let Some((sdk, linker)) = found else {
                 assert!(std::env::var_os("SCION_REQUIRE_JVM").is_none(), "SCION_REQUIRE_JVM is set and there is no Android SDK with an NDK and a JDK");
@@ -1834,6 +1843,7 @@ mod cli {
         sandbox.tool("xcodebuild", "");
         let out = sandbox.scion(&["open", "ios", "--no-open"]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(sandbox.log().contains("-onlyUsePackageVersionsFromResolvedFile"), "{}", sandbox.log());
         let xcodeproj = sandbox.app().join(".scion/ios/App.xcodeproj");
         let project = fs::read_to_string(xcodeproj.join("project.pbxproj")).unwrap();
         for expected in [
@@ -1911,6 +1921,21 @@ mod cli {
         for class in ["ScionPluginPay", "PayMath"] {
             assert!(classes.contains(class), "{class} is not in the app");
         }
+
+        // Each compiler wrote down what it read, and a file from outside the plugin is found in it, whatever stood around it.
+        let refuse_outside = |derived: PathBuf| scion_cli::xcode::refuse_outside(&sandbox.app(), "demo", &derived);
+        assert_eq!(refuse_outside(made.join("derived")), Ok(()));
+        assert!(refuse_outside(sandbox.0.join("vendor-none")).is_err());
+        sandbox.write("app/shared/rate.h", "");
+        let math = sandbox.app().join("plugins/pay/native/ios/math/PayMath.m");
+        let inside = fs::read_to_string(&math).unwrap();
+        fs::write(&math, format!("#ifdef __OPTIMIZE__\n#include \"../../../../../shared/rate.h\"\n#endif\n{inside}")).unwrap();
+        let archive = ["archive", "-archivePath", &made.join("App.xcarchive").display().to_string()].map(str::to_string);
+        let out = xcodebuild(&project, &made.join("archived"), &archive.each_ref().map(String::as_str));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let error = refuse_outside(made.join("archived/derived")).unwrap_err();
+        assert!(error.contains("shared/rate.h, which is outside"), "{error}");
+        fs::write(&math, inside).unwrap();
 
         // A mistake in the adapter stops this build too.
         sandbox.write("app/plugins/pay/native/ios/PayPlugin.swift", PAY_SWIFT.replace("PayMath.twice(21)", "\"no number\""));
