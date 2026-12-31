@@ -3,7 +3,16 @@
 > **New on 31 December 2026, and for development only:** `ReorderableList`, `zoomable_image`, boxes whose content keeps its shape while they grow,
 > and rows that give way by themselves. An independent reading found that a list which gets shorter during a drag ends the app, that rows can stay
 > in the wrong place on iOS after a drag to the edge, that what is in a growing card can lose its place, and that a zoomed photo can vanish when the
-> phone is turned. It is being corrected, and this note goes when a second reader has said yes.
+> phone is turned. All of it is corrected, and this note goes when a second reader has said yes.
+>
+> Where it was seen, and it was on no phone:
+>
+> - a row with a button in it is lifted by the button too: **emulator** (Android, API 36); by the button it was not tried on iOS;
+> - one tap on a picture that zooms is told once: **simulator** (iOS), **emulator** (Android);
+> - a quick drag of an enlarged picture was told as a tap on Android, and is not any more: **emulator**;
+> - a page opened from a card was not seen on Android until its flight was over, and is now seen growing: **emulator**. On iOS: **simulator**.
+>
+> [What was done and what was not](evidence/framework-10/motion-performance.md).
 
 Scion has exactly one motion implementation. `scion_core::motion` integrates the physics,
 `scion_core::motion_host` holds the bookkeeping around it, and `scion_core::motion_wire` serialises
