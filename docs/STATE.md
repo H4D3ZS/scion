@@ -54,7 +54,13 @@ for left in signed_out().left {    // then this, on the UI thread, in the one pl
   in an empty one. So tell your server before, and wait for its answer: a request that is out ends here.
 - What iOS and Android still hold of the screens is not used any more, also when the app ends in the next second.
 - What you keep outside the runtime for a person you name once, with how it goes: `cx.forgets("the draft", || ..)`, or `forgets(..)` for a part of
-  the process. Notifications, shared items and transfers name theirs.
+  the process. These are named by the framework: notifications that wait and that are shown, answers nobody has dealt with
+  (`push::unfinished()` has them before), the registration for pushes, what was shared, what a widget shows, and transfers. Live Activities
+  are the app's to name, because it started them (`end_activities` in `examples/notifications`).
+- **Expect something in `left`**: iOS does not say when it has drawn a widget again or stopped a transfer, and Firebase needs a connection to
+  stop. The registration is ended by a later start then, and until that a push for the last person can still come. Have the server forget the
+  token first, and name whom each push is for: [NOTIFICATIONS.md](NOTIFICATIONS.md#whom-a-push-is-for).
+- Somebody else can come without a sign-out: the sign-in ran out, and another person signs in. Compare, and call it then too.
 - Never ignore `left`. It names what is still there and why.
 - `request_rebuild()` starts over too, and is **no** sign-out: what the system holds stays good.
 

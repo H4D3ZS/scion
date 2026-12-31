@@ -51,6 +51,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - `scion-push-server`: payloads, keys and answers of Apple's service and Firebase, for a server.
 - `scion ship` refuses a provisioning profile without push before it compiles, for an app that asks for it.
 - An iOS app without `push` no longer has the methods of a push app in its delegate.
+- `push::signed_in` and `only_for` on the server: a push for somebody who has signed out opens nothing and reaches no handler.
 - `background_push`, `background_tasks::carry_on` (iOS 26 shows it), `transfers` and `app_group`.
 - **Breaking**: the module `push` is two. `notifications` is what the phone shows by itself and needs no entitlement and no profile;
   `push` is what comes from a server, and brings the other along. Both are `sdk::push` in Rust.
@@ -58,7 +59,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   repeats, and one that a set clock went past is shown. Alarms are set again at every start, after a force stop too.
 - What the user did with a notification is on disk until the handler has returned, and given again if the process ended before
   (`Response::{key, given_before}`, `push::{unfinished, settle}`).
-- `push::forget_all`, `app_group::clear` and `transfers::{running, cancel_all}`, for a sign-out. `push::unregister` is awaited, and a push
+- A sign-out (`signed_out()`) takes along notifications, unfinished answers, the registration for pushes, what was shared, what the
+  widgets show, and transfers. New for that: `app_group::clear` and `transfers::{running, cancel_all}`. `scion check` warns about an app with
+  a gate or a sign-in that never calls it (SCION032). `push::unregister` is awaited, and a push
   service has a way to stop (`RemotePushProvider::stop`). `push::cancel_all` says whether it worked.
 - `transfers` and `share::share_file` work on Android, and so does what other apps share with the app (`[android] share`,
   `app_group::{on_received, received}`). The picture in the status bar is made from the app's icon.

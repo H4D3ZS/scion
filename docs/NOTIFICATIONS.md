@@ -109,6 +109,23 @@ the app was closed: any app on the phone could send the same intent, so only its
 most: `BadDeviceToken` is **not** a reason to delete a token. A build that was signed for the other service gives it for
 every user.
 
+## Whom a push is for
+
+A phone changes hands, and a push for the last person can still be on its way. The server names the person, and the app says who is there:
+
+```rust
+push::signed_in("user-7")?;                       // after a sign-in, and in `on_launch` while somebody is signed in
+Push::alert(id, environment, alert).only_for("user-7")   // on the server; `fcm::Message` has it, too. Without this crate: "scion_for"
+```
+
+- A push that names somebody else opens nothing, is not shown while the app is open, and reaches no handler. `push::on_misdirected` hears the
+  name, and nothing else of it: tell the server that this phone is no longer theirs.
+- `signed_out()` forgets the name. `signed_in` with another name is refused before that.
+- The name is in the payload, where Apple and Google can read it: an id, and no address.
+- **A push without a name is for whoever has the phone**, and so is every push of an app that never calls `signed_in`.
+- **While the app is closed the system shows it before the app can look**, on both phones. So nothing private belongs into the text. The tap
+  opens the app at its first screen.
+
 ## An app that embeds a Scion screen
 
 It keeps its delegates, and passes on what is Scion's: `scion_embed_forwards_tokens`, `scion_embed_device_token`,
@@ -117,17 +134,7 @@ It keeps its delegates, and passes on what is Scion's: `scion_embed_forwards_tok
 
 ## When somebody signs out
 
-The phone may be somebody else's in a minute. What waits for the first one would reach the second:
-
-| Of the first one | Goes with |
-|---|---|
-| Notifications that wait and that are shown, the number on the icon, answers that nobody has dealt with, the registration | `push::forget_all()` |
-| What a widget shows, and what was shared | `app_group::clear()` |
-| Downloads and uploads on their way (`transfers::running()`) | `transfers::cancel_all()` |
-| Live Activities | `end` of each that the app started |
-
-Each says what it could not clear. Tell the server first: it is what stops a push for certain. An answer that was typed and not sent is
-deleted; `push::unfinished()` has it before.
+`signed_out()`, once, as [STATE.md](STATE.md#somebody-signs-out) has it. What this guide is about is named there already.
 
 ## Work in the background
 

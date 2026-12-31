@@ -5,13 +5,13 @@
 #
 #   scripts/android-notifications.sh <serial> [part ...]   # an emulator that is up, with API 33 or later, without Play
 #
-# The parts are: taps answers strangers shared reminders clock stop late restart. Without one, all of them. It prints one line for
+# The parts are: taps answers strangers shared accounts reminders clock stop late restart. Without one, all of them. It prints one line for
 # each check, `passed` or `failed`, a line `measured` for what only a system can say, and ends with 1 if one failed. A
 # screenshot of each step is in the folder that it names at the end. The taps are made in the shade itself, by what is
 # written there. The clock is set, so the image has to allow `adb root`.
 set -u
 serial=${1:?usage: $0 <serial of an emulator> [part ...]}; shift
-parts=${*:-taps answers strangers shared reminders clock stop late restart}
+parts=${*:-taps answers strangers shared accounts reminders clock stop late restart}
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 app=dev.scion.notifications
 out=$(mktemp -d "${TMPDIR:-/tmp}/scion-notifications.XXXXXX"); failed=0
@@ -60,7 +60,7 @@ taps() {
   home_screen; tap "Order update in 5 s"; end_process; check "the process has ended" $?
   sleep 8; shade; sees "Your order is on its way"; r=$?; shot closed; check "it comes with the app closed" $r
   tap "Your order is on its way"; sees "Order 42"; r=$?; shot cold; check "a tap opens the order, cold" $r
-  home_screen; tap "Order update in 5 s"; tap "Sign out"; end_process; sleep 8; shade
+  home_screen; tap "Order update in 5 s"; tap "My sign-in has run out"; end_process; sleep 8; shade
   tap "Your order is on its way"; sees "A notification that you tap now"; r=$?; shot gate; check "a tap waits behind the sign-in" $r
   tap "Sign in"; sees "Order 42"; r=$?; shot behind; check "and opens the order after it" $r
 }
@@ -104,6 +104,16 @@ shared() {
   # A path that this app can read and the sender cannot.
   sh am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM file:///data/data/$app/files/scion-kv.json -n $app/dev.scion.runner.ScionActivity >/dev/null
   sleep 3; [ -z "$(sh "run-as $app ls no_backup/scion_shared/received" 2>/dev/null)" ]; check "a stranger cannot have it read its own files" $?
+}
+
+# Somebody signs out with a reminder that waits, a notification that is shown and an order behind the sign-in.
+accounts() {
+  home_screen; tap "Quiet tip, every day"; tap "Order update in 5 s"; sleep 6; is_shown order-42; check "an order is shown" $?
+  tap "Sign out"; sleep 2; sees "A notification that you tap now"; check "the app starts over at the sign-in" $?
+  is_shown order-42; [ $? != 0 ]; check "nothing of the last person is shown" $?
+  [ "$(alarms)" = 0 ]; check "and nothing waits" $?
+  end_process; open_app; sees "A notification that you tap now"; check "nor after the next start" $?
+  tap "Sign in"; sees "Order update in 5 s"; r=$?; shot next; check "the next one begins at the first screen" $r
 }
 
 reminders() {
