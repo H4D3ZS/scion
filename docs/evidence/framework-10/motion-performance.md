@@ -182,7 +182,7 @@ By reading, the two have different causes: `scope/hooks.rs:96` and `runtime/keye
 
 - a card that closes, on Android: *compiled*, and not looked at on an emulator since its picture was changed (section 6);
 - no frame rate was measured: no phone is here;
-- the title of the screen beneath fades for a moment while the finger takes a page back in Travel;
+- while a finger takes a page back in Travel on iOS 26, a veil comes over the top of the screen beneath, title and filters alike, and goes when the status bar is dark again (**simulator**, one recording). By reading it is UIKit's own effect at the edge of a scroller under a bar, which `mounter/chrome.rs` asks for. Not corrected: no Simulator is here to see a correction on;
 - in a browser a picture in a growing card is not cropped, and a page does not come out of its card;
 - how smoothly a thrown list of photographs scrolls: no phone is here. A row is built and its picture asked for five rows before it is seen, and not three, because the spare rows are on the side the list moves to; and a picture that nobody waits for any more is not decoded;
 - on the largest screen the memory is what it was.
