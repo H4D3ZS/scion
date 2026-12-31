@@ -26,7 +26,8 @@ request without an answer is never sent again, also through `?`; the queue itsel
   after the screen was built; a calendar computes its month from the day that is chosen, and stood at the wrong one.
 - It is not given back to another build of the app, nor where the screen starts from another value now.
 - A screen in another tab or behind the lock finds its state when it is built, also after the app was ended once more before that.
-- On iOS the scene has no state while the app is built from it, so that a state it cannot be built from is not tried again.
+- On iOS the scene has no state while the app is built from it, so that a state it cannot be built from is not tried again. **This was wrong**, see
+  part two: iOS writes it down only when the app is up.
 
 **Secrets.** Left out are masked fields, those that ask for a password or a code, and those marked `.private()`, also after the field is closed.
 On the way a leak was found: the boxes for a passcode mask nothing, so DevTools and `scion mcp` showed the digits. They do not any more.
@@ -94,7 +95,7 @@ true as it stood; this is.
 | 8. A card number cannot be kept out | `Field::private`, `.private()` on any box around a field, content types for the number and the security code |
 | 9. Every route is written down | Not one that `from_route_id` refuses, nor one whose `comes_back` says no, nor what was opened from it |
 | 10, 11. Too much ends the app, or loses everything | 200 KiB for everything, the largest first. A debug build says what went, and `left_out` tells the app |
-| 12. A crash just after the start repeats | iOS holds nothing for the scene from its start until it next leaves the screen |
+| 12. A crash just after the start repeats | A state is used by one start. The framework notes which one, on both platforms, until the app has left the screen again |
 | 13. A new tab shows another tab's screen | A tab is found by its first screen |
 | 14, 15, 16. The queue loses a correction, asks about one's own change, shows an old value | `settle` takes what was sent; a decision counts for the later changes it covers; a repeated answer changes nothing |
 | 17, 18. Two handles, and an upgrade that panics | `StorageFault::ChangedElsewhere`; the example of an upgrade answers `None` |
@@ -103,6 +104,32 @@ true as it stood; this is.
 
 **Found on the way.** The order test of the queue has sixteen events now, five deep, and found one more: a conflict that the app's own rule
 settles left the next change to meet its own predecessor. Calendars copied the chosen day into a signal of their own and saved that one. A
-start that moves by itself, such as today, refused every form after midnight: `restores_over`.
+start that moves by itself, such as today, refused every form after midnight: `restores_over`. A document with numbers of many digits was read
+back one bit off and taken for somebody else's by the new check: Travel's own tests said so.
+
+**What only the Simulator showed**, iPhone 17 Pro, iOS 26.3, with a build of Finance that notes what iOS asks for and can end itself:
+
+- iOS shows an app that leaves the screen dark and light again, for its pictures, **on every trip to the background**. The app was built twice for
+  each, and came back without focus and keyboard. It keeps its look now while it is away, and looks again when it is back. What this costs: when
+  the appearance changes meanwhile, the picture in the app switcher is the old one until the app is opened.
+- Each of these builds installed the gate again and dropped what was open over it, so a sign-up began anew after a look at another app.
+- An app that ended itself while it was built was given the same state again, and ended again.
+- After a crash iOS stopped handing out the state, which was on the disk, until the Simulator was started again. Who tests there should know.
 
 ## What ran, part two
+
+| Tier | What | State |
+|---|---|---|
+| headless | The whole workspace without the CLI: 2,252 tests; 11 are left out by name | passed |
+| headless | Finance ended after each of 24 steps, Travel after each of 13; a form over midnight; a passcode in another tab when the phone goes dark | passed |
+| headless | The queue in every order of up to five of sixteen events | passed |
+| compiled | Clippy of the workspace, of the iOS host for the Simulator and of the Android host, with their base features | passed |
+| simulator, iPhone 17 Pro, iOS 26.3 | A passcode typed in the sign-up and the app left: the e-mail address and the open screens are in what iOS keeps, the passcode is not | passed |
+| simulator | Another app and back in the middle of the sign-up: the same screen, the text, the cursor in its field, and no second build of the app. The keys were not on the screen; Apple's Contacts did the same there | passed |
+| simulator | The phone goes dark while the app is away: one build when it is back, dark, the text is there | passed |
+| simulator | The app ends itself three seconds after it came back: the next start is a fresh one | passed |
+| simulator | It ends itself while it is built: the next start is given the same state, does not use it, and is up | failed, corrected, then passed |
+| simulator | The native tab bar and its third tab, after the system ended the app | passed |
+| | One planted fault for each correction, 33 | not executed yet |
+| | The lints of the hosts with each optional feature and for an iPhone, the tests of the CLI | not executed |
+| emulator, phone | Anything of part two | not executed |
