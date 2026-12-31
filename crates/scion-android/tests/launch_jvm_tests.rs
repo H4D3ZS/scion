@@ -17,7 +17,7 @@ fn find_jdk_bin(tool: &str) -> Option<PathBuf> {
     (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
 }
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 7] = [
     (
         "android/content/Intent.java",
         r#"
@@ -50,7 +50,7 @@ public class Bundle {
         return map.get(key);
     }
     public long getLong(String key) { Object v = map.get(key); return v instanceof Long ? (Long) v : 0; }
-    public java.util.Set<String> keySet() { return map.keySet(); }
+    public CharSequence getCharSequence(String key) { return (CharSequence) map.get(key); }
 }
 "#,
     ),
@@ -58,25 +58,14 @@ public class Bundle {
         "android/util/Log.java",
         "package android.util; public class Log { public static int w(String t, String m) { return 0; } }",
     ),
-    ("org/json/JSONException.java", "package org.json; public class JSONException extends Exception {}"),
+    ("android/content/Context.java", "package android.content; public class Context {}"),
     (
-        "org/json/JSONObject.java",
-        r#"
-package org.json;
-import java.util.TreeMap;
-/** Only what the test reads back; escaping is Android's own. */
-public class JSONObject {
-    private final TreeMap<String, Object> map = new TreeMap<>();
-    public JSONObject() {}
-    public JSONObject(String text) throws JSONException { throw new JSONException(); }
-    public JSONObject put(String key, Object value) throws JSONException {
-        if (value instanceof Double && ((Double) value).isNaN()) throw new JSONException();
-        map.put(key, value);
-        return this;
-    }
-    public String toString() { return map.toString(); }
-}
-"#,
+        "android/app/RemoteInput.java",
+        "package android.app; public class RemoteInput { public static android.os.Bundle getResultsFromIntent(android.content.Intent i) { return null; } }",
+    ),
+    (
+        "dev/scion/runner/ScionNotifications.java",
+        "package dev.scion.runner; class ScionNotifications { static boolean isOurs(android.content.Context c, String said) { return said.equals(\"secret\"); } }",
     ),
     (
         "dev/scion/runner/LaunchJvmHarness.java",
@@ -86,6 +75,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import java.util.Arrays;
 public final class LaunchJvmHarness {
+    private static final android.content.Context APP = new android.content.Context();
     private static void expect(String what, ScionLaunch got, int kind, String claim, String id, String link, String payload) {
         String want = kind + "|" + claim + "|" + id + "|" + link + "|" + payload;
         String is = got.kind + "|" + got.claim + "|" + got.id + "|" + got.link + "|" + got.payload;
@@ -107,27 +97,32 @@ public final class LaunchJvmHarness {
     }
     public static void main(String[] args) {
         String main = Intent.ACTION_MAIN, view = Intent.ACTION_VIEW;
-        expect("the icon", ScionLaunch.of(intent(main, null)), 0, "", "", "", "{}");
-        expect("no intent", ScionLaunch.of(null), 0, "", "", "", "{}");
-        expect("a deep link", ScionLaunch.of(intent(view, "scion://order/1")), 1, "", "", "scion://order/1", "{}");
+        expect("the icon", ScionLaunch.of(APP, intent(main, null)), 0, "", "", "", "{}");
+        expect("no intent", ScionLaunch.of(APP, null), 0, "", "", "", "{}");
+        expect("a deep link", ScionLaunch.of(APP, intent(view, "scion://order/1")), 1, "", "", "scion://order/1", "{}");
         // These two tapped notifications opened the app with nothing, before.
-        Intent own = intent(main, null, "scion.notification_id", "7", "scion.notification_posted", 1700L, "link", "scion://order/7");
-        expect("a notification of ours", ScionLaunch.of(own), 2, "7@1700", "7", "scion://order/7", "{link=scion://order/7}");
+        Intent own = intent(main, null, "scion.notification_id", "7", "scion.notification_posted", 1700L, "link", "scion://order/7",
+                "scion.payload", "{\"order\":7}", "scion.secret", "secret");
+        expect("a notification of ours", ScionLaunch.of(APP, own), 2, "7@1700/", "7", "scion://order/7", "{\"order\":7}");
         expect("one that leads nowhere",
-                ScionLaunch.of(intent(main, null, "scion.notification_id", "7", "scion.notification_posted", 1800L, "link", "")),
-                2, "7@1800", "7", "", "{link=}");
+                ScionLaunch.of(APP, intent(main, null, "scion.notification_id", "7", "scion.notification_posted", 1800L, "link", "", "scion.secret", "secret")),
+                2, "7@1800/", "7", "", "{}");
+        // Google's own code makes this one, and any other app can make the same: it is a link and no notification.
         expect("a Firebase message",
-                ScionLaunch.of(intent(main, null, "google.message_id", "0:17%ab", "link", "scion://chat/2", "count", 3, "raw", new byte[2], "ratio", Double.NaN)),
-                2, "0:17%ab", "0:17%ab", "scion://chat/2", "{count=3, google.message_id=0:17%ab, link=scion://chat/2}");
-        expect("a link in the extras alone", ScionLaunch.of(intent(main, null, "link", "scion://a")), 1, "", "", "scion://a", "{}");
+                ScionLaunch.of(APP, intent(main, null, "google.message_id", "0:17%ab", "link", "scion://chat/2", "count", 3, "raw", new byte[2], "ratio", Double.NaN)),
+                1, "", "", "scion://chat/2", "{}");
+        expect("another app says that it is ours",
+                ScionLaunch.of(APP, intent(main, null, "scion.notification_id", "7", "scion.button", "pay", "link", "scion://order/7", "scion.secret", "guess")),
+                1, "", "", "scion://order/7", "{}");
+        expect("a link in the extras alone", ScionLaunch.of(APP, intent(main, null, "link", "scion://a")), 1, "", "", "scion://a", "{}");
         // The recents open the app with the intent of the first time.
         own.flags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY;
-        expect("the recents", ScionLaunch.of(own), 0, "", "", "", "{}");
+        expect("the recents", ScionLaunch.of(APP, own), 0, "", "", "", "{}");
         // The activity is exported: whatever another app puts in must not take it down.
         Intent hostile = intent(view, "scion://order/9", "x", "y");
         hostile.extras.hostile = true;
-        expect("a bundle that cannot be read", ScionLaunch.of(hostile), 1, "", "", "scion://order/9", "{}");
-        expect("an id that is not text", ScionLaunch.of(intent(main, null, "scion.notification_id", 7)), 0, "", "", "", "{}");
+        expect("a bundle that cannot be read", ScionLaunch.of(APP, hostile), 1, "", "", "scion://order/9", "{}");
+        expect("an id that is not text", ScionLaunch.of(APP, intent(main, null, "scion.notification_id", 7)), 0, "", "", "", "{}");
 
         insets("the navigation bar", 132, 132, 132, 0);
         insets("the keyboard over it", 912, 132, 132, 912);

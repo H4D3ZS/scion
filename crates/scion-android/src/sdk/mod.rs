@@ -53,7 +53,7 @@ use jni::JavaVM;
     feature = "sdk-video"
 ))]
 use jni::jni_sig;
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-haptics"))]
+#[cfg(any(feature = "sdk-permissions", feature = "sdk-haptics", feature = "sdk-share"))]
 use jni::jni_str;
 
 #[cfg(feature = "sdk-haptics")]
@@ -91,7 +91,7 @@ pub fn set_host(vm: JavaVM, host: Global<JObject<'static>>) {
 /// Moves what the previous host was doing to the current one: requests it never answered end (they would
 /// refuse every later request), and monitoring starts again.
 fn host_replaced() {
-    #[cfg(feature = "sdk-push")]
+    #[cfg(feature = "sdk-notifications")]
     crate::push::permission_answered();
     #[cfg(feature = "sdk-biometrics")]
     dispatch_biometric_result(None, 2);
@@ -252,7 +252,7 @@ pub fn install_all() {
     scion_platform::sdk::haptics::install(AndroidHaptics);
     #[cfg(feature = "sdk-permissions")]
     scion_platform::sdk::permissions::install(AndroidPermissions);
-    #[cfg(feature = "sdk-push")]
+    #[cfg(feature = "sdk-notifications")]
     crate::push::install();
     #[cfg(feature = "sdk-clipboard")]
     scion_platform::sdk::clipboard::install(AndroidClipboard);
@@ -800,17 +800,22 @@ impl scion_platform::sdk::share::ShareProvider for AndroidShare {
     fn share_url(&self, url: &str, title: &str) -> Result<(), scion_platform::PlatformError> {
         share_ok(call_string_arg("scionShareText", url, "text/plain", title))
     }
-    fn share_file(
-        &self,
-        _path: &str,
-        _mime_type: &str,
-        _title: &str,
-    ) -> Result<(), scion_platform::PlatformError> {
-        // Android refuses a `file://` URI in another app's intent, and the app manifest declares no
-        // content provider that could hand out a `content://` one.
-        Err(scion_platform::PlatformError::Unavailable(
-            "sharing a file is not supported on Android; share text or a URL".to_string(),
-        ))
+    fn share_file(&self, path: &str, mime_type: &str, title: &str) -> Result<(), scion_platform::PlatformError> {
+        let refused = ask_host(|env, host| {
+            let args = [env.new_string(path)?, env.new_string(mime_type)?, env.new_string(title)?];
+            let args = args.each_ref().map(|text| JValue::Object(text.as_ref()));
+            let sig = jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+            let refused = env.call_method(host, jni_str!("scionShareFile"), sig, &args)?.l()?;
+            if refused.is_null() {
+                return Ok(None);
+            }
+            env.cast_local::<jni::objects::JString>(refused)?.try_to_string(env).map(Some)
+        });
+        match refused {
+            Ok(None) => Ok(()),
+            Ok(Some(why)) => Err(scion_platform::PlatformError::System(why)),
+            Err(why) => Err(scion_platform::PlatformError::System(why.to_string())),
+        }
     }
 }
 

@@ -91,7 +91,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionJobService_nativeRun<'caller>(
             let task = task.try_to_string(env)?;
             crate::process::ready(env, &app)?;
             // A task may want to say something to the user.
-            #[cfg(feature = "sdk-push")]
+            #[cfg(feature = "sdk-notifications")]
             crate::push::install();
             background::run(
                 &task,

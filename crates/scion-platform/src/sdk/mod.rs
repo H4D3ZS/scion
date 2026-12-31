@@ -11,7 +11,7 @@
 pub mod haptics;
 #[cfg(feature = "sdk-permissions")]
 pub mod permissions;
-#[cfg(feature = "sdk-push")]
+#[cfg(feature = "sdk-notifications")]
 pub mod push;
 #[cfg(feature = "sdk-background-push")]
 pub mod background_push;
@@ -99,7 +99,7 @@ impl std::fmt::Display for SdkError {
 impl std::error::Error for SdkError {}
 
 /// A coarse permission state shared by `permissions`, `push` and `location`.
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-location"))]
+#[cfg(any(feature = "sdk-permissions", feature = "sdk-notifications", feature = "sdk-location"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionStatus {
     /// The user granted the capability.

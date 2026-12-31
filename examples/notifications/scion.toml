@@ -4,8 +4,11 @@ bundle_id = "dev.scion.notifications"
 [links]
 scheme = "notifications"
 
+[android]
+share = ["text/plain", "image/*"]
+
 [sdk]
-enabled = ["push", "background-push", "background-tasks", "app-group"]
+enabled = ["background-push", "background-tasks", "app-group"]
 
 [sdk.usage]
 BGTaskSchedulerPermittedIdentifiers = ["dev.scion.notifications.refresh", "dev.scion.notifications.tidy", "dev.scion.notifications.export.*"]

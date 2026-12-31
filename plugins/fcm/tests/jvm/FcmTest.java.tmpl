@@ -22,16 +22,21 @@ public final class FcmTest {
         StringBuilder out = new StringBuilder();
         for (String line : ScionNotificationReceiver.HEARD) {
             String[] parts = line.split(" \\| ", -1);
-            org.json.JSONObject data = new org.json.JSONObject(parts[0].substring("message ".length()));
-            java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
-            for (java.util.Iterator<?> keys = data.keys(); keys.hasNext(); ) {
-                String key = (String) keys.next();
-                sorted.put(key, data.get(key));
-            }
-            out.append(sorted).append(" | ").append(parts[1]).append(" | ").append(parts[2]);
+            out.append(sorted(parts[0].substring("message ".length()))).append(" | ").append(sorted(parts[1]));
         }
         ScionNotificationReceiver.HEARD.clear();
         return out.toString();
+    }
+
+    private static String sorted(String json) throws Exception {
+        if (json.equals("null")) return "nothing";
+        org.json.JSONObject data = new org.json.JSONObject(json);
+        java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+        for (java.util.Iterator<?> keys = data.keys(); keys.hasNext(); ) {
+            String key = (String) keys.next();
+            sorted.put(key, data.get(key));
+        }
+        return sorted.toString();
     }
 
     private static RemoteMessage message(String... pairs) {
@@ -50,23 +55,26 @@ public final class FcmTest {
         ScionMessagingService service = new ScionMessagingService();
         // What Google puts beside the data of an app goes no further.
         service.onMessageReceived(message("google.message_id", "0:1", "from", "123", "google.sent_time", "5", "link", "app://orders/42", "nid", "n-7"));
-        check("a silent push", "{link=app://orders/42, nid=n-7} |  | ", heard());
-        service.onMessageReceived(message("google.message_id", "0:2", "gcm.n.e", "1", "gcm.n.title", "On its way", "gcm.n.body", "By 18:00", "link", "app://orders/42"));
-        check("one with a text", "{link=app://orders/42} | On its way | By 18:00", heard());
+        check("a silent push", "{link=app://orders/42, nid=n-7} | nothing", heard());
+        service.onMessageReceived(message("google.message_id", "0:2", "gcm.n.e", "1", "gcm.n.title", "On its way", "gcm.n.body", "By 18:00", "gcm.n.android_channel_id", "orders", "gcm.n.tag", "order-42", "link", "app://orders/42"));
+        check("one with a text", "{link=app://orders/42} | {body=By 18:00, channel=orders, id=0:2, tag=order-42, title=On its way}", heard());
 
         // The library lets the phone sleep when the method returns, so it returns when the app is done.
         ScionNotificationReceiver.answers = false;
-        Thread library = new Thread(() -> service.onMessageReceived(message("a", "b")));
-        library.start();
-        library.join(200);
-        check("it waits for the app", true, library.isAlive());
-        ScionNotificationReceiver.waits.run();
-        library.join(5000);
-        check("and no longer", false, library.isAlive());
+        for (Runnable comes : new Runnable[] {() -> service.onMessageReceived(message("a", "b")), service::onDeletedMessages}) {
+            Thread library = new Thread(comes);
+            library.start();
+            library.join(200);
+            check("it waits for the app", true, library.isAlive());
+            ScionNotificationReceiver.waits.run();
+            library.join(5000);
+            check("and no longer", false, library.isAlive());
+        }
+        ScionNotificationReceiver.answers = true;
         ScionNotificationReceiver.HEARD.clear();
         service.onRegistered("fid-1");
         service.onDeletedMessages();
-        check("the id and what was lost", "[token fid-1 null, message {\"scion_messages_lost\":true} |  | ]", ScionNotificationReceiver.HEARD.toString());
+        check("the id and what was lost", "[token fid-1 null, message {\"scion_messages_lost\":true} | null]", ScionNotificationReceiver.HEARD.toString());
 
         FcmPlugin none = new FcmPlugin(() -> { throw new IllegalStateException("Default FirebaseApp is not initialized"); });
         String said = call(none, "register", "{}").get(0);

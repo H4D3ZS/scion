@@ -195,16 +195,18 @@ pub fn on_load_register_app(
     #[cfg(feature = "sdk-filesystem")]
     crate::sdk::dirs::install();
     scion_core::crash::guard_mut("JNI_OnLoad", || (), launch);
-    #[cfg(any(feature = "background", feature = "sdk-push"))]
+    #[cfg(any(feature = "background", feature = "sdk-notifications", feature = "sdk-transfers"))]
     if !vm.0.is_null() {
         // SAFETY: a `LoadingVm` is the VM that loads this library, and it lives as long as the process.
         let vm = unsafe { jni::JavaVM::from_raw(vm.0) };
         #[cfg(feature = "background")]
         crate::background::install(&vm);
-        #[cfg(feature = "sdk-push")]
+        #[cfg(feature = "sdk-notifications")]
         crate::push::find(&vm);
+        #[cfg(feature = "sdk-transfers")]
+        crate::transfers::find(&vm);
     }
-    #[cfg(not(any(feature = "background", feature = "sdk-push")))]
+    #[cfg(not(any(feature = "background", feature = "sdk-notifications", feature = "sdk-transfers")))]
     let _ = vm.0;
     register_android_app(builder);
     JNI_VERSION_1_6
@@ -261,6 +263,9 @@ thread_local! {
     static APP_STATE: HostCell<AndroidAppState> = const { HostCell::new() };
     /// What opened the app, until there is a runtime to tell.
     static ARRIVALS: RefCell<Arrivals> = const { RefCell::new(Arrivals::new()) };
+    /// The notifications that opened the app, for `push::on_response`, while they wait for the same runtime.
+    #[cfg(feature = "sdk-notifications")]
+    static TAPS: RefCell<Vec<scion_platform::sdk::push::Response>> = const { RefCell::new(Vec::new()) };
     /// What the process before left ([`Java_dev_scion_runner_ScionHost_nativeSaveState`]), until the app is built.
     static LEFT: RefCell<Option<scion_core::StateSnapshot>> = const { RefCell::new(None) };
     /// Persistent, monotonic string-interning table for the zero-GC JNI string channel. Lives on
@@ -1166,13 +1171,19 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
         let context = env.new_global_ref(&activity)?;
         crate::secure_storage::KeystoreStorage::install(env, context)?;
-        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
+        #[cfg(any(feature = "sdk-permissions", feature = "sdk-notifications", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
         {
             crate::sdk::set_host(env.get_java_vm()?, env.new_global_ref(&activity)?);
+            #[cfg(feature = "sdk-notifications")]
+            crate::push::keep_answers(env, &activity)?;
             crate::sdk::install_all();
             #[cfg(feature = "sdk-filesystem")]
             crate::sdk::dirs::attach(env, &activity)?;
         }
+        #[cfg(feature = "sdk-transfers")]
+        crate::transfers::install(env, &activity)?;
+        #[cfg(feature = "sdk-app-group")]
+        crate::shared::install(env, &activity)?;
         #[cfg(any(debug_assertions, feature = "devtools"))]
         {
             let vm = env.get_java_vm()?;
@@ -1795,20 +1806,8 @@ fn deliver_launches<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
         return Ok(());
     }
     let links: Vec<String> = reasons.iter().filter_map(|reason| reason.link().map(str::to_owned)).collect();
-    #[cfg(feature = "sdk-push")]
-    let taps: Vec<scion_platform::sdk::push::Response> = reasons
-        .iter()
-        .filter_map(|reason| match reason {
-            LaunchReason::Notification { id, action, link, payload_json } => Some(scion_platform::sdk::push::Response {
-                id: id.clone(),
-                action: action.clone().map_or(scion_platform::sdk::push::Action::Open, scion_platform::sdk::push::Action::Button),
-                text: None,
-                link: link.clone(),
-                payload_json: payload_json.clone(),
-            }),
-            _ => None,
-        })
-        .collect();
+    #[cfg(feature = "sdk-notifications")]
+    let taps = TAPS.with(RefCell::take);
     with_state(env, |state, env| {
         let mut heard = false;
         for reason in reasons {
@@ -1817,7 +1816,7 @@ fn deliver_launches<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
         }
         if heard { flush_state(env, state) } else { Ok(()) }
     })?;
-    #[cfg(feature = "sdk-push")]
+    #[cfg(feature = "sdk-notifications")]
     for tap in taps {
         // Android's intent has the payload, not what the notification said.
         scion_platform::sdk::push::dispatch_tap(scion_platform::sdk::push::PushMessage {
@@ -1848,8 +1847,10 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
     host: JObject<'caller>,
     kind: jint,
     claim: JString<'caller>,
+    key: JString<'caller>,
     id: JString<'caller>,
     button: JString<'caller>,
+    typed: JString<'caller>,
     link: JString<'caller>,
     payload: JString<'caller>,
 ) {
@@ -1858,6 +1859,13 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
             let text = |value: &JString<'caller>| value.try_to_string(env).unwrap_or_default();
             let (claim, id, link, payload) = (text(&claim), text(&id), text(&link), text(&payload));
             let reason = crate::pack::launch_reason_from_wire(kind, id, text(&button), link, payload);
+            #[cfg(feature = "sdk-notifications")]
+            let tap = {
+                let typed = if typed.is_null() { None } else { Some(text(&typed)) };
+                crate::push::tap_of(&reason, text(&key), typed)
+            };
+            #[cfg(not(feature = "sdk-notifications"))]
+            let _ = (key, typed);
             let claim = (!claim.is_empty()).then_some(claim.as_str());
             let shown = shows(env, &host);
             ARRIVALS.with(|arrivals| {
@@ -1866,7 +1874,15 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
                 if let Some(shown) = shown {
                     arrivals.hold(!shown);
                 }
-                arrivals.arrive(reason, claim);
+                let is_new = arrivals.arrive(reason, claim);
+                #[cfg(feature = "sdk-notifications")]
+                if let Some(tap) = tap.filter(|_| is_new) {
+                    // On its way: nobody gives it again before it was given once.
+                    scion_platform::sdk::push::expect(&tap.key);
+                    TAPS.with(|taps| taps.borrow_mut().push(tap));
+                }
+                #[cfg(not(feature = "sdk-notifications"))]
+                let _ = is_new;
             });
             deliver_launches(env)
         })
@@ -1945,6 +1961,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeRestoreState<'calle
 pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnRequestPermissionsResult<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
+    request: jint,
     permissions: JObject<'caller>,
     granted: JObject<'caller>,
 ) {
@@ -1962,11 +1979,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnRequestPermission
                 // `PackageManager.PERMISSION_GRANTED` is 0.
                 let state = if grant == 0 { "granted" } else { "denied" };
                 crate::hook_bus::fire(crate::hook_bus::PERMISSIONS_RESULT, &format!("{name}={state}"));
-                #[cfg(feature = "sdk-push")]
-                if name == "android.permission.POST_NOTIFICATIONS" {
-                    crate::push::permission_answered();
-                }
             }
+            // By its number, and not by the names in the answer: there are none when another question was open.
+            #[cfg(feature = "sdk-notifications")]
+            if request == crate::push::ASK_NOTIFICATIONS {
+                crate::push::permission_answered();
+            }
+            #[cfg(not(feature = "sdk-notifications"))]
+            let _ = request;
             Ok(())
         })
     });

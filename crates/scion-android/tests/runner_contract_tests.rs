@@ -667,7 +667,7 @@ fn a_fragment_gets_the_results_its_host_asked_for() {
     let fragment = java("ScionFragment");
     for call in [
         "host.setOwner(this);",
-        "host.deliverPermissionResult(permissions, grantResults);",
+        "host.deliverPermissionResult(requestCode, permissions, grantResults);",
         "host.handleActivityResultData(requestCode, resultCode, data);",
     ] {
         assert!(fragment.contains(call), "ScionFragment misses `{call}`");
@@ -732,6 +732,35 @@ fn rust_reads_the_launch_codes_java_writes() {
     let shared = repo_file("crates/scion-platform/src/sdk/push.rs");
     assert!(shared.contains("pub const LINK_KEY: &str = \"link\";"));
     assert!(launch.contains("EXTRA_LINK = \"link\";"));
+}
+
+/// Whoever waits for the user's answer is told by the number of the request: Android answers with two empty lists when
+/// another question was open.
+#[test]
+fn a_question_that_was_never_shown_is_answered_too() {
+    let (host, bridge) = (java("ScionHost"), repo_file("crates/scion-android/src/jni_bridge.rs"));
+    assert_eq!(java_int_constant(&host, "ASK_NOTIFICATIONS").trim(), "9701");
+    assert!(repo_file("crates/scion-android/src/push.rs").contains("const ASK_NOTIFICATIONS: i32 = 9701;"));
+    assert!(host.contains("nativeOnRequestPermissionsResult(requestCode, permissions, grantResults);"));
+    let answer = section(&bridge, "guard_mut(\"nativeOnRequestPermissionsResult\"", "Ok(())\n        })");
+    let (each, after) = answer.split_once("for (i, &grant)").and_then(|(_, rest)| rest.split_once("\n            }\n")).unwrap();
+    assert!(!each.contains("permission_answered") && after.contains("if request == crate::push::ASK_NOTIFICATIONS"));
+}
+
+/// Android forgets the alarms of an app that the user stopped by force, and says nothing about it.
+#[test]
+fn every_start_of_the_app_sets_its_alarms() {
+    let host = java("ScionHost");
+    let start = section(&host, "public ScionHost(Activity activity,", "\n    }\n");
+    assert!(start.contains("ScionNotifications.rearm(app)"));
+}
+
+/// The activity is exported, and reading an extra unpacks all of them: one of a class that is not here throws.
+#[test]
+fn no_extra_of_another_app_ends_the_activity() {
+    let activity = java("ScionActivity");
+    let read = section(&activity, "if (intent != null) {", "loadAppNativeLibrary();");
+    assert!(read.contains("intent.getBooleanExtra(") && read.contains("catch (ErrnoException | RuntimeException ignored)"));
 }
 
 /// `onStatusChanged` has no default body before API 30, where a missing override crashes.

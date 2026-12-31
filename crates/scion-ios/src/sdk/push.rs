@@ -3,10 +3,12 @@
 //!
 //! The two delegates are the reason for most of its shape. The notification delegate has to be there
 //! before the launch is over, and an app has one. The methods that a token and a silent push arrive in
-//! are the app delegate's, in a class of their own ([`ScionPushAppDelegate`]): an app without this
-//! module must not have them, because Apple asks why its entitlement is missing.
+//! are the app delegate's, in a class of their own (`ScionPushAppDelegate`): an app without `push`
+//! must not have them, because Apple asks why its entitlement is missing.
 
-use std::cell::{Cell, RefCell};
+#[cfg(feature = "sdk-push")]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
@@ -15,12 +17,16 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{
-    NSArray, NSBundle, NSCalendar, NSCalendarUnit, NSData, NSDate, NSDateComponents, NSDictionary, NSError,
+    NSArray, NSCalendar, NSCalendarUnit, NSData, NSDate, NSDateComponents, NSDictionary, NSError,
     NSJSONReadingOptions, NSJSONSerialization, NSJSONWritingOptions, NSNumber, NSObjectProtocol, NSSet, NSString, NSURL,
 };
+#[cfg(feature = "sdk-push")]
+use objc2_foundation::NSBundle;
+use objc2_ui_kit::UIApplication;
+#[cfg(feature = "sdk-push")]
+use objc2_ui_kit::UIApplicationDelegate;
 #[cfg(feature = "sdk-background-push")]
 use objc2_ui_kit::UIBackgroundFetchResult;
-use objc2_ui_kit::{UIApplication, UIApplicationDelegate};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNCalendarNotificationTrigger, UNMutableNotificationContent, UNNotification,
     UNNotificationAction, UNNotificationActionOptions, UNNotificationAttachment, UNNotificationCategory,
@@ -33,13 +39,17 @@ use objc2_user_notifications::{
 use scion_core::{Failure, LaunchReason};
 use scion_platform::PlatformError;
 use scion_platform::sdk::push::{
-    self, Action, ApnsEnvironment, Ask, Authorization, Button, Category, Done, Level, LocalNotification, Notification,
+    self, Action, Ask, Authorization, Button, Category, Done, Level, LocalNotification, Notification,
     PermissionStatus, Present, PushMessage, PushProvider, Response, Service, Settings, Sound, Trigger,
 };
 
+#[cfg(feature = "sdk-push")]
 use crate::app::ScionAppDelegate;
+#[cfg(feature = "sdk-push")]
 use crate::launch::BelowPush;
 use crate::sdk::notif;
+#[cfg(feature = "sdk-push")]
+use scion_platform::sdk::push::ApnsEnvironment;
 
 /// The iOS push backend.
 pub struct IosPush;
@@ -53,6 +63,17 @@ impl PushProvider for IosPush {
         notif::status()
     }
 
+    #[cfg(not(feature = "sdk-push"))]
+    fn register(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::Unavailable(NO_PUSH.to_owned()))
+    }
+
+    #[cfg(not(feature = "sdk-push"))]
+    fn service(&self) -> Result<Service, Failure> {
+        Err(Failure::Blocked(NO_PUSH.to_owned()))
+    }
+
+    #[cfg(feature = "sdk-push")]
     fn register(&self) -> Result<(), PlatformError> {
         self.service().map_err(|why| PlatformError::Unavailable(why.message().to_owned()))?;
         on_main(|mtm| {
@@ -88,10 +109,12 @@ impl PushProvider for IosPush {
         self.cancel(&id.to_string());
     }
 
-    fn cancel_all(&self) {
+    /// iOS says nothing of how it went.
+    fn cancel_all(&self) -> Result<(), Failure> {
         let center = center();
         center.removeAllPendingNotificationRequests();
         center.removeAllDeliveredNotifications();
+        Ok(())
     }
 
     fn set_badge(&self, count: u32) {
@@ -163,10 +186,15 @@ impl PushProvider for IosPush {
         center().setNotificationCategories(&NSSet::from_retained_slice(&categories));
     }
 
-    fn unregister(&self) {
-        on_main(|mtm| UIApplication::sharedApplication(mtm).unregisterForRemoteNotifications());
+    #[cfg(feature = "sdk-push")]
+    fn unregister(&self, done: Done<()>) {
+        on_main(|mtm| {
+            UIApplication::sharedApplication(mtm).unregisterForRemoteNotifications();
+            done.finish(Ok(()));
+        });
     }
 
+    #[cfg(feature = "sdk-push")]
     fn service(&self) -> Result<Service, Failure> {
         let environment = if cfg!(target_env = "sim") {
             ApnsEnvironment::Development
@@ -185,6 +213,9 @@ impl PushProvider for IosPush {
         MainThreadMarker::new().is_some()
     }
 }
+
+#[cfg(not(feature = "sdk-push"))]
+const NO_PUSH: &str = "this app shows its own notifications only: `scion add push` brings what comes from a server";
 
 const NOT_ALLOWED: &str = "the user has not allowed notifications: ask with `push::authorize`, or point to the Settings app after a refusal";
 
@@ -266,24 +297,25 @@ fn waiting(then: impl Fn(Vec<String>) + 'static) {
 }
 
 /// Adds `notification` if the user allows it and iOS has room for it, and says how that ended.
-fn add(notification: &Notification, then: impl Fn(Result<(), Failure>) + 'static) {
+fn add(notification: &Notification, then: impl Fn(Result<(), Failure>) + Send + Sync + 'static) {
     let request = match request(notification) {
         Ok(request) => request,
         Err(failure) => return then(Err(failure)),
     };
     let id = notification.id.clone();
-    let then = std::rc::Rc::new(then);
+    // iOS copies the blocks and lets go of them on threads of its own.
+    let then = std::sync::Arc::new(then);
     // One after the other, on the queue that iOS answers on.
     notif::settings(move |settings| {
         if !authorization(settings.authorizationStatus()).shows() {
             return then(Err(Failure::Blocked(NOT_ALLOWED.to_owned())));
         }
-        let (id, request, then) = (id.clone(), request.clone(), std::rc::Rc::clone(&then));
+        let (id, request, then) = (id.clone(), request.clone(), std::sync::Arc::clone(&then));
         waiting(move |ids| {
             if let Err(full) = push::room_for(&id, &ids) {
                 return then(Err(full));
             }
-            let then = std::rc::Rc::clone(&then);
+            let then = std::sync::Arc::clone(&then);
             let added = RcBlock::new(move |error: *mut NSError| {
                 // SAFETY: null, or an error that is alive for this call.
                 then(unsafe { error.as_ref() }.map_or(Ok(()), |error| Err(failure(error))));
@@ -447,6 +479,7 @@ thread_local! {
     static DELEGATE: RefCell<Option<Retained<ScionPushDelegate>>> = const { RefCell::new(None) };
     /// Taps for `push::on_tap`, which is registered while the app is built.
     static TAPS: RefCell<Vec<PushMessage>> = const { RefCell::new(Vec::new()) };
+    #[cfg(feature = "sdk-push")]
     /// Whether a host app has handed a token or a refusal over, which says that it does.
     static HOST_FORWARDS: Cell<bool> = const { Cell::new(false) };
 }
@@ -456,6 +489,7 @@ thread_local! {
 /// `install_all` calls it for each runtime. An app has one delegate: where a host app that embeds a
 /// Scion screen has set its own, that one stays.
 pub fn install() {
+    push::keep_in(crate::sdk::no_backup_folder("answers"));
     push::install(IosPush);
     notif::watch();
     if let Some(mtm) = MainThreadMarker::new() {
@@ -510,6 +544,7 @@ impl ScionPushDelegate {
     }
 }
 
+#[cfg(feature = "sdk-push")]
 define_class!(
     /// The app delegate of an app with push: [`ScionAppDelegate`] and the methods that Apple's service
     /// answers in.
@@ -540,19 +575,25 @@ define_class!(
             payload: &NSDictionary,
             completion_handler: &DynBlock<dyn Fn(UIBackgroundFetchResult)>,
         ) {
-            let done = OnMain(completion_handler.copy());
-            push::run_background(json_of(payload), move |fetched| {
-                on_main(move |_| {
-                    done.get().call((match fetched {
-                        push::Fetched::New => UIBackgroundFetchResult::NewData,
-                        push::Fetched::Nothing => UIBackgroundFetchResult::NoData,
-                        push::Fetched::Failed => UIBackgroundFetchResult::Failed,
-                    },));
-                });
-            });
+            silent(payload, completion_handler);
         }
     }
 );
+
+/// Gives a push that shows nothing to the app, and tells iOS once what came of it.
+#[cfg(feature = "sdk-background-push")]
+fn silent(payload: &NSDictionary, completion: &DynBlock<dyn Fn(UIBackgroundFetchResult)>) {
+    let done = OnMain(completion.copy());
+    push::run_background(json_of(payload), move |fetched| {
+        on_main(move |_| {
+            done.get().call((match fetched {
+                push::Fetched::New => UIBackgroundFetchResult::NewData,
+                push::Fetched::Nothing => UIBackgroundFetchResult::NoData,
+                push::Fetched::Failed => UIBackgroundFetchResult::Failed,
+            },));
+        });
+    });
+}
 
 /// A block that is only called on the main thread, on its way there.
 struct OnMain<F: ?Sized>(RcBlock<F>);
@@ -568,11 +609,13 @@ impl<F: ?Sized> OnMain<F> {
 }
 
 /// Apple's token for this phone.
+#[cfg(feature = "sdk-push")]
 pub(crate) fn registered(token: &[u8]) {
     push::dispatch_token(push::PushToken { platform: "ios", token: push::apns_token_hex(token) });
 }
 
 /// Apple gave none.
+#[cfg(feature = "sdk-push")]
 pub(crate) fn not_registered(error: &NSError) {
     let text = error.localizedDescription().to_string();
     push::dispatch_registration_failed(&push::registration_failure(&error.domain().to_string(), error.code() as i64, &text));
@@ -580,6 +623,7 @@ pub(crate) fn not_registered(error: &NSError) {
 }
 
 /// Whether the delegate that Apple answers to is ours, or the host app's and passes the answer on.
+#[cfg(feature = "sdk-push")]
 fn token_would_arrive(mtm: MainThreadMarker) -> Result<(), Failure> {
     // SAFETY: the delegate is an object of the app's that lives as long as the app; it is only asked for its class.
     let delegate = unsafe { UIApplication::sharedApplication(mtm).delegate() };
@@ -629,6 +673,7 @@ fn answered(response: &UNNotificationResponse) -> Response {
         unsafe { (UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier) };
     let notification = response.notification();
     Response {
+        key: String::new(),
         id: notification.request().identifier().to_string(),
         action: if *action == *opened {
             Action::Open
@@ -640,6 +685,7 @@ fn answered(response: &UNNotificationResponse) -> Response {
         text: response.downcast_ref::<UNTextInputNotificationResponse>().map(|typed| typed.userText().to_string()),
         link: link_of(&notification),
         payload_json: json_of(&notification.request().content().userInfo()),
+        given_before: false,
     }
 }
 
@@ -729,23 +775,29 @@ fn json_of(payload: &NSDictionary) -> String {
 /// }
 /// ```
 pub mod host {
-    use std::ffi::{c_uchar, c_void};
+    #[cfg(feature = "sdk-push")]
+    use std::ffi::c_uchar;
+    use std::ffi::c_void;
 
-    use super::{
-        DynBlock, HOST_FORWARDS, NSError, UNNotification, UNNotificationPresentationOptions, UNNotificationResponse,
-        not_registered, presentation, registered, respond,
-    };
+    #[cfg(feature = "sdk-background-push")]
+    use super::{NSDictionary, UIBackgroundFetchResult, silent};
+    use super::{DynBlock, UNNotification, UNNotificationPresentationOptions, UNNotificationResponse, presentation, respond};
+    #[cfg(feature = "sdk-push")]
+    use super::{HOST_FORWARDS, NSError, not_registered, registered};
 
+    #[cfg(feature = "sdk-push")]
     /// Says that this app's delegate passes tokens on. Call it once, before a screen asks for one.
     pub fn forwards_tokens() {
         HOST_FORWARDS.with(|forwards| forwards.set(true));
     }
 
+    #[cfg(feature = "sdk-push")]
     /// The token from `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`.
     pub fn device_token(token: &[u8]) {
         registered(token);
     }
 
+    #[cfg(feature = "sdk-push")]
     /// The error from `application(_:didFailToRegisterForRemoteNotificationsWithError:)`.
     pub fn registration_failed(error: &NSError) {
         not_registered(error);
@@ -764,6 +816,7 @@ pub mod host {
     }
 
     /// C entry point for [`forwards_tokens`].
+    #[cfg(feature = "sdk-push")]
     #[unsafe(no_mangle)]
     pub extern "C" fn scion_embed_forwards_tokens() {
         forwards_tokens();
@@ -773,6 +826,7 @@ pub mod host {
     ///
     /// # Safety
     /// `bytes` is null or points to `length` bytes that are valid for the call; must run on the main thread.
+    #[cfg(feature = "sdk-push")]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn scion_embed_device_token(bytes: *const c_uchar, length: usize) {
         scion_core::crash::guard_mut("scion_embed_device_token", || (), || {
@@ -787,6 +841,7 @@ pub mod host {
     ///
     /// # Safety
     /// `error` is null or an `NSError` that is alive for the call; must run on the main thread.
+    #[cfg(feature = "sdk-push")]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn scion_embed_registration_failed(error: *const c_void) {
         scion_core::crash::guard_mut("scion_embed_registration_failed", || (), || {
@@ -812,6 +867,47 @@ pub mod host {
             };
             if let (Some(response), Some(completion)) = given {
                 notification_response(response, completion);
+            }
+        });
+    }
+
+    /// A push that shows nothing, from `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`. Calls
+    /// `completion` once, on the main thread.
+    #[cfg(feature = "sdk-background-push")]
+    pub fn background_push(payload: &NSDictionary, completion: &DynBlock<dyn Fn(UIBackgroundFetchResult)>) {
+        silent(payload, completion);
+    }
+
+    /// C entry point for [`will_present`], with the `UNNotification *`. Answers `UNNotificationPresentationOptions`.
+    ///
+    /// # Safety
+    /// `notification` is null or a `UNNotification` that is alive for the call; must run on the main thread.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn scion_embed_will_present(notification: *const c_void) -> usize {
+        scion_core::crash::guard_mut("scion_embed_will_present", || 0, || {
+            // SAFETY: the caller upholds it.
+            unsafe { notification.cast::<UNNotification>().as_ref() }.map_or(0, |notification| will_present(notification).0)
+        })
+    }
+
+    /// C entry point for [`background_push`], with the `NSDictionary *` and the completion handler as they came.
+    ///
+    /// # Safety
+    /// Both are null or the arguments of `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`; must run on
+    /// the main thread.
+    #[cfg(feature = "sdk-background-push")]
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn scion_embed_background_push(payload: *const c_void, completion: *const c_void) {
+        scion_core::crash::guard_mut("scion_embed_background_push", || (), || {
+            // SAFETY: the caller upholds it.
+            let given = unsafe {
+                (
+                    payload.cast::<NSDictionary>().as_ref(),
+                    completion.cast::<block2::Block<dyn Fn(UIBackgroundFetchResult)>>().as_ref(),
+                )
+            };
+            if let (Some(payload), Some(completion)) = given {
+                background_push(payload, completion);
             }
         });
     }

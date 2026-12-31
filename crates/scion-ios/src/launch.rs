@@ -41,7 +41,7 @@ pub(crate) fn ready() {
     scion_platform::sdk::filesystem::install(crate::sdk::filesystem::IosDirs);
     #[cfg(feature = "sdk-app-group")]
     crate::sdk::install_app_group();
-    #[cfg(feature = "sdk-push")]
+    #[cfg(feature = "sdk-notifications")]
     crate::sdk::push::install();
     #[cfg(feature = "sdk-transfers")]
     crate::sdk::transfers::install();
@@ -102,7 +102,7 @@ pub(crate) fn arrive_connection(options: &objc2_ui_kit::UISceneConnectionOptions
     let contexts: Option<Retained<NSSet<UIOpenURLContext>>> = unsafe { msg_send![options, URLContexts] };
     // SAFETY: as above.
     let activities: Option<Retained<NSSet<NSUserActivity>>> = unsafe { msg_send![options, userActivities] };
-    #[cfg(feature = "sdk-push")]
+    #[cfg(feature = "sdk-notifications")]
     {
         // SAFETY: as above; `nil` unless a notification opened the scene.
         let response: Option<Retained<objc2_user_notifications::UNNotificationResponse>> =

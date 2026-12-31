@@ -10,7 +10,7 @@ use jni::objects::{Global, JClass, JObject, JString, JValue};
 use jni::strings::JNIStr;
 use jni::sys::jlong;
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
-use scion_core::Failure;
+use scion_core::{Failure, LaunchReason};
 use scion_platform::PlatformError;
 use scion_platform::sdk::push::{
     self, Action, Ask, Authorization, Category, Channel, Done, Level, LocalNotification, Notification, PermissionStatus,
@@ -18,6 +18,8 @@ use scion_platform::sdk::push::{
 };
 
 use crate::logcat;
+use crate::process::failure;
+use crate::shown::Shown;
 
 struct Runner {
     vm: JavaVM,
@@ -27,6 +29,9 @@ struct Runner {
 
 /// Both classes, resolved while the library loads: a thread that Rust started cannot find the classes of an app.
 static RUNNER: OnceLock<Runner> = OnceLock::new();
+
+/// The number of the request for the permission, as in `ScionHost.java`.
+pub(crate) const ASK_NOTIFICATIONS: i32 = 9701;
 
 /// Who waits for the user's answer to the permission question.
 static ASKED: Mutex<Vec<Done<Authorization>>> = Mutex::new(Vec::new());
@@ -87,16 +92,6 @@ fn tell_or_log(name: &'static JNIStr, text: &str) {
     }
 }
 
-/// What the runner answers: `blocked:`, `unsupported:` or `failed:`, and the words.
-fn failure(why: &str) -> Failure {
-    match why.split_once(':') {
-        Some(("blocked", why)) => Failure::Blocked(why.to_owned()),
-        Some(("unsupported", why)) => Failure::Unsupported(why.to_owned()),
-        Some(("failed", why)) => Failure::Failed(why.to_owned()),
-        _ => Failure::Failed(why.to_owned()),
-    }
-}
-
 /// What the user allows: the codes of `ScionNotifications.permission`.
 fn allowed() -> Result<Authorization, Failure> {
     let code = with_runner(|env, runner| {
@@ -112,8 +107,8 @@ fn allowed() -> Result<Authorization, Failure> {
     }
 }
 
-/// The user has answered, or the activity that asked is gone. Android leaves everything as it was for one who
-/// swiped the question away, and then nobody has answered.
+/// The user has answered, the activity that asked is gone, or Android asked nobody because another question was open.
+/// It leaves everything as it was for one who swiped the question away, and then nobody has answered.
 pub(crate) fn permission_answered() {
     let waiting = std::mem::take(&mut *ASKED.lock().unwrap_or_else(PoisonError::into_inner));
     for done in waiting {
@@ -167,8 +162,8 @@ impl PushProvider for AndroidPush {
         self.cancel(&id.to_string());
     }
 
-    fn cancel_all(&self) {
-        tell_or_log(jni_str!("cancelAll"), "");
+    fn cancel_all(&self) -> Result<(), Failure> {
+        tell(jni_str!("cancelAll"), "")
     }
 
     fn set_badge(&self, count: u32) {
@@ -243,6 +238,12 @@ fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::Result<()> {
     Ok(())
 }
 
+/// Says where the runner writes down what the user did (`ScionAnswers.folder`). `app` is any context of the app.
+pub(crate) fn keep_answers(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::Result<()> {
+    push::keep_in(crate::process::no_backup_folder(env, app, "scion_answers")?);
+    Ok(())
+}
+
 fn finished(run: jlong) {
     let told = with_runner(|env, runner| {
         env.call_static_method(&runner.receiver, jni_str!("finished"), jni_sig!("(J)V"), &[JValue::Long(run)])?;
@@ -260,6 +261,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeRes
     _class: JClass<'caller>,
     app: JObject<'caller>,
     run: jlong,
+    key: JString<'caller>,
     id: JString<'caller>,
     button: JString<'caller>,
     typed: JString<'caller>,
@@ -268,17 +270,41 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeRes
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeResponse", || Ok(()), || {
+            let key = key.try_to_string(env)?;
+            // Before the backend is there, which gives again what an earlier process left.
+            push::expect(&key);
             ready(env, &app)?;
             let text = if typed.is_null() { None } else { Some(typed.try_to_string(env)?) };
             let (id, button, link) = (id.try_to_string(env)?, button.try_to_string(env)?, link.try_to_string(env)?);
             let response = Response {
+                key,
                 id,
                 action: if button.is_empty() { Action::Dismiss } else { Action::Button(button) },
                 text,
                 link: (!link.is_empty()).then_some(link),
                 payload_json: payload.try_to_string(env)?,
+                given_before: false,
             };
             push::run_response(response, move || finished(run));
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// The system looks whether an answer still waits that a process before this one was given.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeAgain<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    app: JObject<'caller>,
+    run: jlong,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeAgain", || Ok(()), || {
+            // The backend begins with them as soon as it is there, and this waits for the same end.
+            ready(env, &app)?;
+            push::run_again(move || finished(run));
             Ok(())
         })
     });
@@ -294,20 +320,18 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeMes
     app: JObject<'caller>,
     run: jlong,
     payload: JString<'caller>,
-    title: JString<'caller>,
-    body: JString<'caller>,
+    shown: JString<'caller>,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeMessage", || Ok(()), || {
             ready(env, &app)?;
             let payload_json = payload.try_to_string(env)?;
-            let (title, body) = (title.try_to_string(env)?, body.try_to_string(env)?);
-            if title.is_empty() && body.is_empty() {
+            if shown.is_null() {
                 push::run_background(payload_json, move |_| finished(run));
                 return Ok(());
             }
-            let some = |text: String| (!text.is_empty()).then_some(text);
-            show(&PushMessage { title: some(title), body: some(body), payload_json });
+            let shown = shown.try_to_string(env)?;
+            show(&Shown::read(&shown), payload_json);
             finished(run);
             Ok(())
         })
@@ -315,25 +339,39 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeMes
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
+/// What `push::on_response` hears of `reason`, if a notification opened the app. `key` is the runner's name for it, and
+/// `typed` what the user wrote into the button.
+pub(crate) fn tap_of(reason: &LaunchReason, key: String, typed: Option<String>) -> Option<Response> {
+    let LaunchReason::Notification { id, action, link, payload_json } = reason else { return None };
+    Some(Response {
+        key,
+        id: id.clone(),
+        action: action.clone().map_or(Action::Open, Action::Button),
+        text: typed,
+        link: link.clone(),
+        payload_json: payload_json.clone(),
+        given_before: false,
+    })
+}
+
 /// Shows a push that came while the app is on the screen, the way `push::on_present` says, and tells the app.
-fn show(message: &PushMessage) {
-    let present = push::present(message);
-    push::dispatch_message(message.clone());
-    if present == Present::Silent {
-        return;
+fn show(shown: &Shown, payload_json: String) {
+    let some = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+    let mut notification = shown.notification(&payload_json);
+    let message = PushMessage { title: some(&shown.title), body: some(&shown.body), payload_json };
+    let present = push::present(&message);
+    push::dispatch_message(message);
+    match present {
+        Present::Silent => return,
+        Present::List => notification.level = Level::Passive,
+        _ => {}
     }
-    let data: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&message.payload_json).unwrap_or_default();
-    let text = |key: &str| data.get(key).and_then(serde_json::Value::as_str).map(str::to_owned);
-    // The server's name for it, or one that is the same for the same message.
-    let id = text("nid").unwrap_or_else(|| format!("push-{}", message.payload_json.len()));
-    let mut shown = Notification::new(id, message.title.clone().unwrap_or_default(), message.body.clone().unwrap_or_default());
-    shown.link = text(push::LINK_KEY);
-    shown.data = data;
-    shown.data.remove(push::LINK_KEY);
-    if present == Present::List {
-        shown.level = Level::Passive;
+    let mut wire: serde_json::Value = serde_json::from_str(&notification.to_wire(None)).unwrap_or_default();
+    if !shown.tag.is_empty() {
+        // The number that Google's code gives to its own, so that one takes the place of the other.
+        wire["number"] = 0.into();
     }
-    tell_or_log(jni_str!("schedule"), &shown.to_wire(None));
+    tell_or_log(jni_str!("show"), &wire.to_string());
 }
 
 /// What a push service said about this phone.

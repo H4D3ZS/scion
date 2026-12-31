@@ -161,6 +161,9 @@ public final class ScionHost extends ContextWrapper {
             // Storage calls will report the missing directory.
         }
         ScionJobService.attach(activity);
+        Context app = getApplicationContext();
+        // Reads files, and nothing waits for it.
+        new Thread(() -> ScionNotifications.rearm(app), "scion-notifications").start();
         rootView.setClipChildren(false);
         rootView.setClipToPadding(false);
 
@@ -908,7 +911,8 @@ public final class ScionHost extends ContextWrapper {
      * that only brings it to the front says nothing that the lifecycle does not.
      */
     public void deliverNewIntent(Intent intent) {
-        ScionLaunch launch = ScionLaunch.of(intent);
+        ScionShared.receive(activity, intent);
+        ScionLaunch launch = ScionLaunch.of(this, intent);
         if (launch.kind != ScionLaunch.USER) {
             deliverLaunch(launch);
         }
@@ -916,16 +920,27 @@ public final class ScionHost extends ContextWrapper {
 
     /** Tells Rust why the app was opened. It may come before {@code nativeInit}: Rust keeps it. */
     void deliverLaunch(ScionLaunch launch) {
-        if (!launch.button.isEmpty()) {
-            // Android takes away the notification that was tapped, and leaves the one whose button was.
-            ScionNotifications.cancel(this, launch.id);
+        String key = "";
+        if (launch.kind == ScionLaunch.NOTIFICATION) {
+            key = ScionAnswers.keep(this, launch.button.isEmpty() ? ScionAnswers.OPEN : ScionAnswers.BUTTON, launch.id,
+                    launch.button, launch.text, launch.link, launch.payload);
+            if (!launch.button.isEmpty()) {
+                // Android takes away the notification that was tapped, and leaves the one whose button was.
+                ScionNotifications.dismiss(this, launch.id);
+            }
         }
-        nativeOnLaunch(launch.kind, launch.claim, launch.id, launch.button, launch.link, launch.payload);
+        nativeOnLaunch(launch.kind, launch.claim, key, launch.id, launch.button, launch.text, launch.link, launch.payload);
         postToMainThread();
     }
 
-    /** Forwards a runtime-permission result to the native hook bus. */
-    public void deliverPermissionResult(String[] permissions, int[] grantResults) {
+    /** The request for the permission to notify. */
+    private static final int ASK_NOTIFICATIONS = 9701;
+
+    /**
+     * Forwards a runtime-permission result to the native hook bus. Both lists are empty when the system did not ask,
+     * because another question was open: then nobody has answered, and whoever waits hears that.
+     */
+    public void deliverPermissionResult(int requestCode, String[] permissions, int[] grantResults) {
         if (permissions != null && grantResults != null) {
             for (int i = 0; i < Math.min(permissions.length, grantResults.length); i++) {
                 permissionAnswers().edit().putBoolean(permissions[i], true).apply();
@@ -939,7 +954,7 @@ public final class ScionHost extends ContextWrapper {
                     scionCamera.openIfClosed();
                 }
             }
-            nativeOnRequestPermissionsResult(permissions, grantResults);
+            nativeOnRequestPermissionsResult(requestCode, permissions, grantResults);
             Runnable start = pendingLocationStart;
             if (start != null && scionLocationPermission() == 1) {
                 pendingLocationStart = null;
@@ -1017,7 +1032,7 @@ public final class ScionHost extends ContextWrapper {
     boolean scionRequestNotificationPermission() {
         boolean asks = Build.VERSION.SDK_INT >= 33 && ScionNotifications.permission(this) == ScionNotifications.NOT_ASKED;
         if (asks) {
-            askPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 9701);
+            askPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, ASK_NOTIFICATIONS);
         }
         return asks;
     }
@@ -1279,6 +1294,16 @@ public final class ScionHost extends ContextWrapper {
         send.setType(mime == null || mime.isEmpty() ? "text/plain" : mime);
         send.putExtra(Intent.EXTRA_TEXT, text);
         startChooser(send, title);
+    }
+
+    /** Shares the file at {@code path}. Returns why it could not, or {@code null}. */
+    String scionShareFile(String path, String mime, String title) {
+        try {
+            startChooser(ScionFiles.share(this, path, mime), title);
+            return null;
+        } catch (java.io.IOException | RuntimeException e) {
+            return e.toString();
+        }
     }
 
     private void startChooser(Intent send, String title) {
@@ -1969,9 +1994,10 @@ public final class ScionHost extends ContextWrapper {
 
     public native void nativeRestoreState(byte[] state);
 
-    public native void nativeOnLaunch(int kind, String claim, String id, String button, String link, String payload);
+    public native void nativeOnLaunch(
+            int kind, String claim, String key, String id, String button, String text, String link, String payload);
 
-    public native void nativeOnRequestPermissionsResult(String[] permissions, int[] grantResults);
+    public native void nativeOnRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults);
 
     public native void nativeOnActivityResult(int requestCode, int resultCode);
 

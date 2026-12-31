@@ -53,7 +53,7 @@ pub use scion_platform::storage;
 /// `sdk-*` feature. The platform host installs the real backend at boot; a desktop/test host gets
 /// a safe no-op fallback.
 #[cfg(any(
-    feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics",
+    feature = "sdk-permissions", feature = "sdk-notifications", feature = "sdk-haptics",
     feature = "sdk-secure-store", feature = "sdk-filesystem", feature = "sdk-sqlite",
     feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network",
     feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share",
@@ -67,7 +67,7 @@ pub mod sdk {
     pub use scion_platform::sdk::haptics;
     #[cfg(feature = "sdk-permissions")]
     pub use scion_platform::sdk::permissions;
-    #[cfg(feature = "sdk-push")]
+    #[cfg(feature = "sdk-notifications")]
     pub use scion_platform::sdk::push;
     #[cfg(feature = "sdk-background-push")]
     pub use scion_platform::sdk::background_push;

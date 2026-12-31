@@ -20,7 +20,7 @@
 #![warn(missing_docs)]
 
 use scion_platform::PlatformError;
-use scion_platform::sdk::push::{self, RemotePushProvider};
+use scion_platform::sdk::push::{self, Done, RemotePushProvider};
 pub use scion_plugin::{NativeFailure, Outcome, Reply, ScriptedNative, Support};
 use scion_plugin::{Contract, Method, Plugin, wire};
 use serde_json::json;
@@ -77,7 +77,7 @@ impl Fcm {
         self.0.ask("register", &json!({}), wire::nothing)
     }
 
-    /// Ends the registration, for a sign-out. Tell the server first.
+    /// Ends the registration. `push::unregister` does it for a sign-out, and goes on trying when there is no connection.
     pub fn unregister(&self) -> Reply<()> {
         self.0.ask("unregister", &json!({}), wire::nothing)
     }
@@ -106,6 +106,18 @@ impl RemotePushProvider for Transport {
 
     fn name(&self) -> &'static str {
         SLUG
+    }
+
+    /// Google has to hear it, which takes a connection.
+    fn stop(&self, done: Done<()>) {
+        if let Err(why) = self.0.support().adapter() {
+            return done.finish(Err(why.into()));
+        }
+        let fcm = self.0.clone();
+        // Without a thread `done` is dropped, which is an end, too.
+        let _ = std::thread::Builder::new().name("scion-fcm".to_owned()).spawn(move || {
+            done.finish(fcm.unregister().wait().map_err(Into::into));
+        });
     }
 }
 

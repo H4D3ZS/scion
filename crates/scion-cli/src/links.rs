@@ -171,6 +171,26 @@ pub fn inject_android_intent_filters(manifest: &str, cfg: &DeepLinkConfig) -> St
     }
 }
 
+/// What the app takes in Android's share sheet: `[android] share = ["text/plain", "image/*"]`, as MIME types.
+pub fn load_share(project_root: &Path) -> Vec<String> {
+    crate::scion_toml::ScionToml::load(project_root).map(|toml| toml.list("android.share")).unwrap_or_default()
+}
+
+/// Puts the app into the share sheet for `types`, and says so to the runner, which takes nothing without it.
+pub fn inject_android_share(manifest: &str, types: &[String]) -> String {
+    let Some(end) = manifest.rfind("</activity>").filter(|_| !types.is_empty()) else { return manifest.to_owned() };
+    let types: String =
+        types.iter().map(|kind| format!("                <data android:mimeType=\"{}\" />\n", xml_escape(kind))).collect();
+    let filter = format!(
+        "            <intent-filter>\n                <action android:name=\"android.intent.action.SEND\" />\n                \
+         <action android:name=\"android.intent.action.SEND_MULTIPLE\" />\n                \
+         <category android:name=\"android.intent.category.DEFAULT\" />\n{types}            </intent-filter>\n            \
+         <meta-data android:name=\"scion.share\" android:value=\"true\" />\n"
+    );
+    let at = manifest[..end].rfind('\n').map_or(end, |line| line + 1);
+    format!("{}{filter}{}", &manifest[..at], &manifest[at..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +243,15 @@ hosts = ["app.lippie.com", "lippie.com"]
         assert!(out.contains("android:host=\"app.lippie.com\""));
         assert!(out.contains("android:autoVerify=\"true\""));
         assert!(out.find("<intent-filter").unwrap() < out.rfind("</activity>").unwrap());
+    }
+
+    #[test]
+    fn only_an_app_that_takes_something_is_in_the_share_sheet() {
+        let manifest = "<application>\n        <activity>\n        </activity>\n</application>\n";
+        assert_eq!(inject_android_share(manifest, &[]), manifest);
+        let out = inject_android_share(manifest, &["text/plain".into(), "image/*".into()]);
+        assert_eq!((out.matches("android:mimeType").count(), out.matches("SEND_MULTIPLE").count()), (2, 1));
+        assert!(out.find("scion.share").unwrap() < out.find("</activity>").unwrap(), "{out}");
     }
 
     #[test]

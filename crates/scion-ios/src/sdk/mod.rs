@@ -2,14 +2,14 @@
 //! the `scion_platform::sdk` registries at boot by [`install_all`], so app code calls only the
 //! portable `scion::sdk::*` surface.
 
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
+#[cfg(any(feature = "sdk-permissions", feature = "sdk-notifications"))]
 pub mod notif;
 
 #[cfg(feature = "sdk-haptics")]
 pub mod haptics;
 #[cfg(feature = "sdk-permissions")]
 pub mod permissions;
-#[cfg(feature = "sdk-push")]
+#[cfg(feature = "sdk-notifications")]
 pub mod push;
 #[cfg(feature = "sdk-filesystem")]
 pub mod filesystem;
@@ -51,7 +51,7 @@ pub fn install_all() {
     scion_platform::sdk::haptics::install(haptics::IosHaptics);
     #[cfg(feature = "sdk-permissions")]
     scion_platform::sdk::permissions::install(permissions::IosPermissions);
-    #[cfg(feature = "sdk-push")]
+    #[cfg(feature = "sdk-notifications")]
     push::install();
     #[cfg(feature = "sdk-filesystem")]
     scion_platform::sdk::filesystem::install(filesystem::IosDirs);
@@ -91,9 +91,29 @@ pub fn install_all() {
     crate::platform_bridges::install_ios_bridges();
 }
 
+/// A folder of the app's own that no backup has: what is in it is of no use to another phone, or must not happen twice.
+#[cfg(any(feature = "sdk-notifications", feature = "sdk-transfers"))]
+pub(crate) fn no_backup_folder(name: &str) -> std::path::PathBuf {
+    use objc2_foundation::{NSNumber, NSString, NSURL, NSURLIsExcludedFromBackupKey};
+    let folder = scion_platform::storage::app_data_path(name);
+    let _ = std::fs::create_dir_all(&folder);
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
+    // SAFETY: the key takes a boolean number.
+    let marked = unsafe { url.setResourceValue_forKey_error(Some(&NSNumber::new_bool(true)), NSURLIsExcludedFromBackupKey) };
+    if let Err(error) = marked {
+        crate::app::log_unsupported_once(&format!("`{name}` may be in a backup: {}", error.localizedDescription()));
+    }
+    folder
+}
+
 #[cfg(feature = "sdk-app-group")]
 pub(crate) fn install_app_group() {
     scion_platform::sdk::app_group::install(app_group::folder);
+    // The share extension cannot open the app, so this is when it hears of it.
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| {
+        crate::hook_bus::register(crate::hook_bus::DID_BECOME_ACTIVE, |_| scion_platform::sdk::app_group::came());
+    });
 }
 
 /// The topmost presented view controller of the key window (for presenting sheets/pickers).

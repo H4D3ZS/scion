@@ -1,0 +1,292 @@
+// What `ScionShared.java`, `ScionFiles.java` and `ScionPicks.java` use of Android beside the stand-ins of `notifications.txt`, and the
+// harness. `transfers_jvm_tests.rs` writes each part to the file it names.
+=== android/app/Activity.java
+package android.app;
+public class Activity { public static final int RESULT_CANCELED = 0, RESULT_OK = -1; }
+=== android/content/ClipData.java
+package android.content;
+import android.net.Uri;
+public class ClipData {
+    private final Uri uri;
+    private ClipData(Uri uri) { this.uri = uri; }
+    public static ClipData newRawUri(CharSequence label, Uri uri) { return new ClipData(uri); }
+    public int getItemCount() { return 1; }
+    public Item getItemAt(int at) { return new Item(); }
+    public class Item { public Uri getUri() { return uri; } }
+}
+=== android/content/ComponentName.java
+package android.content;
+public class ComponentName { public ComponentName(Context context, Class<?> of) {} }
+=== android/content/ContentProvider.java
+package android.content;
+public abstract class ContentProvider {
+    private final Context context = new Context();
+    public final Context getContext() { return context; }
+    public abstract boolean onCreate();
+    public abstract android.os.ParcelFileDescriptor openFile(android.net.Uri uri, String mode) throws java.io.FileNotFoundException;
+    public abstract android.database.Cursor query(android.net.Uri uri, String[] columns, String where, String[] args, String order);
+    public abstract String getType(android.net.Uri uri);
+    public abstract android.net.Uri insert(android.net.Uri uri, ContentValues values);
+    public abstract int update(android.net.Uri uri, ContentValues values, String where, String[] args);
+    public abstract int delete(android.net.Uri uri, String where, String[] args);
+}
+=== android/content/ContentResolver.java
+package android.content;
+import android.database.Cursor;
+import android.net.Uri;
+import java.io.*;
+import java.util.HashMap;
+/** The files of other apps, by their address. */
+public class ContentResolver {
+    public static final String SCHEME_CONTENT = "content";
+    public static final HashMap<String, InputStream> FILES = new HashMap<>();
+    public static String name;
+    public InputStream openInputStream(Uri uri) throws FileNotFoundException {
+        InputStream file = FILES.get(uri.toString());
+        if (file == null) throw new FileNotFoundException(uri.toString());
+        return file;
+    }
+    public Cursor query(Uri uri, String[] columns, String where, String[] args, String order) {
+        if (name == null) throw new SecurityException("no name for you");
+        android.database.MatrixCursor rows = new android.database.MatrixCursor(columns);
+        rows.newRow().add(name);
+        return rows;
+    }
+}
+=== android/content/ContentValues.java
+package android.content;
+public class ContentValues {}
+=== android/content/Context.java
+package android.content;
+import android.content.pm.PackageManager;
+import java.io.File;
+public class Context {
+    public static File DIR = new File("no_backup");
+    public File getNoBackupFilesDir() { return DIR; }
+    public String getPackageName() { return "com.example.app"; }
+    public PackageManager getPackageManager() { return new PackageManager(); }
+    public ContentResolver getContentResolver() { return new ContentResolver(); }
+}
+=== android/content/Intent.java
+package android.content;
+import android.os.Bundle;
+public class Intent {
+    public static final String ACTION_SEND = "android.intent.action.SEND", ACTION_SEND_MULTIPLE = "android.intent.action.SEND_MULTIPLE",
+        EXTRA_TEXT = "android.intent.extra.TEXT", EXTRA_STREAM = "android.intent.extra.STREAM";
+    public static final int FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY = 0x00100000, FLAG_GRANT_READ_URI_PERMISSION = 1;
+    private final String action;
+    public int flags;
+    public String type;
+    public ClipData clip;
+    public final Bundle extras = new Bundle();
+    public Intent(String action) { this.action = action; }
+    public String getAction() { return action; }
+    public int getFlags() { return flags; }
+    public Intent addFlags(int more) { flags |= more; return this; }
+    public Intent setType(String type) { this.type = type; return this; }
+    public Bundle getExtras() { return extras; }
+    public Intent putExtra(String key, Object value) { extras.map.put(key, value); return this; }
+    public void setClipData(ClipData clip) { this.clip = clip; }
+    public ClipData getClipData() { return clip; }
+    public android.net.Uri getData() { return null; }
+}
+=== android/content/pm/PackageManager.java
+package android.content.pm;
+import android.content.ComponentName;
+import android.os.Bundle;
+public class PackageManager {
+    public static final int GET_META_DATA = 128;
+    public static boolean takes = true;
+    public static class NameNotFoundException extends Exception {}
+    public static class ActivityInfo { public Bundle metaData = new Bundle(); }
+    public ActivityInfo getActivityInfo(ComponentName of, int flags) throws NameNotFoundException {
+        ActivityInfo info = new ActivityInfo();
+        info.metaData.map.put("scion.share", takes);
+        return info;
+    }
+}
+=== android/database/Cursor.java
+package android.database;
+public interface Cursor extends java.io.Closeable {
+    boolean moveToFirst();
+    String getString(int column);
+    @Override void close();
+}
+=== android/database/MatrixCursor.java
+package android.database;
+import java.util.ArrayList;
+public class MatrixCursor implements Cursor {
+    public final ArrayList<Object> values = new ArrayList<>();
+    public MatrixCursor(String[] columns) {}
+    public class RowBuilder { public RowBuilder add(Object value) { values.add(value); return this; } }
+    public RowBuilder newRow() { return new RowBuilder(); }
+    public boolean moveToFirst() { return !values.isEmpty(); }
+    public String getString(int column) { return String.valueOf(values.get(column)); }
+    public void close() {}
+}
+=== android/net/Uri.java
+package android.net;
+import java.util.*;
+public class Uri {
+    private final java.net.URI uri;
+    private Uri(java.net.URI uri) { this.uri = uri; }
+    public static Uri parse(String text) { return new Uri(java.net.URI.create(text)); }
+    public String getScheme() { return uri.getScheme(); }
+    public String getAuthority() { return uri.getAuthority(); }
+    public List<String> getPathSegments() {
+        ArrayList<String> parts = new ArrayList<>();
+        for (String part : uri.getRawPath().split("/")) if (!part.isEmpty()) parts.add(java.net.URLDecoder.decode(part, java.nio.charset.StandardCharsets.UTF_8));
+        return parts;
+    }
+    @Override public String toString() { return uri.toString(); }
+    public static class Builder {
+        private final StringBuilder text = new StringBuilder();
+        public Builder scheme(String scheme) { text.append(scheme).append("://"); return this; }
+        public Builder authority(String authority) { text.append(authority); return this; }
+        public Builder appendPath(String part) { text.append('/').append(java.net.URLEncoder.encode(part, java.nio.charset.StandardCharsets.UTF_8)); return this; }
+        public Uri build() { return parse(text.toString()); }
+    }
+}
+=== android/os/Bundle.java
+package android.os;
+import java.util.TreeMap;
+public class Bundle {
+    public final TreeMap<String, Object> map = new TreeMap<>();
+    public Object get(String key) { return map.get(key); }
+    public boolean getBoolean(String key) { return Boolean.TRUE.equals(map.get(key)); }
+}
+=== android/os/ParcelFileDescriptor.java
+package android.os;
+public class ParcelFileDescriptor {
+    public static final int MODE_READ_ONLY = 0x10000000;
+    public final java.io.File file;
+    private ParcelFileDescriptor(java.io.File file) { this.file = file; }
+    public static ParcelFileDescriptor open(java.io.File file, int mode) { return new ParcelFileDescriptor(file); }
+}
+=== android/provider/OpenableColumns.java
+package android.provider;
+public interface OpenableColumns { String DISPLAY_NAME = "_display_name", SIZE = "_size"; }
+=== android/webkit/MimeTypeMap.java
+package android.webkit;
+public class MimeTypeMap {
+    public static MimeTypeMap getSingleton() { return new MimeTypeMap(); }
+    public static String getFileExtensionFromUrl(String url) { return url.substring(url.lastIndexOf('.') + 1); }
+    public String getMimeTypeFromExtension(String kind) { return kind.equals("pdf") ? "application/pdf" : null; }
+}
+=== dev/scion/runner/ScionActivity.java
+package dev.scion.runner;
+class ScionActivity {}
+=== dev/scion/runner/Harness.java
+package dev.scion.runner;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+public final class Harness {
+    static final LinkedBlockingQueue<String> HEARD = new LinkedBlockingQueue<>();
+    private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
+    private static void same(String what, Object want, Object got) { check(what + ": wanted " + want + ", got " + got, Objects.equals(want, got)); }
+    private static final File INBOX = new File("no_backup/scion_shared/received");
+
+    private static Intent share(Object text, Object... streams) {
+        Intent intent = new Intent(streams.length > 1 ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND);
+        if (text != null) intent.putExtra(Intent.EXTRA_TEXT, text);
+        if (streams.length == 1) intent.putExtra(Intent.EXTRA_STREAM, streams[0]);
+        if (streams.length > 1) intent.putExtra(Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(streams)));
+        return intent;
+    }
+    /** What is there after `intent`: the item, and the files beside it. */
+    private static String kept(Intent intent) throws Exception {
+        check("taken", ScionShared.receive(new Context(), intent));
+        same("told", "received", HEARD.poll(5, TimeUnit.SECONDS));
+        File folder = INBOX.listFiles()[0];
+        check("whole", !folder.getName().startsWith("."));
+        StringBuilder out = new StringBuilder(new String(Files.readAllBytes(new File(folder, "item.json").toPath()), "UTF-8"));
+        String[] names = folder.list();
+        Arrays.sort(names);
+        for (String name : names) {
+            if (!name.equals("item.json")) out.append(' ').append(name).append('=').append(new String(Files.readAllBytes(new File(folder, name).toPath()), "UTF-8"));
+            new File(folder, name).delete();
+        }
+        folder.delete();
+        return out.toString();
+    }
+    private static Uri foreign(String text) {
+        Uri uri = Uri.parse("content://com.other.files/" + ContentResolver.FILES.size());
+        ContentResolver.FILES.put(uri.toString(), new ByteArrayInputStream(text.getBytes()));
+        return uri;
+    }
+
+    public static void main(String[] args) throws Exception {
+        Context app = new Context();
+        same("a text", "{\"files\":[],\"text\":\"look at this\"}", kept(share("look at this")));
+        same("an address", "{\"files\":[],\"url\":\"https://example.com/a\"}", kept(share(" https://example.com/a\n")));
+        ContentResolver.name = "a.png";
+        same("two pictures", "{\"files\":[\"0-a.png\",\"1-a.png\"],\"text\":\"both\"} 0-a.png=one 1-a.png=two", kept(share("both", foreign("one"), foreign("two"))));
+        // The other app chooses the name, and it is no path here.
+        ContentResolver.name = "../../../databases/app.db";
+        same("a path for a name", "{\"files\":[\"0-.._.._.._databases_app.db\"]} 0-.._.._.._databases_app.db=x", kept(share(null, foreign("x"))));
+        ContentResolver.name = null;
+        same("no name", "{\"files\":[\"0-file\"]} 0-file=x", kept(share(null, foreign("x"))));
+
+        // This app could read these, and the sender not.
+        for (String own : new String[] {"file:///data/data/com.example.app/files/token", "content://com.example.app/1", "content://com.example.app.scion.files/1/a", "content://10@com.example.app.files/1", "https://example.com/a"}) {
+            ContentResolver.FILES.put(own, new ByteArrayInputStream("secret".getBytes()));
+            check(own, !ScionShared.receive(app, share(null, Uri.parse(own))));
+        }
+        check("another app whose name begins the same", ScionShared.isForeign(app, Uri.parse("content://com.example.apple/1")));
+
+        // The other app breaks off, or is gone.
+        ContentResolver.name = "a.png";
+        Uri breaks = Uri.parse("content://com.other.files/breaks");
+        ContentResolver.FILES.put(breaks.toString(), new InputStream() {
+            private int left = 3;
+            @Override public int read() throws IOException { if (left == 0) throw new IOException("gone"); left--; return 'x'; }
+        });
+        // One that has no end, and would fill the phone.
+        Uri endless = Uri.parse("content://com.other.files/endless");
+        ContentResolver.FILES.put(endless.toString(), new InputStream() {
+            @Override public int read() { return 'x'; }
+        });
+        ScionShared.mostBytes = 1 << 20;
+        for (Uri bad : new Uri[] {breaks, endless, Uri.parse("content://com.other.files/nothing")}) {
+            check("begun", ScionShared.receive(app, share("t", foreign("one"), bad)));
+            check("nothing is told", HEARD.poll(300, TimeUnit.MILLISECONDS) == null);
+            same("and nothing half is left", 0, INBOX.list().length);
+        }
+        // From the recents, for an app that takes nothing, and with nothing in it.
+        Intent again = share("t");
+        again.flags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY;
+        check("not twice", !ScionShared.receive(app, again));
+        check("nothing", !ScionShared.receive(app, share(null)) && !ScionShared.receive(app, null) && !ScionShared.receive(app, new Intent("main")));
+        PackageManager.takes = false;
+        check("not asked for", !ScionShared.receive(app, share("t")));
+
+        // The other way: a file of this app, for the one that the user chose.
+        Files.write(Paths.get("Receipt 7.pdf"), "pdf".getBytes());
+        Intent send = ScionFiles.share(app, "Receipt 7.pdf", "application/pdf");
+        Uri uri = (Uri) send.extras.get(Intent.EXTRA_STREAM);
+        check("the permission goes along", (send.flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0 && send.clip.getItemAt(0).getUri() == uri);
+        check("and the path does not: " + uri, !uri.toString().contains(new File("").getAbsolutePath()));
+        ScionFiles files = new ScionFiles();
+        same("the file", "pdf", new String(Files.readAllBytes(files.openFile(uri, "r").file.toPath())));
+        same("its name", "Receipt 7.pdf", files.query(uri, null, null, null, null).getString(0));
+        same("its kind", "application/pdf", files.getType(uri));
+        for (String mode : new String[] {"w", "rw", "rwt"}) {
+            try { files.openFile(uri, mode); throw new AssertionError(mode); } catch (SecurityException e) { continue; }
+        }
+        String token = uri.getPathSegments().get(0);
+        for (String guess : new String[] {"/..%2F..%2Fscion_secret/a", "/" + token, "/" + token.replace(token.charAt(0), 'z') + "/a", "/00000000-0000-0000-0000-000000000000/a"}) {
+            try { files.openFile(Uri.parse("content://com.example.app.scion.files" + guess), "r"); throw new AssertionError(guess); } catch (FileNotFoundException e) { continue; }
+        }
+        try { ScionFiles.share(app, "no such file", ""); throw new AssertionError("shared nothing"); } catch (FileNotFoundException e) { /* It says so. */ }
+        // A week later nobody can read it.
+        new File("no_backup/scion_files/" + token).setLastModified(System.currentTimeMillis() - 8 * 24 * 3600_000L);
+        ScionFiles.share(app, "Receipt 7.pdf", "");
+        try { files.openFile(uri, "r"); throw new AssertionError("for ever"); } catch (FileNotFoundException e) { System.out.println("OK"); }
+        System.exit(0);
+    }
+}

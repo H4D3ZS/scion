@@ -174,6 +174,9 @@ pub(crate) fn write_android_resources(res: &Path, icon: &Image, splash: Option<S
           </adaptive-icon>\n",
     )?;
 
+    // For the status bar, which the runner asks for by this name. One size: the system scales it down.
+    write("drawable-xxxhdpi/scion_notification.png", &one_colour(icon, 96).encode()?)?;
+
     let resources = |items: &str| {
         format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n{items}</resources>\n").into_bytes()
     };
@@ -196,6 +199,51 @@ pub(crate) fn write_android_resources(res: &Path, icon: &Image, splash: Option<S
     }
     write("values/colors.xml", &resources(&colours))?;
     write("values/themes.xml", &theme(&items))
+}
+
+/// What stands out in `icon`, in white and `side` pixels square: the status bar of Android draws the opaque part of a
+/// picture in a colour of its own, and an icon that fills its square would be a white square there.
+fn one_colour(icon: &Image, side: usize) -> Image {
+    let icon = icon.scaled(side * 2);
+    let is_cut_out = icon.pixels.iter().any(|pixel| pixel[3] < 128);
+    let ground = edge_colour(&icon);
+    let far = |pixel: &[u8; 4]| pixel.iter().zip(ground).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0);
+    let most = icon.pixels.iter().map(far).max().unwrap_or(0);
+    // Half of the greatest difference is the drawing, and a shade of the ground is not.
+    let covers = |at: usize| match &icon.pixels[at] {
+        pixel if is_cut_out => f32::from(pixel[3]) / 255.0,
+        pixel => ((f32::from(far(pixel)) / f32::from(most.max(1)) - 0.25) * 4.0).clamp(0.0, 1.0),
+    };
+    let width = icon.width;
+    let drawn: Vec<(usize, usize)> = (0..width * width).filter(|at| covers(*at) > 0.5).map(|at| (at % width, at / width)).collect();
+    let edges = |of: fn(&(usize, usize)) -> usize| {
+        let (low, high) = (drawn.iter().map(of).min()?, drawn.iter().map(of).max()?);
+        Some((low, high + 1))
+    };
+    let (Some((left, right)), Some((top, bottom)), true) = (edges(|it| it.0), edges(|it| it.1), most > 24 || is_cut_out) else {
+        // One colour all over: a dot says at least that there is something.
+        let middle = side as f32 / 2.0;
+        return Image::square(side, |x, y| {
+            let from_middle = (x as f32 + 0.5 - middle).hypot(y as f32 + 0.5 - middle);
+            [255, 255, 255, ((middle * 0.75 - from_middle + 0.5).clamp(0.0, 1.0) * 255.0) as u8]
+        });
+    };
+    // As large as it goes, with a margin of a twelfth, as Android draws its own.
+    let scale = (right - left).max(bottom - top) as f32 / (side as f32 * 10.0 / 12.0);
+    let (across, down) = ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0);
+    Image::square(side, |x, y| {
+        // Four points of each pixel, so that a slanted edge has no steps.
+        let middle = side as f32 / 2.0;
+        let sum: f32 = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+            .iter()
+            .map(|(dx, dy)| {
+                let (from_x, from_y) = ((x as f32 + dx - middle) * scale + across, (y as f32 + dy - middle) * scale + down);
+                let is_inside = from_x >= 0.0 && from_y >= 0.0 && from_x < width as f32 && from_y < width as f32;
+                if is_inside { covers(from_y as usize * width + from_x as usize) } else { 0.0 }
+            })
+            .sum();
+        [255, 255, 255, (sum / 4.0 * 255.0).round() as u8]
+    })
 }
 
 /// `icon` with the rounded corners Android expected before launchers cut them.
@@ -368,6 +416,32 @@ mod tests {
         fs::write(&path, Image::square(1100, |_, _| [9, 9, 9, 255]).encode().unwrap()).unwrap();
         let icon = source(&opts).unwrap();
         assert_eq!((icon.width, icon.height, icon.pixels[0]), (SIDE, SIDE, [9, 9, 9, 255]));
+    }
+
+    #[test]
+    fn the_status_bar_gets_the_drawing_and_not_a_white_square() {
+        let alpha = |icon: &Image, x: usize, y: usize| icon.pixels[y * icon.width + x][3];
+        // A light disc on a dark ground that fades a little, as designers like it.
+        let disc = |fade: bool| Image::square(SIDE, |x, y| {
+            let inside = (x as f32 - 512.0).hypot(y as f32 - 512.0) < 250.0;
+            if inside { [250, 240, 200, 255] } else { [10, 20 + if fade { (y / 64) as u8 } else { 0 }, 60, 255] }
+        });
+        for icon in [disc(false), disc(true)] {
+            let small = one_colour(&icon, 96);
+            assert!(small.pixels.iter().all(|pixel| pixel[..3] == [255; 3]), "one colour");
+            assert_eq!((alpha(&small, 48, 48), alpha(&small, 2, 2), alpha(&small, 48, 3), alpha(&small, 48, 12)), (255, 0, 0, 255));
+        }
+        // One that is cut out already.
+        let cut = Image::square(SIDE, |x, _| if x < 512 { [200, 0, 0, 255] } else { [0; 4] });
+        let small = one_colour(&cut, 96);
+        assert_eq!((alpha(&small, 48, 48), alpha(&small, 10, 48)), (255, 0));
+        // Nothing stands out, and it is a dot.
+        let flat = one_colour(&Image::square(SIDE, |_, _| [9, 9, 9, 255]), 96);
+        assert_eq!((alpha(&flat, 48, 48), alpha(&flat, 1, 1)), (255, 0));
+        // The sprout of an app that has no icon.
+        let sprout = one_colour(&default_icon("budget"), 96);
+        let covered = sprout.pixels.iter().filter(|pixel| pixel[3] > 128).count();
+        assert!((800..6000).contains(&covered), "{covered} of 9216");
     }
 
     #[test]

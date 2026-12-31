@@ -12,9 +12,12 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import java.io.DataInputStream;
 import java.io.File;
@@ -22,6 +25,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Iterator;
@@ -42,8 +47,10 @@ final class ScionNotifications {
     private static final String PERMISSION = "android.permission.POST_NOTIFICATIONS";
     /** Every notification of this class has its id as its tag, and this number. */
     private static final int NUMBER = 0x5C10;
+    /** The number that Firebase gives to what it shows, so that one of the same tag takes the place of the other. */
+    private static final int FIREBASE = 0;
     static final String DEFAULT_CHANNEL = "scion_default";
-    /** An alarm is let in up to ten minutes late to save the battery. While the process lives, this is exact. */
+    /** The system may let an alarm in late to save the battery, by an hour or so. While the process lives, this is exact. */
     private static final long EXACT_MS = 15 * 60_000L;
 
     /** What the user allows: the codes that Rust reads. */
@@ -77,6 +84,20 @@ final class ScionNotifications {
         }
         channels(app, json);
         return null;
+    }
+
+    /** Shows a push that came while the app is open. What waits under the same id goes on waiting. */
+    static String show(String json) {
+        Context app = ScionJobService.app();
+        if (app == null) {
+            return NO_APP;
+        }
+        try {
+            post(app, new JSONObject(json));
+            return null;
+        } catch (JSONException | RuntimeException e) {
+            return "failed:" + e;
+        }
     }
 
     static String cancel(String id) {
@@ -222,6 +243,10 @@ final class ScionNotifications {
                 return "failed:the picture " + image + " cannot be read";
             }
             String id = asked.getString("id");
+            if (clockJump(read(context)) != 0) {
+                // Before anything is counted from the new time.
+                rearm(context);
+            }
             forget(context, id);
             JSONObject trigger = asked.getJSONObject("trigger");
             long now = System.currentTimeMillis();
@@ -283,6 +308,16 @@ final class ScionNotifications {
         if (asked == null || asked.optLong("due") != due) {
             return;
         }
+        if (clockJump(kept) != 0) {
+            // Somebody set the clock, which is what let this alarm go off, or held it back.
+            rearm(context);
+            return;
+        }
+        comes(context, kept, id, asked);
+    }
+
+    /** Shows one that is due, and sets the next time of one that repeats. */
+    private static void comes(Context context, JSONObject kept, String id, JSONObject asked) {
         long now = System.currentTimeMillis();
         JSONObject trigger = asked.optJSONObject("trigger");
         String kind = trigger.optString("kind");
@@ -304,30 +339,43 @@ final class ScionNotifications {
     }
 
     /**
-     * Sets every alarm again: after a restart of the phone or an update of the app, which forget them, and after the
-     * clock was set. What was due while the phone was off is shown now.
+     * Sets every alarm again. Android forgets them when the phone starts again, when the app is updated, and when the
+     * user stops the app by force, and says nothing of the last; so this runs whenever the app starts, too. **What is
+     * overdue is shown first**: the phone was off or asleep, or the clock was set past it.
      */
-    static synchronized void rearm(Context context, boolean clockWasSet) {
+    static synchronized void rearm(Context context) {
         JSONObject kept = read(context);
-        makeChannels(context, kept);
+        if (kept.optJSONArray("channels") != null) {
+            makeChannels(context, kept);
+        }
         JSONObject waiting = waiting(kept);
+        if (waiting.length() == 0) {
+            return;
+        }
+        long jump = clockJump(kept);
         long now = System.currentTimeMillis();
         List<String> over = new ArrayList<>();
         for (Iterator<String> ids = waiting.keys(); ids.hasNext(); ) {
             String id = ids.next();
             JSONObject asked = waiting.optJSONObject(id);
-            long due = asked.optLong("due");
             JSONObject trigger = asked.optJSONObject("trigger");
-            if (clockWasSet && "clock".equals(trigger.optString("kind"))) {
-                // Half past eight is another moment now.
-                due = due(trigger, now, TimeZone.getDefault());
-                try {
-                    asked.put("due", due);
-                } catch (JSONException e) {
-                    continue;
-                }
+            String kind = trigger.optString("kind");
+            long due = asked.optLong("due");
+            if ("after".equals(kind) || "every".equals(kind)) {
+                // An hour from now stays an hour, whatever the clock says.
+                due += jump;
             }
-            if (due <= now) {
+            boolean isOver = due <= now;
+            if (!isOver && "clock".equals(kind)) {
+                // Half past eight is another moment after the clock was set, and in another time zone.
+                due = due(trigger, now, TimeZone.getDefault());
+            }
+            try {
+                asked.put("due", due);
+            } catch (JSONException e) {
+                continue;
+            }
+            if (isOver) {
                 over.add(id);
             } else {
                 arm(context, id, due, now);
@@ -335,8 +383,30 @@ final class ScionNotifications {
         }
         write(context, kept);
         for (String id : over) {
-            isDue(context, id, waiting.optJSONObject(id).optLong("due"));
+            comes(context, kept, id, waiting.optJSONObject(id));
         }
+    }
+
+    /** What the clock says, less the time since the phone started, which nobody can set. */
+    private static long clock() {
+        return System.currentTimeMillis() - SystemClock.elapsedRealtime();
+    }
+
+    /** By how much the clock was set since {@code kept} was written. 0 after a restart, where nothing can tell. */
+    private static long clockJump(JSONObject kept) {
+        if (!kept.has("clock") || kept.optInt("start") != start) {
+            return 0;
+        }
+        long jump = clock() - kept.optLong("clock");
+        // The network puts the clock right by a little all the time.
+        return Math.abs(jump) < 2_000 ? 0 : jump;
+    }
+
+    /** Which start of the phone this is. */
+    private static int start;
+
+    private static int startOf(Context context) {
+        return Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
     }
 
     private static void arm(Context context, String id, long due, long now) {
@@ -359,14 +429,19 @@ final class ScionNotifications {
     private static PendingIntent alarm(Context context, String id, long due) {
         Intent intent = new Intent(context, ScionNotificationReceiver.class)
                 .setAction(ScionNotificationReceiver.DUE)
+                .setData(name(id, "due"))
                 .putExtra(ScionLaunch.EXTRA_ID, id)
                 .putExtra(ScionNotificationReceiver.EXTRA_DUE, due);
-        return PendingIntent.getBroadcast(context, code(id, "due"), intent,
+        return PendingIntent.getBroadcast(context, 0, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private static int code(String id, String what) {
-        return (what + "\n" + id).hashCode();
+    /**
+     * Tells one intent from another: the system gives the same pending intent for two that differ only in their extras, and
+     * a number made of the id would be the same for some of them.
+     */
+    private static Uri name(String id, String what) {
+        return Uri.fromParts("scion-notification", what, id);
     }
 
     /** The ids of what waits, as a JSON array. */
@@ -381,9 +456,15 @@ final class ScionNotifications {
     /** Takes {@code id} back, whether it waits or is shown. */
     static synchronized void cancel(Context context, String id) {
         forget(context, id);
+        dismiss(context, id);
+    }
+
+    /** Takes away what is shown of {@code id}, and leaves what waits: a daily reminder comes again tomorrow. */
+    static void dismiss(Context context, String id) {
         NotificationManager manager = manager(context);
         if (manager != null) {
             manager.cancel(id, NUMBER);
+            manager.cancel(id, FIREBASE);
         }
     }
 
@@ -472,7 +553,7 @@ final class ScionNotifications {
         if (asked.optBoolean("dismissal")) {
             builder.setDeleteIntent(broadcast(context, asked, ScionNotificationReceiver.DISMISSED, "", false));
         }
-        manager.notify(id, NUMBER, builder.build());
+        manager.notify(id, asked.optInt("number", NUMBER), builder.build());
     }
 
     @SuppressWarnings("deprecation")
@@ -501,20 +582,22 @@ final class ScionNotifications {
         // Without the category it is not taken for the launcher's own icon, which only brings a running app to
         // the front.
         launch.removeCategory(Intent.CATEGORY_LAUNCHER);
-        fill(launch, asked, button);
-        return PendingIntent.getActivity(
-                context, code(asked.optString("id"), "tap/" + button), launch, flags(typed));
+        launch.setData(name(asked.optString("id"), "tap/" + button));
+        fill(context, launch, asked, button);
+        return PendingIntent.getActivity(context, 0, launch, flags(typed));
     }
 
     private static PendingIntent broadcast(
             Context context, JSONObject asked, String action, String button, boolean typed) {
-        Intent intent = new Intent(context, ScionNotificationReceiver.class).setAction(action);
-        fill(intent, asked, button);
-        return PendingIntent.getBroadcast(
-                context, code(asked.optString("id"), action + "/" + button), intent, flags(typed));
+        Intent intent = new Intent(context, ScionNotificationReceiver.class)
+                .setAction(action)
+                .setData(name(asked.optString("id"), button));
+        fill(context, intent, asked, button);
+        return PendingIntent.getBroadcast(context, 0, intent, flags(typed));
     }
 
-    private static void fill(Intent intent, JSONObject asked, String button) {
+    private static void fill(Context context, Intent intent, JSONObject asked, String button) {
+        intent.putExtra(ScionLaunch.EXTRA_SECRET, secret(context));
         intent.putExtra(ScionLaunch.EXTRA_ID, asked.optString("id"));
         intent.putExtra(ScionLaunch.EXTRA_POSTED, System.currentTimeMillis());
         intent.putExtra(ScionLaunch.EXTRA_LINK, asked.optString("link"));
@@ -539,6 +622,36 @@ final class ScionNotifications {
         return (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
     }
 
+    // --- What tells the runner's own intents from another app's ---
+
+    private static String secret;
+
+    /** Made once for each install, and not in the backup. No other app can read what is in a pending intent. */
+    static synchronized String secret(Context context) {
+        if (secret == null) {
+            File file = new File(context.getNoBackupFilesDir(), "scion_secret");
+            String kept = file.isFile() ? text(file) : null;
+            if (kept == null || kept.length() != 32) {
+                byte[] made = new byte[16];
+                new SecureRandom().nextBytes(made);
+                StringBuilder hex = new StringBuilder();
+                for (byte part : made) {
+                    hex.append(String.format("%02x", part));
+                }
+                kept = hex.toString();
+                // Not kept, it is good for this process, and what is shown now only opens the app later.
+                write(file, kept);
+            }
+            secret = kept;
+        }
+        return secret;
+    }
+
+    static boolean isOurs(Context context, String said) {
+        return MessageDigest.isEqual(
+                said.getBytes(StandardCharsets.UTF_8), secret(context).getBytes(StandardCharsets.UTF_8));
+    }
+
     // --- The file ---
 
     /** Not in the backup: what waits here says things about the user, and is for this phone. */
@@ -547,18 +660,29 @@ final class ScionNotifications {
     }
 
     private static JSONObject read(Context context) {
+        start = startOf(context);
         File file = file(context);
         if (!file.isFile()) {
             return new JSONObject();
         }
-        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
-            byte[] text = new byte[(int) file.length()];
-            in.readFully(text);
-            return new JSONObject(new String(text, StandardCharsets.UTF_8));
-        } catch (IOException | JSONException e) {
+        try {
+            String text = text(file);
+            return text == null ? new JSONObject() : new JSONObject(text);
+        } catch (JSONException e) {
             Log.e(TAG, "the notifications that waited are lost: " + e);
         }
         return new JSONObject();
+    }
+
+    private static String text(File file) {
+        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+            byte[] text = new byte[(int) file.length()];
+            in.readFully(text);
+            return new String(text, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            Log.e(TAG, file.getName() + " cannot be read: " + e);
+            return null;
+        }
     }
 
     private static JSONObject waiting(JSONObject kept) {
@@ -574,15 +698,23 @@ final class ScionNotifications {
         return waiting;
     }
 
-    /** Writes it whole or not at all: the process can end at any moment. */
     private static boolean write(Context context, JSONObject kept) {
-        File file = file(context);
+        try {
+            kept.put("clock", clock()).put("start", start);
+        } catch (JSONException e) {
+            Log.e(TAG, "notifications: " + e);
+        }
+        return write(file(context), kept.toString());
+    }
+
+    /** Writes it whole or not at all: the process can end at any moment. */
+    private static boolean write(File file, String text) {
         File fresh = new File(file.getPath() + ".new");
         try (FileOutputStream out = new FileOutputStream(fresh)) {
-            out.write(kept.toString().getBytes(StandardCharsets.UTF_8));
+            out.write(text.getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         } catch (IOException e) {
-            Log.e(TAG, "notifications are not kept: " + e);
+            Log.e(TAG, file.getName() + " is not kept: " + e);
             return false;
         }
         return fresh.renameTo(file);

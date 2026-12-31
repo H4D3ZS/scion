@@ -8,16 +8,17 @@ package android.app;
 import java.util.TreeMap;
 public class AlarmManager {
     public static final int RTC_WAKEUP = 0;
-    /** By the code of the intent, as the system tells alarms apart. */
-    public final TreeMap<Integer, Long> at = new TreeMap<>();
-    public final TreeMap<Integer, PendingIntent> does = new TreeMap<>();
+    /** By what the system tells pending intents apart by. */
+    public final TreeMap<String, Long> at = new TreeMap<>();
+    public final TreeMap<String, PendingIntent> does = new TreeMap<>();
     public boolean canScheduleExactAlarms() { return false; }
     public void setExactAndAllowWhileIdle(int type, long when, PendingIntent what) {
         if (android.os.Build.VERSION.SDK_INT >= 31) throw new SecurityException("SCHEDULE_EXACT_ALARM");
         setAndAllowWhileIdle(type, when, what);
     }
-    public void setAndAllowWhileIdle(int type, long when, PendingIntent what) { at.put(what.code, when); does.put(what.code, what); }
-    public void cancel(PendingIntent what) { at.remove(what.code); does.remove(what.code); }
+    public void setAndAllowWhileIdle(int type, long when, PendingIntent what) { at.put(what.name, when); does.put(what.name, what); }
+    public void cancel(PendingIntent what) { at.remove(what.name); does.remove(what.name); }
+    public void forget() { at.clear(); does.clear(); }
 }
 === android/app/Notification.java
 package android.app;
@@ -96,16 +97,25 @@ public class NotificationManager {
 === android/app/PendingIntent.java
 package android.app;
 import android.content.*;
+import java.util.HashMap;
 public class PendingIntent {
     public static final int FLAG_UPDATE_CURRENT = 1 << 27, FLAG_IMMUTABLE = 1 << 26, FLAG_MUTABLE = 1 << 25;
-    public final Intent intent; public final int code, flags; public final boolean opens;
-    private PendingIntent(int code, Intent intent, int flags, boolean opens) {
+    private static final HashMap<String, PendingIntent> ALL = new HashMap<>();
+    public final Intent intent; public final String name; public final int flags; public final boolean opens;
+    private PendingIntent(String name, Intent intent, int flags, boolean opens) {
+        this.name = name; this.intent = intent; this.flags = flags; this.opens = opens;
+    }
+    /** "If the creating application later re-retrieves the same kind of PendingIntent (same operation, same Intent action, data, categories, and components, and same flags), it will receive a PendingIntent representing the same token", and here its extras are replaced. */
+    private static PendingIntent get(int code, Intent i, int flags, boolean opens) {
         // Android 12: "Targeting S+ requires that one of FLAG_IMMUTABLE or FLAG_MUTABLE be specified".
         if ((flags & (FLAG_IMMUTABLE | FLAG_MUTABLE)) == 0) throw new IllegalArgumentException("neither mutable nor immutable");
-        this.code = code; this.intent = intent; this.flags = flags; this.opens = opens;
+        if ((flags & FLAG_UPDATE_CURRENT) == 0) throw new IllegalArgumentException("the extras of an earlier one would stay");
+        PendingIntent there = ALL.computeIfAbsent(opens + "|" + code + "|" + i.same(), name -> new PendingIntent(name, i, flags, opens));
+        if (there.intent != i) { there.intent.extras.map.clear(); there.intent.extras.map.putAll(i.extras.map); }
+        return there;
     }
-    public static PendingIntent getActivity(Context c, int code, Intent i, int flags) { return new PendingIntent(code, i, flags, true); }
-    public static PendingIntent getBroadcast(Context c, int code, Intent i, int flags) { return new PendingIntent(code, i, flags, false); }
+    public static PendingIntent getActivity(Context c, int code, Intent i, int flags) { return get(code, i, flags, true); }
+    public static PendingIntent getBroadcast(Context c, int code, Intent i, int flags) { return get(code, i, flags, false); }
 }
 === android/app/RemoteInput.java
 package android.app;
@@ -152,9 +162,11 @@ public class Context {
     public int checkSelfPermission(String p) { return GRANTED.contains(p) ? 0 : -1; }
     public File getNoBackupFilesDir() { return DIR; }
     public File getFilesDir() { return DIR; }
+    public ContentResolver getContentResolver() { return new ContentResolver(); }
 }
 === android/content/Intent.java
 package android.content;
+import android.net.Uri;
 import android.os.Bundle;
 public class Intent {
     public static final String ACTION_VIEW = "android.intent.action.VIEW", CATEGORY_LAUNCHER = "android.intent.category.LAUNCHER",
@@ -162,19 +174,26 @@ public class Intent {
         ACTION_TIME_CHANGED = "android.intent.action.TIME_SET", ACTION_TIMEZONE_CHANGED = "android.intent.action.TIMEZONE_CHANGED";
     public static final int FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY = 0x00100000;
     private String action;
+    private Uri data;
+    private Class<?> to;
     public final Bundle extras = new Bundle();
     public Intent(String action) { this.action = action; }
-    public Intent(Context context, Class<?> to) {}
+    public Intent(Context context, Class<?> to) { this.to = to; }
     public Intent setAction(String action) { this.action = action; return this; }
     public String getAction() { return action; }
-    public Object getData() { return null; }
+    public Intent setData(Uri data) { this.data = data; return this; }
+    public Uri getData() { return data; }
+    /** What `filterEquals` compares. */
+    public String same() { return action + "|" + data + "|" + to; }
     public int getFlags() { return 0; }
     public void removeCategory(String category) {}
     public Bundle getExtras() { return extras; }
     public Intent putExtra(String key, String value) { extras.map.put(key, value); return this; }
     public Intent putExtra(String key, long value) { extras.map.put(key, value); return this; }
+    public Intent putExtra(String key, int value) { extras.map.put(key, value); return this; }
     public String getStringExtra(String key) { return (String) extras.map.get(key); }
     public long getLongExtra(String key, long none) { return extras.map.containsKey(key) ? (Long) extras.map.get(key) : none; }
+    public int getIntExtra(String key, int none) { return extras.map.containsKey(key) ? (Integer) extras.map.get(key) : none; }
 }
 === android/content/pm/ApplicationInfo.java
 package android.content.pm;
@@ -261,6 +280,22 @@ public final class Harness {
         Calendar c = new GregorianCalendar(zone); c.clear(); c.set(year, month - 1, day, hour, minute, 0); return c.getTimeInMillis();
     }
 
+    /** When the alarm of {@code id} goes off, or -1. */
+    private static long armed(String id) {
+        for (Map.Entry<String, PendingIntent> alarm : ALARMS.does.entrySet()) {
+            if (id.equals(alarm.getValue().intent.getStringExtra("scion.notification_id"))) return ALARMS.at.get(alarm.getKey());
+        }
+        return -1;
+    }
+    /** The phone was off when {@code id} was due. */
+    private static void overdue(Context app, String id) throws Exception {
+        java.nio.file.Path kept = new java.io.File(Context.DIR, "scion_notifications.json").toPath();
+        JSONObject all = new JSONObject(new String(java.nio.file.Files.readAllBytes(kept), "UTF-8"));
+        all.optJSONObject("waiting").optJSONObject(id).put("due", System.currentTimeMillis() - 1000);
+        java.nio.file.Files.write(kept, all.toString().getBytes("UTF-8"));
+        ALARMS.forget();
+    }
+
     public static void main(String[] args) throws Exception {
         Context app = new Context();
         Context.DIR = new java.io.File("."); 
@@ -271,6 +306,8 @@ public final class Harness {
         ScionJobService.attach(app);
 
         // The question.
+        // What the launcher or a stranger sends, before anything was shown.
+        same("opened", 0, ScionLaunch.of(app, new Intent("main")).kind);
         same("nobody asked", 0, ScionNotifications.allowed());
         ScionNotifications.answered(app, false, false);
         same("swiped away is no answer", 0, ScionNotifications.allowed());
@@ -299,27 +336,66 @@ public final class Harness {
                 + "{\"id\":\"answer\",\"title\":\"Reply\",\"opens\":false,\"unlock\":false,\"reply\":\"Your answer\"}]";
         same("shown", null, ScionNotifications.schedule(note("now", after(0), buttons)));
         Notification now = SHOWN.shown.get("now");
-        ScionLaunch tap = ScionLaunch.of(now.tap.intent);
+        ScionLaunch tap = ScionLaunch.of(app, now.tap.intent);
         same("a tap leads somewhere", "2|now||app://orders/42", tap.kind + "|" + tap.id + "|" + tap.button + "|" + tap.link);
-        same("and brings the data with its types", "{\"order\":42,\"link\":\"app://orders/42\"}", tap.payload);
+        same("and brings the data with its types", "{\"order\":42}", tap.payload);
         Notification.Action track = now.actions.get(0), answer = now.actions.get(1);
         check("a button that opens the app", track.does.opens && track.unlock && track.asks == null);
-        same("says which it was", "track", ScionLaunch.of(track.does.intent).button);
+        same("says which it was", "track", ScionLaunch.of(app, track.does.intent).button);
         check("one that does not", !answer.does.opens && answer.asks != null);
-        check("two buttons are two intents", track.does.code != answer.does.code && now.tap.code != track.does.code);
+        check("two buttons are two intents", track.does != answer.does && now.tap != track.does);
         check("nothing waits", ScionNotifications.pending().equals("[]") && ALARMS.at.isEmpty());
 
-        // The typed answer reaches Rust, and the system is told after that.
+        // Another app starts the activity, which is exported, with the same extras. It has read the runner, and not the secret.
+        for (String secret : new String[] {"", "0123456789abcdef0123456789abcdef"}) {
+            Intent foreign = new Intent("main");
+            for (Map.Entry<String, Object> extra : track.does.intent.extras.map.entrySet()) foreign.extras.map.put(extra.getKey(), extra.getValue());
+            foreign.putExtra("scion.button", "answer").putExtra("scion.payload", "{\"amount\":999}").putExtra("scion.secret", secret);
+            foreign.putExtra("google.message_id", "0:1");
+            ScionLaunch of = ScionLaunch.of(app, foreign);
+            same("a stranger only says where to go", "1|||null|app://orders/42|{}", of.kind + "|" + of.id + "|" + of.button + "|" + of.text + "|" + of.link + "|" + of.payload);
+        }
+
+        // Two ids with the same hash code are two notifications, and two alarms.
+        check("a pair", "tapAa".hashCode() == "tapBB".hashCode());
+        ScionNotifications.schedule(note("tapAa", after(0), "").replace("orders/42", "orders/1"));
+        ScionNotifications.schedule(note("tapBB", after(0), "").replace("orders/42", "orders/2"));
+        same("each leads to its own", "app://orders/1", ScionLaunch.of(app, SHOWN.shown.get("tapAa").tap.intent).link);
+        ScionNotifications.schedule(note("tapAa", after(60), ""));
+        ScionNotifications.schedule(note("tapBB", after(60), ""));
+        same("each has its alarm", 2, ALARMS.at.size());
+        ScionNotifications.cancelAll("");
+        Handler.LATER.clear();
+        ScionNotifications.schedule(note("now", after(0), buttons));
+
+        // A typed answer whose button opens the app comes with the intent of the activity.
+        RemoteInput.TYPED = new Bundle();
+        RemoteInput.TYPED.map.put("scion.typed", "At six");
+        same("it has the text", "At six", ScionLaunch.of(app, track.does.intent).text);
+
+        // The typed answer reaches Rust, and the system is told after that. It is on disk before.
         RemoteInput.TYPED = new Bundle();
         RemoteInput.TYPED.map.put("scion.typed", "On my way");
         receiver.onReceive(app, answer.does.intent);
-        same("the answer", "response now answer On my way app://orders/42 {\"order\":42}", HEARD.poll(5, TimeUnit.SECONDS));
+        same("the answer", "response now answer On my way app://orders/42 {\"order\":42} on disk", HEARD.poll(5, TimeUnit.SECONDS));
         same("done", "finished", BroadcastReceiver.FINISHED.poll(5, TimeUnit.SECONDS));
         check("once", BroadcastReceiver.FINISHED.poll(50, TimeUnit.MILLISECONDS) == null);
         check("and it is gone", !SHOWN.shown.containsKey("now"));
         RemoteInput.TYPED = null;
+        // The process ended before Rust took it away: the system looks after a minute, and again later.
+        same("one look", 1, ALARMS.at.size());
+        PendingIntent look = ALARMS.does.firstEntry().getValue();
+        check("in a minute", Math.abs(ALARMS.at.firstEntry().getValue() - System.currentTimeMillis() - 60_000) < 5_000);
+        receiver.onReceive(app, look.intent);
+        same("given again", "again", HEARD.poll(5, TimeUnit.SECONDS));
+        check("and later", ALARMS.at.size() == 1 && ALARMS.at.firstEntry().getValue() > System.currentTimeMillis() + 500_000);
+        for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
+        receiver.onReceive(app, ALARMS.does.firstEntry().getValue().intent);
+        check("not when nothing waits", HEARD.poll(50, TimeUnit.MILLISECONDS) == null);
+        ALARMS.forget();
+        BroadcastReceiver.FINISHED.clear();
         receiver.onReceive(app, now.gone.intent);
-        same("swiped away", "response now  null app://orders/42 {\"order\":42}", HEARD.poll(5, TimeUnit.SECONDS));
+        same("swiped away", "response now  null app://orders/42 {\"order\":42} on disk", HEARD.poll(5, TimeUnit.SECONDS));
 
         // One that waits. The process ends, and the alarm finds it all the same.
         same("kept", null, ScionNotifications.schedule(note("later", after(5), "")));
@@ -333,7 +409,7 @@ public final class Harness {
         check("and not again by the timer", SHOWN.shown.isEmpty());
 
         // Cancelled, and replaced.
-        ALARMS.at.clear();
+        ALARMS.forget();
         ScionNotifications.schedule(note("tea", after(60), ""));
         Runnable first = Handler.LATER.remove(0);
         ScionNotifications.schedule(note("tea", after(120), ""));
@@ -352,7 +428,7 @@ public final class Harness {
         JSONObject all = new JSONObject(text);
         all.optJSONObject("waiting").optJSONObject("missed").put("due", System.currentTimeMillis() - 1000);
         java.nio.file.Files.write(kept, all.toString().getBytes("UTF-8"));
-        ALARMS.at.clear();
+        ALARMS.forget();
         receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
         same("the daily one is set again", 1, ALARMS.at.size());
         same("the one that was missed is shown", "[missed]", SHOWN.shown.keySet().toString());
@@ -362,6 +438,66 @@ public final class Harness {
         for (PendingIntent does : ALARMS.does.values()) if ("day".equals(does.intent.getStringExtra("scion.notification_id"))) due = does.intent;
         receiver.onReceive(app, due);
         check("it comes and waits for tomorrow", SHOWN.shown.containsKey("day") && ScionNotifications.pending().equals("[\"day\"]"));
+
+        // A button of a reminder takes away what is shown, and it comes again tomorrow.
+        ScionNotifications.schedule(note("pills", "{\"kind\":\"clock\",\"hour\":8,\"minute\":30}", buttons));
+        overdue(app, "pills");
+        ScionNotifications.rearm(app);
+        receiver.onReceive(app, SHOWN.shown.get("pills").actions.get(1).does.intent);
+        HEARD.poll(5, TimeUnit.SECONDS);
+        check("the reminder stays", !SHOWN.shown.containsKey("pills") && ScionNotifications.pending().contains("pills") && armed("pills") > 0);
+        ScionNotifications.cancel("pills");
+        SHOWN.shown.clear();
+
+        // What was overdue is shown, whatever woke the app: a restart, the clock, the time zone, or the user.
+        for (String why : new String[] {Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, null}) {
+            overdue(app, "day");
+            if (why == null) ScionNotifications.rearm(app); else receiver.onReceive(app, new Intent(why));
+            check("overdue is shown after " + why, SHOWN.shown.containsKey("day") && armed("day") > System.currentTimeMillis());
+            SHOWN.shown.clear();
+        }
+
+        // The user stops the app by force, which forgets every alarm. The next start sets them.
+        ALARMS.forget();
+        ScionNotifications.rearm(app);
+        check("set again", armed("day") > 0);
+
+        // Somebody sets the clock. An hour stays an hour, a moment is that moment, and half past eight is half past eight.
+        for (long set : new long[] {-7200_000, 7200_000}) {
+            ScionNotifications.cancelAll("");
+            Handler.LATER.clear();
+            long now0 = System.currentTimeMillis();
+            ScionNotifications.schedule(note("hour", after(3600), ""));
+            ScionNotifications.schedule(note("again", "{\"kind\":\"every\",\"secs\":3600}", ""));
+            ScionNotifications.schedule(note("moment", "{\"kind\":\"at\",\"ms\":" + (now0 + 3600_000) + "}", ""));
+            SystemClock.set += set;
+            receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
+            check("an hour", Math.abs(armed("hour") - now0 - 3600_000 - set) < 5_000 || (set < 0 && SHOWN.shown.containsKey("hour")));
+            check("each hour", ScionNotifications.pending().contains("again"));
+            same("the moment", now0 + 3600_000, armed("moment"));
+            SHOWN.shown.clear();
+        }
+        // The alarm can come before the system says why.
+        ScionNotifications.cancelAll("");
+        Handler.LATER.clear();
+        ScionNotifications.schedule(note("hour", after(600), ""));
+        SystemClock.set += 3600_000;
+        Handler.LATER.remove(0).run();
+        check("ten minutes are not over", SHOWN.shown.isEmpty() && ScionNotifications.pending().equals("[\"hour\"]"));
+        // After a restart the counter begins again, and says nothing about the clock.
+        android.provider.Settings.Global.starts++;
+        SystemClock.set -= 86_400_000;
+        long before = armed("hour");
+        ScionNotifications.rearm(app);
+        same("as it was", before, armed("hour"));
+        check("and it waits", SHOWN.shown.isEmpty() && ScionNotifications.pending().equals("[\"hour\"]"));
+        ScionNotifications.cancelAll("");
+
+        // A push that came while the app is open has the id of a reminder: both are there.
+        ScionNotifications.schedule(note("tip", after(3600), ""));
+        same("shown", null, ScionNotifications.show("{\"id\":\"tip\",\"title\":\"T\",\"channel\":\"orders\"}"));
+        check("and the reminder waits", SHOWN.shown.containsKey("tip") && ScionNotifications.pending().equals("[\"tip\"]"));
+        ScionNotifications.cancelAll("");
 
         // The clock of the user.
         TimeZone manila = TimeZone.getTimeZone("Asia/Manila"), berlin = TimeZone.getTimeZone("Europe/Berlin");
@@ -377,16 +513,16 @@ public final class Harness {
         check("a moment that is over", ScionNotifications.schedule(note("old", "{\"kind\":\"at\",\"ms\":5}", "")).startsWith("failed:"));
 
         // Another service's message, and one that finds no library.
-        ScionNotificationReceiver.message(app, "{\"a\":\"1\"}", "", "", () -> BroadcastReceiver.FINISHED.add("message"));
-        same("a push", "message {\"a\":\"1\"}", HEARD.poll(5, TimeUnit.SECONDS));
+        ScionNotificationReceiver.message(app, "{\"a\":\"1\"}", null, () -> BroadcastReceiver.FINISHED.add("message"));
+        same("a push", "message {\"a\":\"1\"} null", HEARD.poll(5, TimeUnit.SECONDS));
         BroadcastReceiver.FINISHED.clear();
-        ScionNotificationReceiver.message(app, "broken", "", "", () -> BroadcastReceiver.FINISHED.add("given up"));
+        ScionNotificationReceiver.message(app, "broken", null, () -> BroadcastReceiver.FINISHED.add("given up"));
         same("the system does not wait for ever", "given up", BroadcastReceiver.FINISHED.poll(5, TimeUnit.SECONDS));
 
         // Android 7, where there are no channels and an exact alarm needs no permission.
         Build.VERSION.SDK_INT = 24;
         same("shown", 1, ScionNotifications.allowed());
-        ALARMS.at.clear();
+        ALARMS.forget();
         same("kept", null, ScionNotifications.schedule(note("old phone", after(3600), "")));
         same("exact", 1, ALARMS.at.size());
         ScionNotifications.cancelAll("");
@@ -414,6 +550,8 @@ public class JSONArray {
     public JSONArray(String text) throws JSONException { items.addAll(((JSONArray) new JSONObject.Reader(text).all()).items); }
     public JSONArray put(Object item) { items.add(item); return this; }
     public int length() { return items.size(); }
+    public JSONArray optJSONArray(int at) { return items.get(at) instanceof JSONArray ? (JSONArray) items.get(at) : null; }
+    public String optString(int at) { return at < items.size() ? String.valueOf(items.get(at)) : ""; }
     public JSONObject optJSONObject(int at) { return items.get(at) instanceof JSONObject ? (JSONObject) items.get(at) : null; }
     @Override public String toString() {
         StringBuilder out = new StringBuilder("[");
@@ -441,6 +579,8 @@ public class JSONObject {
     public JSONObject put(String key, Object value) throws JSONException { map.put(key, value); return this; }
     public Object remove(String key) { return map.remove(key); }
     public Iterator<String> keys() { return map.keySet().iterator(); }
+    public boolean has(String key) { return map.containsKey(key); }
+    public int length() { return map.size(); }
     public boolean isNull(String key) { return map.get(key) == null || map.get(key) == NULL; }
     public String getString(String key) throws JSONException { if (isNull(key)) throw new JSONException("no " + key); return optString(key); }
     public JSONObject getJSONObject(String key) throws JSONException {
@@ -523,5 +663,33 @@ public class JSONObject {
                     catch (NumberFormatException e) { throw new JSONException("no value at " + from + " of " + text); }
             }
         }
+    }
+}
+=== android/content/ContentResolver.java
+package android.content;
+public class ContentResolver {}
+=== android/net/Uri.java
+package android.net;
+public class Uri {
+    private final String text;
+    private Uri(String text) { this.text = text; }
+    public static Uri fromParts(String scheme, String part, String fragment) { return new Uri(scheme + ":" + part + "#" + fragment); }
+    public static Uri parse(String text) { return new Uri(text); }
+    @Override public String toString() { return text; }
+}
+=== android/os/SystemClock.java
+package android.os;
+public class SystemClock {
+    /** By how much somebody set the clock. The harness cannot, so the phone's own counter stands back instead. */
+    public static long set;
+    public static long elapsedRealtime() { return System.nanoTime() / 1_000_000 - set; }
+}
+=== android/provider/Settings.java
+package android.provider;
+public class Settings {
+    public static class Global {
+        public static final String BOOT_COUNT = "boot_count";
+        public static int starts = 1;
+        public static int getInt(android.content.ContentResolver of, String name, int none) { return starts; }
     }
 }

@@ -36,6 +36,10 @@ SOURCES_SHA256="$(runner_sources_sha256)"
     -classpath "$PLATFORM_JAR" \
     -d "$TMP_OUT/classes" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionActivity.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionAnswers.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionTransfers.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionShared.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionFiles.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionHost.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionCamera.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionFragment.java" \

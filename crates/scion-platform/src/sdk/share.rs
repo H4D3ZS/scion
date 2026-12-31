@@ -1,5 +1,5 @@
 //! `scion::sdk::share` — the system share sheet (iOS `UIActivityViewController`, Android
-//! `Intent.ACTION_SEND` via a chooser). Files can be shared on iOS only.
+//! `Intent.ACTION_SEND` via a chooser).
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -11,7 +11,7 @@ pub trait ShareProvider: Send + Sync {
     fn share_text(&self, text: &str, title: &str) -> Result<(), PlatformError>;
     /// Shares a URL.
     fn share_url(&self, url: &str, title: &str) -> Result<(), PlatformError>;
-    /// Shares a file at `path` with the given MIME type. Unavailable on Android.
+    /// Shares a file at `path` with the given MIME type.
     fn share_file(&self, path: &str, mime_type: &str, title: &str) -> Result<(), PlatformError>;
 }
 
@@ -53,10 +53,11 @@ pub fn share_url(url: &str, title: &str) -> Result<(), PlatformError> {
     }
 }
 
-/// Presents the share sheet for a file (iOS only).
+/// Presents the share sheet for a file of the app. On Android the app that the user chooses may read it for a week, so it has
+/// to stay where it is.
 ///
 /// # Errors
-/// [`PlatformError::Unavailable`] on Android. Also when no backend is installed or presentation fails.
+/// When there is no such file, when no backend is installed, or when presentation fails.
 pub fn share_file(path: &str, mime_type: &str, title: &str) -> Result<(), PlatformError> {
     match registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
         Some(p) => p.share_file(path, mime_type, title),

@@ -1316,7 +1316,7 @@ pub(crate) fn deliver_launches() {
             }
             return;
         }
-        #[cfg(feature = "sdk-push")]
+        #[cfg(feature = "sdk-notifications")]
         crate::sdk::push::deliver_taps();
         for link in links {
             crate::hook_bus::fire(crate::hook_bus::OPEN_URL, &link);
@@ -1622,7 +1622,7 @@ fn boot_state(
     scion_core::crash::install_panic_hook();
     #[cfg(any(
         feature = "sdk-permissions",
-        feature = "sdk-push",
+        feature = "sdk-notifications",
         feature = "sdk-app-group",
         feature = "sdk-haptics",
         feature = "sdk-filesystem",

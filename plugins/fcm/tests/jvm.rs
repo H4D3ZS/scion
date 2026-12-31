@@ -102,5 +102,5 @@ fn what_the_library_brings_reaches_the_runner() {
     let mut java = jdk("java");
     let said = run(java.args(["-Dfile.encoding=UTF-8", "-cp"]).arg(paths(&[&stubs, &classes, &json])).arg("dev.scion.runner.FcmTest"));
     print!("{said}");
-    assert_eq!(said.lines().filter(|line| line.starts_with("passed ")).count(), 6, "a scenario did not run");
+    assert_eq!(said.lines().filter(|line| line.starts_with("passed ")).count(), 8, "a scenario did not run");
 }

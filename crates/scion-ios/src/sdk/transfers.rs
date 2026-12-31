@@ -15,7 +15,7 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{UIApplication, UIApplicationDelegate};
 use scion_core::Failure;
-use scion_platform::sdk::transfers::{self, Event, Label, State, Transfer, TransferProvider, What};
+use scion_platform::sdk::transfers::{self, Handover, Label, State, Transfer, TransferProvider, What};
 
 use crate::app::ScionAppDelegate;
 
@@ -26,12 +26,12 @@ struct IosTransfers;
 
 /// Makes the session, which gives the app what came while it was away.
 pub(crate) fn install() {
-    transfers::install(IosTransfers);
-    session();
+    // The book first, and then the session, which says at once what came.
+    transfers::install(crate::sdk::no_backup_folder("transfers"), IosTransfers);
 }
 
 impl TransferProvider for IosTransfers {
-    fn start(&self, transfer: &Transfer) -> Result<(), Failure> {
+    fn start(&self, transfer: &Transfer, label: &Label) -> Result<(), Failure> {
         let url = NSURL::URLWithString(&NSString::from_str(&transfer.url))
             .ok_or_else(|| Failure::Failed(format!("transfer `{}`: iOS reads no address there", transfer.id)))?;
         let request = NSMutableURLRequest::requestWithURL(&url);
@@ -48,25 +48,27 @@ impl TransferProvider for IosTransfers {
             }
         };
         // The system keeps it with the task.
-        task.setTaskDescription(Some(&NSString::from_str(&Label::of(transfer).write())));
-        // An earlier one with the same name makes room.
-        stop(&transfer.id, Some(task.taskIdentifier()));
+        task.setTaskDescription(Some(&NSString::from_str(&label.write())));
         task.resume();
         Ok(())
     }
 
     fn cancel(&self, id: &str) {
-        stop(id, None);
+        let id = id.to_owned();
+        stop(move |label| label.id == id);
+    }
+
+    fn stop_strays(&self) {
+        stop(|label| !transfers::is_current(label));
     }
 }
 
-/// Cancels every task called `id` but the one with the number `keep`.
-fn stop(id: &str, keep: Option<usize>) {
-    let id = id.to_owned();
+/// Cancels every task of this module that `which` names.
+fn stop(which: impl Fn(&Label) -> bool + 'static) {
     let stop = RcBlock::new(move |tasks: std::ptr::NonNull<NSArray<NSURLSessionTask>>| {
         // SAFETY: the array that the session passes to the handler, alive for this call.
         for task in unsafe { tasks.as_ref() }.iter() {
-            if Some(task.taskIdentifier()) != keep && label(&task).is_some_and(|label| label.id == id) {
+            if label(&task).is_some_and(|label| which(&label)) {
                 task.cancel();
             }
         }
@@ -102,7 +104,11 @@ struct Finished(RcBlock<dyn Fn()>);
 // SAFETY: a copied block may be moved to another thread; it is called on the main one.
 unsafe impl Send for Finished {}
 
-static FINISHED: Mutex<Option<Finished>> = Mutex::new(None);
+static FINISHED: Mutex<Handover<Finished>> = Mutex::new(Handover::new());
+
+fn finished() -> std::sync::MutexGuard<'static, Handover<Finished>> {
+    FINISHED.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn status(task: &NSURLSessionTask) -> u16 {
     let http = task.response().and_then(|response| response.downcast::<NSHTTPURLResponse>().ok());
@@ -110,8 +116,9 @@ fn status(task: &NSURLSessionTask) -> u16 {
 }
 
 fn tell(task: &NSURLSessionTask, state: State) {
+    finished().told_one();
     if let Some(label) = label(task) {
-        scion_core::crash::guard_mut("transfers::on_event", || (), || transfers::dispatch(Event { id: label.id, state }));
+        scion_core::crash::guard_mut("transfers::on_event", || (), || transfers::dispatch(&label, state));
     }
 }
 
@@ -133,8 +140,8 @@ define_class!(
         #[unsafe(method(URLSessionDidFinishEventsForBackgroundURLSession:))]
         fn did_finish_events(&self, _session: &NSURLSession) {
             dispatch2::DispatchQueue::main().exec_async(|| {
-                let finished = FINISHED.lock().unwrap_or_else(PoisonError::into_inner).take();
-                if let Some(finished) = finished {
+                let calls = finished().told_all();
+                for finished in calls {
                     finished.0.call(());
                 }
             });
@@ -173,7 +180,8 @@ define_class!(
         #[unsafe(method(URLSession:downloadTask:didFinishDownloadingToURL:))]
         fn did_download(&self, _session: &NSURLSession, task: &NSURLSessionDownloadTask, file: &NSURL) {
             let status = status(task);
-            let Some(label) = label(task) else { return };
+            // The file of one that was replaced must not take the place of the other's.
+            let Some(label) = label(task).filter(transfers::is_current) else { return };
             if !(200..300).contains(&status) {
                 return tell(task, State::Done { status, file: None });
             }
@@ -204,8 +212,11 @@ define_class!(
     unsafe impl UIApplicationDelegate for ScionTransferAppDelegate {
         #[unsafe(method(application:handleEventsForBackgroundURLSession:completionHandler:))]
         fn handle_events(&self, _application: &UIApplication, _session: &NSString, completion: &DynBlock<dyn Fn()>) {
-            *FINISHED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Finished(completion.copy()));
             session();
+            let now = finished().asks(Finished(completion.copy()));
+            if let Some(now) = now {
+                now.0.call(());
+            }
         }
     }
 );

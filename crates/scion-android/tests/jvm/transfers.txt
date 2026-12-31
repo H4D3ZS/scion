@@ -1,0 +1,249 @@
+// What `ScionTransfers.java` uses of Android beside the stand-ins of `notifications.txt`, and the harness that runs it against a
+// server in the same program. `transfers_jvm_tests.rs` writes each part to the file it names.
+=== android/app/job/JobInfo.java
+package android.app.job;
+import android.content.ComponentName;
+import android.os.PersistableBundle;
+public class JobInfo {
+    public static final int NETWORK_TYPE_ANY = 1, NETWORK_TYPE_UNMETERED = 2, BACKOFF_POLICY_EXPONENTIAL = 1;
+    public int number, network; public PersistableBundle extras;
+    public static class Builder {
+        private final JobInfo made = new JobInfo();
+        public Builder(int number, ComponentName service) { made.number = number; }
+        public Builder setRequiredNetworkType(int type) { made.network = type; return this; }
+        public Builder setBackoffCriteria(long ms, int policy) { return this; }
+        public Builder setPersisted(boolean on) { return this; }
+        public Builder setExtras(PersistableBundle extras) { made.extras = extras; return this; }
+        public JobInfo build() { return made; }
+    }
+}
+=== android/app/job/JobScheduler.java
+package android.app.job;
+import java.util.TreeMap;
+public class JobScheduler {
+    public static final int RESULT_SUCCESS = 1;
+    public final TreeMap<Integer, JobInfo> jobs = new TreeMap<>();
+    public int schedule(JobInfo job) { jobs.put(job.number, job); return RESULT_SUCCESS; }
+    public JobInfo getPendingJob(int number) { return jobs.get(number); }
+    public void cancel(int number) { jobs.remove(number); }
+}
+=== android/app/job/JobParameters.java
+package android.app.job;
+public class JobParameters {
+    private final android.os.PersistableBundle extras;
+    public JobParameters(android.os.PersistableBundle extras) { this.extras = extras; }
+    public android.os.PersistableBundle getExtras() { return extras; }
+}
+=== android/app/job/JobService.java
+package android.app.job;
+import java.util.concurrent.LinkedBlockingQueue;
+public abstract class JobService extends android.content.Context {
+    public static final LinkedBlockingQueue<Boolean> OVER = new LinkedBlockingQueue<>();
+    public void onCreate() {}
+    public abstract boolean onStartJob(JobParameters job);
+    public abstract boolean onStopJob(JobParameters job);
+    public final void jobFinished(JobParameters job, boolean again) { OVER.add(again); }
+}
+=== android/content/ComponentName.java
+package android.content;
+public class ComponentName { public ComponentName(Context context, Class<?> of) {} }
+=== android/content/Context.java
+package android.content;
+import java.io.File;
+public class Context {
+    public static final String JOB_SCHEDULER_SERVICE = "jobscheduler";
+    public static final android.app.job.JobScheduler JOBS = new android.app.job.JobScheduler();
+    public static File DIR = new File(".");
+    public Object getSystemService(String name) { return JOBS; }
+    public Context getApplicationContext() { return this; }
+    public File getNoBackupFilesDir() { return DIR; }
+    public File getFilesDir() { return DIR; }
+    public int checkSelfPermission(String name) { return 0; }
+}
+=== android/content/pm/PackageManager.java
+package android.content.pm;
+public class PackageManager { public static final int PERMISSION_GRANTED = 0; }
+=== android/os/PersistableBundle.java
+package android.os;
+import java.util.TreeMap;
+public class PersistableBundle {
+    private final TreeMap<String, String> map = new TreeMap<>();
+    public void putString(String key, String value) { map.put(key, value); }
+    public String getString(String key, String none) { return map.getOrDefault(key, none); }
+}
+=== dev/scion/runner/ScionJobService.java
+package dev.scion.runner;
+import android.content.Context;
+final class ScionJobService {
+    static Context app;
+    static Context app() { return app; }
+    static void attach(Context context) { app = context; }
+    static String library(Context context) { return null; }
+}
+=== dev/scion/runner/Harness.java
+package dev.scion.runner;
+import android.app.job.*;
+import android.content.Context;
+import com.sun.net.httpserver.*;
+import java.io.*;
+import java.net.InetSocketAddress;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+public final class Harness {
+    /** What Rust was told: `how|a|text`, without the steps in between. A fetched file is moved away, as Rust does. */
+    static final LinkedBlockingQueue<String> HEARD = new LinkedBlockingQueue<>();
+    static byte[] fetched;
+    static volatile int steps;
+    static void event(String label, int how, long a, long b, String text) {
+        if (how == 0) { steps++; return; }
+        try {
+            if (how == 1 && text != null) { fetched = Files.readAllBytes(Paths.get(text)); Files.delete(Paths.get(text)); }
+        } catch (IOException e) { throw new AssertionError(e); }
+        HEARD.add(label + "|" + how + "|" + a + "|" + (how == 1 ? text != null : text != null && !text.isEmpty()));
+    }
+
+    private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
+    private static void same(String what, Object want, Object got) { check(what + ": wanted " + want + ", got " + got, Objects.equals(want, got)); }
+
+    /** The server's file, its name for that version, and after how many bytes the connection breaks, once. */
+    static byte[] file = new byte[300_000];
+    static String tag = "\"one\"";
+    static volatile int breaksAfter = -1;
+    static volatile CountDownLatch holds;
+    static final List<String> ASKED = Collections.synchronizedList(new ArrayList<>());
+
+    private static void serve(HttpExchange it) throws IOException {
+        String range = it.getRequestHeaders().getFirst("Range");
+        String path = it.getRequestURI().getPath();
+        ASKED.add(it.getRequestMethod() + " " + path + " " + range + " " + it.getRequestHeaders().getFirst("Authorization"));
+        if (path.equals("/gone")) { it.sendResponseHeaders(404, -1); it.close(); return; }
+        if (path.equals("/up")) {
+            byte[] got = it.getRequestBody().readAllBytes();
+            if (breaksAfter >= 0) { breaksAfter = -1; it.close(); return; }
+            fetched = got;
+            it.sendResponseHeaders(201, -1); it.close(); return;
+        }
+        int from = 0;
+        if (range != null && tag.equals(it.getRequestHeaders().getFirst("If-Range"))) from = Integer.parseInt(range.substring(6, range.length() - 1));
+        if (tag != null) it.getResponseHeaders().add("ETag", tag);
+        it.sendResponseHeaders(from > 0 ? 206 : 200, file.length - from);
+        OutputStream out = it.getResponseBody();
+        int stop = breaksAfter >= 0 ? breaksAfter : file.length;
+        breaksAfter = -1;
+        out.write(file, from, stop - from);
+        out.flush();
+        CountDownLatch wait = holds;
+        if (wait != null) try { wait.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
+        it.close();
+    }
+
+    private static int number;
+    private static String base;
+    /** Starts one and returns its file's name. */
+    private static String start(String path, String more) {
+        String name = "" + ++number;
+        same("taken", null, ScionTransfers.start("{\"name\":\"" + name + "\",\"label\":\"L" + name + "\",\"url\":\"" + base + path + "\",\"headers\":[[\"Authorization\",\"Bearer t\"]],\"wifi\":false" + more + "}"));
+        return name;
+    }
+    /** The system runs its job. Returns whether it is to be tried again. */
+    private static boolean run(String name) throws Exception {
+        new ScionTransfers().onStartJob(job(name));
+        Boolean again = JobService.OVER.poll(10, TimeUnit.SECONDS);
+        check("it ended", again != null);
+        return again;
+    }
+    private static JobParameters job(String name) {
+        for (JobInfo job : Context.JOBS.jobs.values()) if (job.extras.getString("scion.transfer", "").equals(name)) return new JobParameters(job.extras);
+        throw new AssertionError("no job for " + name);
+    }
+    private static int files() { String[] all = new File("scion_transfers").list(); return all == null ? 0 : all.length; }
+
+    public static void main(String[] args) throws Exception {
+        new Random(7).nextBytes(file);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", Harness::serve);
+        server.setExecutor(Executors.newCachedThreadPool(run -> { Thread t = new Thread(run); t.setDaemon(true); return t; }));
+        server.start();
+        base = "http://127.0.0.1:" + server.getAddress().getPort();
+        check("no app", ScionTransfers.start("{}").startsWith("blocked:"));
+        ScionJobService.attach(new Context());
+
+        // A whole one.
+        String map = start("/map", "");
+        same("it waits", "[\"L1\"]", ScionTransfers.labels());
+        check("over", !run(map));
+        same("told", "L1|1|200|true", HEARD.poll());
+        check("every byte", Arrays.equals(file, fetched) && steps > 0);
+        check("nothing is left", files() == 0 && ScionTransfers.labels().equals("[]"));
+        check("with its header", ASKED.get(0).endsWith("Bearer t"));
+
+        // The connection breaks, and it goes on from there.
+        breaksAfter = 100_000;
+        map = start("/map", "");
+        check("again", run(map) && HEARD.isEmpty());
+        long had = new File("scion_transfers/" + map + ".part").length();
+        check("what came stays: " + had, had > 0 && had <= 100_000);
+        check("over", !run(map));
+        check("from there on: " + ASKED.get(ASKED.size() - 1), ASKED.get(ASKED.size() - 1).contains("bytes=" + had + "-"));
+        check("every byte once", Arrays.equals(file, fetched) && HEARD.poll().endsWith("|1|206|true"));
+
+        // The server has another file by then, and one with no name for its versions is fetched from the beginning.
+        for (String next : new String[] {"\"two\"", null}) {
+            breaksAfter = 150_000;
+            map = start("/map", "");
+            check("again", run(map));
+            if (next != null) { tag = next; new Random(8).nextBytes(file); }
+            check("over", !run(map));
+            check("the new file", Arrays.equals(file, fetched) && HEARD.poll().endsWith("|1|200|true"));
+            tag = null;
+        }
+        tag = "\"one\"";
+
+        // An answer that is no file.
+        check("over", !run(start("/gone", "")));
+        check("told", HEARD.poll().endsWith("|1|404|false") && files() == 0);
+
+        // Uploads.
+        Files.write(Paths.get("photo"), file);
+        String up = ",\"from\":\"photo\",\"method\":";
+        check("over", !run(start("/up", up + "\"PUT\"")));
+        check("arrived", HEARD.poll().endsWith("|1|201|false") && Arrays.equals(file, fetched));
+        breaksAfter = 0;
+        String put = start("/up", up + "\"PUT\"");
+        check("a PUT may go twice", run(put) && HEARD.isEmpty());
+        check("over", !run(put) && HEARD.poll().endsWith("|1|201|false"));
+        breaksAfter = 0;
+        check("a POST may not", !run(start("/up", up + "\"POST\"")));
+        check("and nobody knows", HEARD.poll().endsWith("|3|0|true") && files() == 0);
+
+        // The system stops it, and it goes on in another job.
+        holds = new CountDownLatch(1);
+        breaksAfter = 120_000;
+        map = start("/map", "");
+        ScionTransfers service = new ScionTransfers();
+        steps = 0;
+        service.onStartJob(job(map));
+        for (int i = 0; i < 500 && steps == 0; i++) Thread.sleep(10);
+        Thread.sleep(100);
+        check("it wants another job", service.onStopJob(job(map)));
+        holds.countDown(); holds = null;
+        check("no word to the app, and none to the system", HEARD.poll(300, TimeUnit.MILLISECONDS) == null && JobService.OVER.isEmpty());
+        check("over", !run(map) && HEARD.poll().endsWith("|true") && Arrays.equals(file, fetched));
+
+        // The app gives it up.
+        breaksAfter = 1000;
+        map = start("/map", "");
+        check("again", run(map));
+        same("given up", null, ScionTransfers.drop(map));
+        int jobs = Context.JOBS.jobs.size();
+        check("nothing is left", files() == 0 && ScionTransfers.labels().equals("[]") && HEARD.isEmpty());
+        // Two whose names have the same hash code are two jobs.
+        check("a pair", "Aa".hashCode() == "BB".hashCode());
+        for (String name : new String[] {"Aa", "BB"}) ScionTransfers.start("{\"name\":\"" + name + "\",\"label\":\"" + name + "\",\"url\":\"" + base + "/map\",\"headers\":[],\"wifi\":true}");
+        same("two jobs", jobs + 2, Context.JOBS.jobs.size());
+        same("on Wi-Fi", JobInfo.NETWORK_TYPE_UNMETERED, Context.JOBS.jobs.lastEntry().getValue().network);
+        System.out.println("OK");
+        System.exit(0);
+    }
+}

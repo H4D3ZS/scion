@@ -20,6 +20,15 @@ fn a_registration_ends_with_the_id_or_with_the_reason() {
     push::dispatch_token(PushToken { platform: "android", token: "fid-1".into() });
     let token = answer.wait().unwrap();
     assert_eq!((token.token.expose().as_str(), token.service), ("fid-1", Service::Transport("fcm")));
+
+    let (fcm, native) = Fcm::scripted(ScriptedNative::new().answers("unregister", Value::Null));
+    install_over(fcm);
+    assert_eq!(push::unregister().wait(), Ok(()));
+    assert_eq!(native.calls().len(), 1, "Google was told");
+    let offline = NativeFailure::new(Outcome::Failed, "offline", "Google's services did not answer");
+    let (fcm, _) = Fcm::scripted(ScriptedNative::new().refuses("unregister", offline));
+    install_over(fcm);
+    assert!(matches!(push::unregister().wait(), Err(Failure::Failed(why)) if why.contains("did not answer")));
 }
 
 #[test]

@@ -58,16 +58,20 @@ pub use super::PermissionStatus;
 
 mod answer;
 mod apns;
+mod kept;
 mod notification;
 mod response;
 
 pub use answer::{Answer, Done};
 pub use apns::{ApnsEnvironment, registration_failure, token_would_arrive};
+pub use kept::{expect, keep_in, settle, unfinished};
 pub use notification::{
     Button, Category, Channel, DEFAULT_CHANNEL, Importance, Level, MOST_PENDING, Notification, Reply, Sound, Trigger,
     channels_to_wire, room_for,
 };
-pub use response::{Action, BackgroundPush, Fetched, HANDLER_MS, Present, Response, run_background, run_response};
+pub use response::{
+    Action, BACKGROUND_PUSH_MS, BackgroundPush, Fetched, HANDLER_MS, Present, Response, run_again, run_background, run_response,
+};
 
 use response::Inbox;
 
@@ -150,7 +154,10 @@ pub trait PushProvider: Send + Sync {
     /// Cancels one pending/delivered local notification by id.
     fn cancel_local(&self, id: u32);
     /// Cancels every pending and delivered notification.
-    fn cancel_all(&self);
+    ///
+    /// # Errors
+    /// When the platform says that it did not work.
+    fn cancel_all(&self) -> Result<(), Failure>;
     /// Sets the app-icon badge count.
     fn set_badge(&self, count: u32);
 
@@ -186,8 +193,10 @@ pub trait PushProvider: Send + Sync {
     fn set_channels(&self, channels: &[Channel]) {
         let _ = channels;
     }
-    /// Ends the registration with the platform's own service.
-    fn unregister(&self) {}
+    /// Ends the registration with the platform's own service. `Ok` where there is none to end.
+    fn unregister(&self, done: Done<()>) {
+        done.finish(Ok(()));
+    }
     /// Which service the platform's own tokens belong to.
     ///
     /// # Errors
@@ -319,6 +328,13 @@ pub trait RemotePushProvider: Send + Sync {
     fn start(&self) -> Result<(), PlatformError>;
     /// The transport's name (`"apns"`, `"fcm"`, ...), for diagnostics.
     fn name(&self) -> &'static str;
+    /// Ends the registration, so that nothing reaches this phone any more, and says when the service has it.
+    fn stop(&self, done: Done<()>) {
+        done.finish(Err(Failure::Unsupported(format!(
+            "the push service `{}` has no way to stop: this phone goes on being reached until the server forgets its token",
+            self.name()
+        ))));
+    }
 }
 
 type Provider = Arc<dyn PushProvider>;
@@ -416,12 +432,25 @@ pub fn install(provider: impl PushProvider + 'static) {
     if !channels.is_empty() {
         provider.set_channels(&channels);
     }
+    // Storage and the network are there now, which a handler is promised.
+    run_again(|| {});
+    end_what_is_owed();
 }
 
 /// Installs a push service of somebody else. [`register`] and [`device_token`] start it from then on,
 /// in place of the platform's own.
 pub fn install_remote(remote: impl RemotePushProvider + 'static) {
     with_registry(|r| r.remote = Some(Arc::new(remote)));
+    end_what_is_owed();
+}
+
+/// Tries once more to end a registration that an earlier process could not end. It takes the platform for the storage and
+/// the transport for the asking, whichever is there last.
+fn end_what_is_owed() {
+    let both = with_registry(|r| r.remote.is_some() && r.provider.is_some());
+    if both && kept::owes_unregister() {
+        drop(unregister());
+    }
 }
 
 /// The installed remote transport's name, if any.
@@ -503,6 +532,10 @@ pub fn on_tap(callback: impl Fn(PushMessage) + Send + Sync + 'static) {
 /// It runs on a thread of its own, with storage and the network and without signals, and is done when it
 /// returns. It has [`HANDLER_MS`]. The app is opened by the system and led by the router; a handler
 /// that navigates as well would do it twice.
+///
+/// **It can be given the same response twice**: each is on disk until the handler has returned, and if the process ended
+/// before that, the next one gets it again, with [`Response::given_before`] and the same [`Response::key`]. Android starts
+/// the app for it after a minute, after ten and after an hour; on iOS it waits for the next start.
 pub fn on_response(callback: impl Fn(Response) + Send + Sync + 'static) {
     let waiting = with_registry(|r| {
         r.on_response = Some(Arc::new(callback));
@@ -510,6 +543,9 @@ pub fn on_response(callback: impl Fn(Response) + Send + Sync + 'static) {
     });
     if let Some(response) = waiting {
         run_response(response, || {});
+    }
+    if provider().is_some() {
+        run_again(|| {});
     }
 }
 
@@ -678,12 +714,50 @@ pub fn device_token() -> Answer<DeviceToken> {
     answer.within(30_000, "no token came in 30 seconds; one that comes later goes to `push::on_token`")
 }
 
-/// Ends the registration with the platform's own service: nothing comes until [`device_token`] is called
-/// again. For a sign-out, tell the server first.
-pub fn unregister() {
-    if let Some(provider) = provider() {
-        provider.unregister();
+/// Ends the registration: nothing comes from the server until [`device_token`] is called again. Tell the server first,
+/// which is what stops it for certain.
+///
+/// With Firebase it takes a connection. **It is not forgotten without one**: until it has worked, or the app registers
+/// again, it is tried again at every start.
+pub fn unregister() -> Answer<()> {
+    let (waiting, remote, provider) = with_registry(|r| (std::mem::take(&mut r.waiting), r.remote.clone(), r.provider.clone()));
+    for done in waiting {
+        done.finish(Err(Failure::NotExecuted("the registration was ended".to_owned())));
     }
+    let (done, answer) = Answer::open();
+    match (remote, provider) {
+        (Some(remote), _) => {
+            kept::owe_unregister(true);
+            remote.stop(done.and_if_passed(|| kept::owe_unregister(false)));
+        }
+        (None, Some(provider)) => provider.unregister(done),
+        (None, None) => done.finish(Err(blocked())),
+    }
+    answer.within(30_000, "the push service did not say within 30 seconds that it stops; it is asked again at the next start")
+}
+
+/// Nothing of who used the app stays: what waits to be shown and what is shown, the number on the icon, the answers that no
+/// handler has finished ([`unfinished`]) and the registration. Whatever starts the app from then on is the next one's.
+///
+/// # Errors
+/// With everything that could not be cleared, or of which nobody knows yet. The registration of a push service that has to
+/// be asked is one of those: it goes on being ended ([`unregister`]).
+pub fn forget_all() -> Result<(), Failure> {
+    with_registry(|r| {
+        r.tap = Inbox::new();
+        r.response = Inbox::new();
+    });
+    let shown = provider().map_or(Ok(()), |provider| {
+        provider.set_badge(0);
+        provider.cancel_all()
+    });
+    let answers = kept::forget();
+    let token = unregister().now("the push service was asked to stop and has not answered yet");
+    let wrong: Vec<String> = [("notifications", shown), ("answers", answers), ("push token", token)]
+        .into_iter()
+        .filter_map(|(what, end)| Some(format!("{what}: {}", end.err()?.message())))
+        .collect();
+    if wrong.is_empty() { Ok(()) } else { Err(Failure::Inconclusive(wrong.join("; "))) }
 }
 
 fn question<T>(ask: impl FnOnce(&dyn PushProvider, Done<T>)) -> Answer<T> {
@@ -715,7 +789,10 @@ pub fn permission_status() -> PermissionStatus {
 pub fn register() -> Result<(), PlatformError> {
     let (remote, provider) = with_registry(|r| (r.remote.clone(), r.provider.clone()));
     match (remote, provider) {
-        (Some(remote), _) => remote.start(),
+        (Some(remote), _) => {
+            kept::owe_unregister(false);
+            remote.start()
+        }
         (None, Some(provider)) => provider.register(),
         (None, None) => Err(no_backend()),
     }
@@ -747,10 +824,11 @@ pub fn cancel_local(id: u32) {
 }
 
 /// Cancels every pending and delivered notification.
-pub fn cancel_all() {
-    if let Some(provider) = provider() {
-        provider.cancel_all();
-    }
+///
+/// # Errors
+/// When the platform says that it did not work.
+pub fn cancel_all() -> Result<(), Failure> {
+    provider().map_or(Ok(()), |provider| provider.cancel_all())
 }
 
 /// Sets the app-icon badge count. Android has no such number: there a launcher counts what is shown.
@@ -857,7 +935,9 @@ mod tests {
             Ok(())
         }
         fn cancel_local(&self, _: u32) {}
-        fn cancel_all(&self) {}
+        fn cancel_all(&self) -> Result<(), Failure> {
+            Ok(())
+        }
         fn set_badge(&self, _: u32) {}
         fn schedule(&self, _: &Notification, _: Option<&Category>, done: Done<()>) {
             done.finish(if self.allowed { Ok(()) } else { Err(Failure::Blocked("not allowed".into())) });
@@ -976,12 +1056,107 @@ mod tests {
         let _g = guard();
         let (tell, told) = std::sync::mpsc::channel();
         let done = tell.clone();
-        let answered = Response { id: "chat-1".into(), action: Action::Button("answer".into()), text: Some("On my way".into()), link: None, payload_json: "{}".into() };
+        let answered = Response { key: "k-1".into(), given_before: false, id: "chat-1".into(), action: Action::Button("answer".into()), text: Some("On my way".into()), link: None, payload_json: "{}".into() };
         run_response(answered.clone(), move || done.send(None).unwrap());
         assert_eq!(told.recv().unwrap(), None, "the system is not kept waiting");
         let tell = StdMutex::new(tell);
         on_response(move |response| tell.lock().unwrap().send(Some(response)).unwrap());
         assert_eq!(told.recv().unwrap(), Some(answered));
         reset();
+    }
+
+    /// A service that needs a connection to stop, and has one or not.
+    struct Transport {
+        online: bool,
+        asked: Arc<AtomicU32>,
+    }
+
+    impl RemotePushProvider for Transport {
+        fn start(&self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn name(&self) -> &'static str {
+            "test"
+        }
+        fn stop(&self, done: Done<()>) {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            done.finish(if self.online { Ok(()) } else { Err(Failure::Failed("offline".into())) });
+        }
+    }
+
+    #[test]
+    fn a_registration_that_could_not_end_is_ended_by_a_later_start() {
+        struct Endless;
+        impl RemotePushProvider for Endless {
+            fn start(&self) -> Result<(), PlatformError> {
+                Ok(())
+            }
+            fn name(&self) -> &'static str {
+                "endless"
+            }
+        }
+        let _guard = guard();
+        let folder = std::env::temp_dir().join(format!("scion-unregister-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let asked = Arc::new(AtomicU32::new(0));
+        // Each of these is a start of the app.
+        let start = |online| {
+            reset();
+            kept::another_process(Some(&folder));
+            install_remote(Transport { online, asked: Arc::clone(&asked) });
+            install(Phone::default());
+        };
+        start(false);
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody signed out");
+        assert_eq!(unregister().wait(), Err(Failure::Failed("offline".into())));
+        start(true);
+        start(true);
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "once more, and then it had worked");
+        // Who registers again wants to be reached.
+        start(false);
+        assert!(unregister().wait().is_err());
+        register().unwrap();
+        start(true);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+
+        install_remote(Endless);
+        assert!(matches!(unregister().wait(), Err(Failure::Unsupported(why)) if why.contains("endless") && why.contains("token")));
+        assert!(matches!(forget_all(), Err(Failure::Inconclusive(why)) if why.contains("push token") && !why.contains("answers")));
+        reset();
+        kept::another_process(None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_of_who_used_the_app_stays() {
+        let _guard = guard();
+        let folder = std::env::temp_dir().join(format!("scion-forget-{}", std::process::id()));
+        kept::another_process(Some(&folder));
+        install(Phone::default());
+        // Mia's: a tap that waits for the screen, and an answer that nobody has heard.
+        dispatch_tap(PushMessage { title: None, body: None, payload_json: r#"{"order":"mia"}"#.into() });
+        run_response(
+            Response {
+                key: String::new(),
+                id: "chat".into(),
+                action: Action::Button("answer".into()),
+                text: Some("mia".into()),
+                link: None,
+                payload_json: "{}".into(),
+                given_before: false,
+            },
+            || {},
+        );
+        assert_eq!(unfinished().len(), 1);
+        assert_eq!(forget_all(), Ok(()));
+        // Ben's app listens.
+        let heard = Arc::new(StdMutex::new(Vec::new()));
+        let (taps, answers) = (Arc::clone(&heard), Arc::clone(&heard));
+        on_tap(move |tap| taps.lock().unwrap().push(tap.payload_json));
+        on_response(move |response| answers.lock().unwrap().push(response.text.unwrap_or_default()));
+        assert_eq!((heard.lock().unwrap().clone(), unfinished()), (Vec::<String>::new(), Vec::new()));
+        reset();
+        kept::another_process(None);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

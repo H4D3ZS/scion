@@ -103,7 +103,7 @@ public class ScionFragment extends Fragment {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (host != null) {
-            host.deliverPermissionResult(permissions, grantResults);
+            host.deliverPermissionResult(requestCode, permissions, grantResults);
         }
     }
 

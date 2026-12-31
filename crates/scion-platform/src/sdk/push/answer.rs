@@ -12,6 +12,7 @@ struct State<T> {
     end: Option<Result<T, Failure>>,
     /// Whether somebody has ended it. The first end counts.
     ended: bool,
+    also: Option<Box<dyn FnOnce() + Send>>,
     waker: Option<Waker>,
 }
 
@@ -26,17 +27,30 @@ fn lock<T>(slot: &Mutex<State<T>>) -> MutexGuard<'_, State<T>> {
 pub struct Done<T>(Slot<T>);
 
 impl<T> Done<T> {
+    /// Runs `f` as well if the question ends well, and before whoever asked hears of it.
+    pub(super) fn and_if_passed(self, f: impl FnOnce() + Send + 'static) -> Self {
+        lock(&self.0).also = Some(Box::new(f));
+        self
+    }
+
     /// Ends the question.
     pub fn finish(self, end: Result<T, Failure>) {
         self.end(end);
     }
 
     fn end(&self, end: Result<T, Failure>) {
-        let waker = {
+        let also = {
             let mut state = lock(&self.0);
             if std::mem::replace(&mut state.ended, true) {
                 return;
             }
+            state.also.take().filter(|_| end.is_ok())
+        };
+        if let Some(also) = also {
+            also();
+        }
+        let waker = {
+            let mut state = lock(&self.0);
             state.end = Some(end);
             state.waker.take()
         };
@@ -64,7 +78,7 @@ pub struct Answer<T> {
 impl<T> Answer<T> {
     /// A question without an answer yet, and what ends it.
     pub(super) fn open() -> (Done<T>, Self) {
-        let slot = Arc::new(Mutex::new(State { end: None, ended: false, waker: None }));
+        let slot = Arc::new(Mutex::new(State { end: None, ended: false, also: None, waker: None }));
         (Done(Arc::clone(&slot)), Self { slot, deadline: None, timer: None })
     }
 
@@ -112,6 +126,12 @@ impl<T> Answer<T> {
                 Some(left) => std::thread::park_timeout(left),
             }
         }
+    }
+
+    /// What is known at once: *inconclusive* with `why` when that is nothing.
+    pub(super) fn now(self, why: &str) -> Result<T, Failure> {
+        let known = lock(&self.slot).end.take();
+        known.unwrap_or_else(|| Err(Failure::Inconclusive(why.to_owned())))
     }
 
     fn look(&mut self, waker: &Waker) -> Poll<Result<T, Failure>> {

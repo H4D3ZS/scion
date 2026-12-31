@@ -48,6 +48,8 @@ final class ShareViewController: UIViewController {
         // Under another name until it is whole: the app may look at any moment.
         let fresh = inbox.appendingPathComponent(".\(name)", isDirectory: true)
         try FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: true)
+        // Not once it is whole: then it has another name.
+        defer { try? FileManager.default.removeItem(at: fresh) }
         var item = Item()
         let shareds = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
         for (number, provider) in shareds.enumerated() {

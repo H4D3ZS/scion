@@ -22,7 +22,8 @@ devtools = ["scion-core/devtools", "scion-ota?/devtools"]
 motion-acceptance = ["scion-core/motion-acceptance"]
 # Wave 1 native SDK backends. Default builds enable none, so no optional framework is linked.
 sdk-permissions = ["scion-platform/sdk-permissions", "dep:objc2-user-notifications"]
-sdk-push = ["scion-platform/sdk-push", "dep:objc2-user-notifications"]
+sdk-notifications = ["scion-platform/sdk-notifications", "dep:objc2-user-notifications"]
+sdk-push = ["scion-platform/sdk-push", "sdk-notifications"]
 sdk-background-push = ["scion-platform/sdk-background-push", "sdk-push"]
 sdk-app-group = ["scion-platform/sdk-app-group"]
 sdk-transfers = ["scion-platform/sdk-transfers"]
@@ -72,7 +73,7 @@ objc2-metal = "0.3.2"
 dispatch2 = "0.3"
 objc2-core-graphics = "0.3.2"
 objc2-core-text = { version = "0.3.2", features = ["objc2-core-graphics"] }
-# Only linked when `sdk-push` is on (UserNotifications framework).
+# Only linked when `sdk-notifications` is on (UserNotifications framework).
 objc2-user-notifications = { version = "0.3.2", optional = true }
 # Gated SDK framework (typed CoreLocation bindings); linked only with sdk-location. Biometrics
 # (LocalAuthentication) and the document picker (UIKit + UTI strings) link via module-scoped

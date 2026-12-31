@@ -46,7 +46,7 @@ pub(super) fn compare(root: &Path, enabled: &[String], diagnostics: &mut Vec<Che
             diagnostics.push(CheckDiagnostic { severity, code: "SCION021".to_string(), file: file.clone(), message });
         };
         for module in WAVE1_MODULES.iter().filter(|module| compiled.contains(module.name)) {
-            if enabled.iter().chain(&own).any(|name| name == module.name) {
+            if enabled.iter().chain(&own).any(|name| covers(name, module.name)) {
                 continue;
             }
             let (name, feature) = (module.name, module.feature);
@@ -80,6 +80,11 @@ pub(super) fn compare(root: &Path, enabled: &[String], diagnostics: &mut Vec<Che
         }
     }
     if unread.is_empty() { Ok(Compiled { apps: apps.len(), modules: all.len() }) } else { Err(unread.join("; ")) }
+}
+
+/// Whether an app that lists `listed` has declared `module` with it.
+fn covers(listed: &str, module: &str) -> bool {
+    listed == module || crate::sdk_modules::module(listed).is_some_and(|it| it.brings().contains(&module))
 }
 
 fn unused<'a>(enabled: &'a [String], compiled: &'a BTreeSet<String>) -> impl Iterator<Item = &'a str> {
@@ -190,6 +195,8 @@ mod tests {
     fn what_a_device_refuses_is_said_and_what_it_allows_is_not() {
         let module = |name: &str| WAVE1_MODULES.iter().find(|module| module.name == name).expect("a module");
         assert!(what_a_device_refuses(module("camera")).is_some_and(|needs| needs.contains("android.permission.CAMERA")));
+        assert!(covers("push", "notifications") && covers("background-push", "push") && covers("push", "push"));
+        assert!(!covers("notifications", "push"), "the entitlement would be missing");
         assert!(what_a_device_refuses(module("push")).is_some_and(|needs| needs.contains("aps-environment")));
         assert!(what_a_device_refuses(module("background-tasks")).is_some_and(|needs| needs.contains("its components in the Android manifest")));
         assert_eq!(what_a_device_refuses(module("clipboard")), None);

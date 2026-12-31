@@ -1567,6 +1567,9 @@ pub(crate) fn android_manifest(opts: &ShipOptions, plugins: &[PluginManifest]) -
         &merge_android_manifest(&base, plugins),
         &crate::links::load_scion_links(&opts.project_root),
     );
+    let manifest = crate::links::inject_android_share(&manifest, &crate::links::load_share(&opts.project_root))
+        // As Gradle has it: a content provider needs a name that no other app has.
+        .replace("${applicationId}", &xml_escape(&opts.resolved_bundle_id()));
     crate::release::bind_android_channel(manifest, opts)
 }
 

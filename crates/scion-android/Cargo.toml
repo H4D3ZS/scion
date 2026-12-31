@@ -23,7 +23,10 @@ devtools = ["scion-core/devtools", "scion-ota?/devtools"]
 motion-acceptance = ["scion-core/motion-acceptance"]
 # Wave 1 native SDK backends (NotificationManager, Vibrator, runtime permissions over JNI).
 sdk-permissions = ["scion-platform/sdk-permissions"]
-sdk-push = ["scion-platform/sdk-push"]
+sdk-notifications = ["scion-platform/sdk-notifications"]
+sdk-push = ["scion-platform/sdk-push", "sdk-notifications"]
+sdk-transfers = ["scion-platform/sdk-transfers"]
+sdk-app-group = ["scion-platform/sdk-app-group"]
 sdk-background-push = ["scion-platform/sdk-background-push", "sdk-push"]
 sdk-haptics = ["scion-platform/sdk-haptics"]
 sdk-secure-store = ["scion-platform/sdk-secure-store"]
@@ -65,3 +68,5 @@ jni.workspace = true
 # Path-only so Cargo strips this dev-dependency on publish and breaks the
 # `scion-android` <-> `scion-ui` cycle (tests/** are excluded from the tarball).
 scion-ui = { path = "../scion-ui", features = ["devtools"] }
+scion-platform = { workspace = true, features = ["sdk-notifications"] }
+serde_json.workspace = true

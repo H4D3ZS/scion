@@ -80,7 +80,10 @@ pub fn on_launch() {
             .button(Button::new("track", "Track").opens_app())
             .button(Button::new("mute", "Mute this order").destructive())
             .hears_dismissal(),
-        Category::new("chat").button(Button::new("answer", "Reply").reply("Send", "Your answer")),
+        Category::new("chat")
+            .button(Button::new("answer", "Reply").reply("Send", "Your answer"))
+            .button(Button::new("write", "Reply in the app").opens_app().reply("Send", "Your answer")),
+        Category::new("tip").button(Button::new("thanks", "Thanks")),
     ])
     .and_then(|()| {
         push::channels(vec![
@@ -91,14 +94,22 @@ pub fn on_launch() {
     if let Err(why) = declared {
         heard::note(format!("declared: {}", why.message()));
     }
+    app_group::redraw_with(|widget| Ok(HomeWidgetsPlugin::linked()?.reload(widget).wait()?));
+    app_group::on_received(|| heard::note("something was shared"));
     push::on_response(|response| {
+        if response.text.as_deref().is_some_and(|text| text.starts_with("slow")) {
+            // A bad network. The system waits for less than this, and may end the process in the middle.
+            heard::note(format!("began with {}", response.id));
+            std::thread::sleep(std::time::Duration::from_secs(12));
+        }
         let what = match &response.action {
             Action::Open => "opened".to_owned(),
             Action::Dismiss => "dismissed".to_owned(),
             Action::Button(id) => format!("button {id}"),
         };
         let text = response.text.map(|text| format!(" with \"{text}\"")).unwrap_or_default();
-        heard::note(format!("{what}: {}{text}", response.id));
+        let again = if response.given_before { ", given again" } else { "" };
+        heard::note(format!("{what}: {}{text}{again}", response.id));
     });
     push::on_background_push(|push| {
         heard::note(format!("silent push {}", push.payload_json));
@@ -196,6 +207,7 @@ fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
             let tip = Notification::new("tip", "Tip of the day", "Swipe an order to mute it")
                 .when(Trigger::Daily { hour: 8, minute: 30 })
                 .level(Level::Passive)
+                .category("tip")
                 .channel("tips");
             push::schedule(&tip).await?;
             Ok(format!("waiting: {}", push::pending().await?.join(", ")))
@@ -222,8 +234,8 @@ fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
         act(cx, theme, "Widget and Live Activity", "activity", || async {
             let link = Some("notifications://orders/42".to_owned());
             let shown = glance::Glance { title: "Order 42".into(), detail: "Arrives by 18:00".into(), link: link.clone() };
+            // iOS is asked to draw it again by what `on_launch` gave to `redraw_with`.
             app_group::show("glance", &shown)?;
-            HomeWidgetsPlugin::linked()?.reload(Some("glance")).await?;
             let state = delivery::Delivery { title: "Order 42".into(), detail: "2 stops before you".into(), link };
             let activity = LiveActivitiesPlugin::linked()?.start("delivery", &serde_json::to_value(state)?, None, false).await?;
             Ok(format!("shown, activity started{}", if activity.id.is_empty() { " without a name" } else { "" }))
@@ -248,7 +260,9 @@ fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
             router.refresh_gate();
         });
         button(cx, "Take everything back", ButtonVariant::Secondary, theme).test_id("clear").on_tap(|| {
-            push::cancel_all();
+            if let Err(why) = push::cancel_all() {
+                heard::note(format!("taken back: {}", why.message()));
+            }
             push::set_badge(0);
             heard::clear();
         });

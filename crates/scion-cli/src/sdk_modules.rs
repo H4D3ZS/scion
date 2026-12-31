@@ -71,6 +71,17 @@ impl SdkModule {
     pub fn slug(&self) -> &str {
         self.feature.strip_prefix("sdk-").unwrap_or(self.feature)
     }
+
+    /// The modules that are part of this one: its Cargo feature turns theirs on, and what it declares has everything that
+    /// they need. An app that lists this one need not list them.
+    #[must_use]
+    pub fn brings(&self) -> &'static [&'static str] {
+        match self.name {
+            "push" => &["notifications"],
+            "background-push" => &["push", "notifications"],
+            _ => &[],
+        }
+    }
 }
 
 const FILE_TIMESTAMP: PrivacyApi = PrivacyApi {
@@ -111,9 +122,21 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         android_components: &[],
     },
     SdkModule {
+        name: "notifications",
+        feature: "sdk-notifications",
+        summary: "Notifications that the phone shows by itself, at once or later, with buttons, typed answers and pictures (`sdk::push`). They need no entitlement and no profile.",
+        ios_frameworks: &["UserNotifications"],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.POST_NOTIFICATIONS", BOOT],
+        android_queries: &[],
+        android_components: &[NOTIFICATION_RECEIVER],
+    },
+    SdkModule {
         name: "push",
         feature: "sdk-push",
-        summary: "Notifications from this phone and from a server, with buttons, typed answers and pictures. Apple's push service on iOS; Android needs the `fcm` plugin for remote ones.",
+        summary: "Notifications from a server, beside those of `notifications`, which it brings along. Apple's push service on iOS; Android needs the `fcm` plugin.",
         ios_frameworks: &["UserNotifications"],
         ios_usage: &[],
         ios_entitlements: &["aps-environment=development"],
@@ -126,7 +149,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
     SdkModule {
         name: "background-push",
         feature: "sdk-background-push",
-        summary: "Silent pushes that start the app in the background, beside `push`.",
+        summary: "Silent pushes that start the app in the background, beside `push`, which it brings along.",
         ios_frameworks: &["UserNotifications"],
         ios_usage: &[UsageString { key: "UIBackgroundModes", default: r#"["remote-notification"]"# }],
         ios_entitlements: &["aps-environment=development"],
@@ -317,14 +340,17 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
     SdkModule {
         name: "share",
         feature: "sdk-share",
-        summary: "System share sheet (UIActivityViewController / ACTION_SEND); files on iOS only.",
+        summary: "System share sheet for a text, an address or a file (UIActivityViewController / ACTION_SEND).",
         ios_frameworks: &[],
         ios_usage: &[],
         ios_entitlements: &[],
         privacy_apis: &[],
         android_permissions: &[],
         android_queries: &[],
-        android_components: &[],
+        // Gives the one file to the app that the user chose, and has nothing for any other.
+        android_components: &[
+            r#"<provider android:name="dev.scion.runner.ScionFiles" android:authorities="${applicationId}.scion.files" android:exported="false" android:grantUriPermissions="true" />"#,
+        ],
     },
     SdkModule {
         name: "clipboard",
@@ -391,19 +417,22 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
     SdkModule {
         name: "transfers",
         feature: "sdk-transfers",
-        summary: "Downloads and uploads that iOS carries on while the app is closed. The Android half is not written.",
+        summary: "Downloads and uploads that the system carries on while the app is closed (URLSession / JobScheduler).",
         ios_frameworks: &[],
         ios_usage: &[],
         ios_entitlements: &[],
         privacy_apis: &[],
-        android_permissions: &[],
+        // A job that wants a network needs the first, and one that a restart must not forget the second.
+        android_permissions: &["android.permission.ACCESS_NETWORK_STATE", BOOT],
         android_queries: &[],
-        android_components: &[],
+        android_components: &[
+            r#"<service android:name="dev.scion.runner.ScionTransfers" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />"#,
+        ],
     },
     SdkModule {
         name: "app-group",
         feature: "sdk-app-group",
-        summary: "The folder an iOS app shares with its widgets and its share extension. Android has neither here.",
+        summary: "What other apps share with this one, on both; and the folder an iOS app shares with its widgets.",
         ios_frameworks: &[],
         ios_usage: &[],
         // The group is the app's own, and comes from `app_groups` of the extension.
@@ -765,7 +794,7 @@ mod tests {
 
     #[test]
     fn registry_is_complete_and_well_formed() {
-        assert_eq!(WAVE1_MODULES.len(), 24, "Wave 1 has 20 modules; background-tasks, background-push, app-group and transfers came after it");
+        assert_eq!(WAVE1_MODULES.len(), 25, "Wave 1 has 20 modules; background-tasks, background-push, app-group, transfers and notifications came after it");
         for m in WAVE1_MODULES {
             assert!(m.feature.starts_with("sdk-"), "{} feature must be sdk-*", m.name);
             assert_eq!(m.slug(), m.name.trim_start_matches(""), "slug derives from feature");
@@ -834,6 +863,24 @@ mod tests {
         assert!(push.ios.info_plist.is_empty());
     }
 
+    /// An app that only reminds the user asked for Apple's push service, and could not be shipped without a profile for it.
+    #[test]
+    fn what_the_phone_shows_by_itself_needs_no_entitlement() {
+        let of = |name: &str| manifests_for(&[name.to_string()], &BTreeMap::new()).remove(0);
+        let (own, push) = (of("notifications"), of("push"));
+        assert!(own.ios.entitlements.is_empty() && !own.android.activities.is_empty());
+        assert!(crate::signing::refuse_profile_without_push(b"no profile that anybody could read", std::slice::from_ref(&own)).is_ok());
+        assert_eq!((&own.android.permissions, &own.android.activities), (&push.android.permissions, &push.android.activities));
+        // What a module brings is in its own declaration, so that an app may list the one and leave out the others.
+        for module in WAVE1_MODULES {
+            for brought in module.brings().iter().map(|name| super::module(name).unwrap()) {
+                assert!(brought.android_permissions.iter().all(|it| module.android_permissions.contains(it)), "{}", module.name);
+                assert!(brought.android_components.iter().all(|it| module.android_components.contains(it)), "{}", module.name);
+                assert!(brought.ios_entitlements.iter().all(|it| module.ios_entitlements.contains(it)), "{}", module.name);
+            }
+        }
+    }
+
     /// What Google allows below `<queries>` and `<application>`: `aapt2` refuses anything else there.
     #[test]
     fn every_android_fragment_belongs_where_it_is_merged() {
@@ -861,7 +908,7 @@ mod tests {
     #[test]
     fn background_tasks_declare_their_service_inside_the_application() {
         let bearers: Vec<&str> = WAVE1_MODULES.iter().filter(|m| !m.android_components.is_empty()).map(|m| m.name).collect();
-        assert_eq!(bearers, ["push", "background-push", "background-tasks"]);
+        assert_eq!(bearers, ["notifications", "push", "background-push", "share", "transfers", "background-tasks"]);
         let base = "<manifest>\n    <application>\n    </application>\n</manifest>\n";
         let merged = crate::plugin::merge_android_manifest(base, &manifests_for(&["background-tasks".to_string()], &BTreeMap::new()));
         let (_, application) = merged.split_once("<application>").unwrap();

@@ -2,19 +2,30 @@
 //!
 //! Both can come with no screen, no runtime and a locked phone, and the system waits for the app to
 //! say that it is done. So a handler runs on a thread of its own and is done when it returns, and
-//! [`run_response`] and [`run_background`] tell the system once, in time, whatever the handler does.
+//! [`run_response`] and [`run_background`] tell the system once and in time, also when the handler is late. **Nothing can
+//! tell it once the process has ended**, which a panic does in a shipped app (`panic = "abort"`): what the user did is
+//! then given again by the next process ([`super::kept`]), and a silent push is not.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 
-/// iOS ends an app that takes longer than 30 seconds, and starts it less often. This is what a
-/// handler gets.
-pub const HANDLER_MS: u64 = 25_000;
+use super::kept;
+
+/// How long the system waits for the handler of [`super::on_response`]. iOS ends an app after 30 seconds; Android calls
+/// one unresponsive that keeps a button of a notification waiting for ten. A handler that takes longer goes on, but the
+/// system may stop the process at any moment. What it was given is given again then.
+pub const HANDLER_MS: u64 = if cfg!(target_os = "android") { 8_000 } else { 25_000 };
+
+/// How long a handler of [`super::on_background_push`] has. Firebase keeps an Android phone awake for 20 seconds.
+pub const BACKGROUND_PUSH_MS: u64 = if cfg!(target_os = "android") { 17_000 } else { 25_000 };
 
 /// What the user did with a notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
+    /// Names what the user did this once, on this phone or any other. Send it along: a server that has seen it before
+    /// has the answer already.
+    pub key: String,
     /// The id it was scheduled with, or the one the server's push has.
     pub id: String,
     /// What it was.
@@ -25,6 +36,8 @@ pub struct Response {
     pub link: Option<String>,
     /// The payload as a JSON object.
     pub payload_json: String,
+    /// Whether a handler has begun with it before, in a process that ended. Some of its work may be done.
+    pub given_before: bool,
 }
 
 /// What the user touched.
@@ -122,19 +135,45 @@ fn run<T: Copy + Send + 'static>(
 
 /// Host only: gives `response` to the app's handler and says once when it is done.
 #[doc(hidden)]
-pub fn run_response(response: Response, done: impl FnOnce() + Send + 'static) {
+pub fn run_response(mut response: Response, done: impl FnOnce() + Send + 'static) {
+    kept::write_down(&mut response);
     let Some(handler) = super::response_handler() else {
-        super::keep_response(response);
+        // What was typed waits for whoever listens, however long. Anything else is of no use after some minutes.
+        if response.text.is_none() || !kept::wait(&response.key) {
+            kept::over(&response.key);
+            super::keep_response(response);
+        }
         return done();
     };
-    let limit = Duration::from_millis(HANDLER_MS);
-    run(limit, (), Arc::default(), move || handler(response), move |()| done());
+    kept::begins(&response.key);
+    run(Duration::from_millis(HANDLER_MS), (), Arc::default(), move || handle(&handler, response), move |()| done());
+}
+
+/// Not over if the handler panics: then it is given again.
+fn handle(handler: &super::Handler<Response>, response: Response) {
+    let key = response.key.clone();
+    handler(response);
+    kept::over(&key);
+}
+
+/// Host only: gives the answers that an earlier process did not finish to the app's handler, one after the other, and says
+/// once when it has seen them all or a minute has gone by, less what Android wants for itself.
+#[doc(hidden)]
+pub fn run_again(done: impl FnOnce() + Send + 'static) {
+    let Some(handler) = super::response_handler() else { return done() };
+    let again = move || {
+        while let Some(response) = kept::next() {
+            // One that panics must not cost the others.
+            scion_core::crash::guard_mut("a push handler", || (), || handle(&handler, response));
+        }
+    };
+    run(Duration::from_secs(50), (), Arc::default(), again, move |()| done());
 }
 
 /// Host only: gives a silent push to the app's handler and says once what came of it.
 #[doc(hidden)]
 pub fn run_background(payload_json: String, done: impl FnOnce(Fetched) + Send + 'static) {
-    run_background_within(Duration::from_millis(HANDLER_MS), payload_json, done);
+    run_background_within(Duration::from_millis(BACKGROUND_PUSH_MS), payload_json, done);
 }
 
 fn run_background_within(limit: Duration, payload_json: String, done: impl FnOnce(Fetched) + Send + 'static) {
@@ -215,5 +254,108 @@ mod tests {
         assert_eq!(answers(20), [Fetched::Failed], "too late to count");
         seen.recv().unwrap();
         push::reset();
+    }
+
+    fn answer(text: Option<&str>) -> Response {
+        Response {
+            key: String::new(),
+            id: "chat-7".to_owned(),
+            action: Action::Button("answer".to_owned()),
+            text: text.map(str::to_owned),
+            link: Some("chat://7".to_owned()),
+            payload_json: "{}".to_owned(),
+            given_before: false,
+        }
+    }
+
+    /// Waits until `run` has said that it is done.
+    fn until(run: impl FnOnce(Box<dyn FnOnce() + Send>)) {
+        let (tell, told) = mpsc::channel();
+        run(Box::new(move || tell.send(()).unwrap()));
+        told.recv_timeout(Duration::from_secs(10)).expect("the system was told");
+    }
+
+    #[test]
+    fn an_answer_is_on_disk_until_the_handler_has_returned_and_is_given_again_if_it_has_not() {
+        let _guard = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        push::reset();
+        let folder = std::env::temp_dir().join(format!("scion-answers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let files = || std::fs::read_dir(&folder).map_or(0, Iterator::count);
+        let heard = Arc::new(Mutex::new(Vec::<Response>::new()));
+        let listen = |ends: bool| {
+            let (heard, folder) = (Arc::clone(&heard), folder.clone());
+            push::on_response(move |response| {
+                assert!(folder.join(format!("{}.json", response.key)).is_file(), "it is on disk while the handler is at work");
+                heard.lock().unwrap().push(response);
+                assert!(!ends, "the process ends here");
+            });
+        };
+
+        // The process ends in the middle, which a panic stands for: what follows does not run.
+        kept::another_process(Some(&folder));
+        listen(true);
+        until(|done| run_response(answer(Some("On my way")), done));
+        until(run_again);
+        assert_eq!((heard.lock().unwrap().len(), files()), (1, 1), "not again in the same process");
+        // The next one is given it, and says that it is not the first time.
+        kept::another_process(Some(&folder));
+        listen(false);
+        until(run_again);
+        let said = heard.lock().unwrap().clone();
+        assert_eq!(said.iter().map(|it| (it.text.as_deref(), it.given_before)).collect::<Vec<_>>(), [(Some("On my way"), false), (Some("On my way"), true)]);
+        assert_eq!((said[0].key == said[1].key, said[0].key.len(), files()), (true, 32, 0));
+
+        // One that nobody hears waits, as long as it takes; a button without a text does not.
+        push::reset();
+        kept::another_process(Some(&folder));
+        until(|done| run_response(answer(Some("At six")), done));
+        until(|done| run_response(answer(None), done));
+        assert_eq!(files(), 1);
+        kept::another_process(Some(&folder));
+        listen(false);
+        until(run_again);
+        assert_eq!((heard.lock().unwrap().last().unwrap().text.as_deref(), files()), (Some("At six"), 0));
+
+        // An answer that ends the app each time ends it five times and no more. It is still there.
+        listen(true);
+        until(|done| run_response(answer(Some("poison")), done));
+        for _ in 0..10 {
+            kept::another_process(Some(&folder));
+            until(run_again);
+        }
+        assert_eq!(heard.lock().unwrap().iter().filter(|it| it.text.as_deref() == Some("poison")).count(), 5);
+        let left = push::unfinished();
+        assert_eq!(left.iter().map(|it| it.text.as_deref()).collect::<Vec<_>>(), [Some("poison")]);
+        push::settle(&left[0].key);
+        push::settle("../x");
+        assert_eq!((push::unfinished().len(), files()), (0, 0));
+
+        // What the runner of Android wrote before Rust was there, and is about to give.
+        let key = "7d0f3f6e-2f39-4c0e-8a0b-1c2d3e4f5a6b";
+        std::fs::write(
+            folder.join(format!("{key}.json")),
+            r#"{"what":"button","id":"chat-7","button":"answer","text":"Yes","link":"","payload":"{}","came":1798660073000,"given":0}"#,
+        )
+        .unwrap();
+        kept::another_process(Some(&folder));
+        listen(false);
+        push::expect(key);
+        let before = heard.lock().unwrap().len();
+        until(run_again);
+        assert_eq!(heard.lock().unwrap().len(), before, "it is on its way already");
+        until(|done| run_response(Response { key: key.to_owned(), ..answer(Some("Yes")) }, done));
+        assert_eq!((heard.lock().unwrap().len(), files()), (before + 1, 0));
+
+        push::reset();
+        kept::another_process(None);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_phone_is_told_before_it_loses_its_patience() {
+        // A foreground broadcast of Android's has ten seconds, and a message of Firebase's twenty.
+        let limits = if cfg!(target_os = "android") { (10_000, 20_000) } else { (30_000, 30_000) };
+        assert!(HANDLER_MS + 1_000 < limits.0 && BACKGROUND_PUSH_MS + 2_000 < limits.1);
     }
 }

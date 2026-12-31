@@ -24,7 +24,9 @@ sqlite = ["dep:rusqlite"]
 # Wave 1 native SDK surfaces (`scion::sdk::*`). Portable API + callback registries only; the
 # native backends live in scion-ios / scion-android behind the same features.
 sdk-permissions = []
-sdk-push = []
+# What the phone does by itself. `sdk-push` is what comes from a server, in the same module `sdk::push`.
+sdk-notifications = []
+sdk-push = ["sdk-notifications"]
 # Silent pushes, which iOS gives to an app with the background mode for them.
 sdk-background-push = ["sdk-push"]
 sdk-haptics = []

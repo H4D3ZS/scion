@@ -28,7 +28,7 @@ pub mod hook_bus;
     target_os = "android",
     any(
         feature = "sdk-permissions",
-        feature = "sdk-push",
+        feature = "sdk-notifications",
         feature = "sdk-haptics",
         feature = "sdk-filesystem",
         feature = "sdk-clipboard",
@@ -51,10 +51,16 @@ pub mod sdk;
 
 #[cfg(all(target_os = "android", feature = "background"))]
 mod background;
-#[cfg(all(target_os = "android", any(feature = "background", feature = "sdk-push")))]
+#[cfg(all(target_os = "android", any(feature = "background", feature = "sdk-notifications", feature = "sdk-transfers", feature = "sdk-app-group")))]
 mod process;
-#[cfg(all(target_os = "android", feature = "sdk-push"))]
+#[cfg(all(target_os = "android", feature = "sdk-app-group"))]
+mod shared;
+#[cfg(all(target_os = "android", feature = "sdk-transfers"))]
+mod transfers;
+#[cfg(all(target_os = "android", feature = "sdk-notifications"))]
 mod push;
+#[cfg(any(all(target_os = "android", feature = "sdk-notifications"), test))]
+mod shown;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
 #[cfg(target_os = "android")]

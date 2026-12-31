@@ -53,8 +53,8 @@ public final class ScionNotificationReceiver {
     public static final java.util.ArrayList<String> HEARD = new java.util.ArrayList<>();
     public static Runnable waits;
     public static boolean answers = true;
-    public static void message(Context context, String payload, String title, String body, Runnable done) {
-        HEARD.add("message " + payload + " | " + title + " | " + body);
+    public static void message(Context context, String payload, org.json.JSONObject shown, Runnable done) {
+        HEARD.add("message " + payload + " | " + shown);
         if (answers) new Thread(done).start(); else waits = done;
     }
     public static void token(Context context, String token, String failure) { HEARD.add("token " + token + " " + failure); }

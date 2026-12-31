@@ -51,7 +51,8 @@ devtools = ["scion-core/devtools", "scion-ui?/devtools"]
 # Native SDK surfaces at `scion::sdk::*`. Off by default; each forwards to scion-platform and, when
 # the UI facade is present, to the native crates.
 sdk-permissions = ["scion-platform/sdk-permissions", "scion-ui?/sdk-permissions"]
-sdk-push = ["scion-platform/sdk-push", "scion-ui?/sdk-push"]
+sdk-notifications = ["scion-platform/sdk-notifications", "scion-ui?/sdk-notifications"]
+sdk-push = ["sdk-notifications", "scion-platform/sdk-push", "scion-ui?/sdk-push"]
 sdk-background-push = ["sdk-push", "scion-platform/sdk-background-push", "scion-ui?/sdk-background-push"]
 sdk-haptics = ["scion-platform/sdk-haptics", "scion-ui?/sdk-haptics"]
 sdk-secure-store = ["scion-platform/sdk-secure-store", "scion-ui?/sdk-secure-store"]

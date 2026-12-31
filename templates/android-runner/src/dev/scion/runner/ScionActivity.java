@@ -58,8 +58,9 @@ public class ScionActivity extends Activity {
                         benchSeconds = 10.0;
                     }
                 }
-            } catch (ErrnoException ignored) {
-                // DevTools defaults apply.
+            } catch (ErrnoException | RuntimeException ignored) {
+                // DevTools defaults apply. The second is for an extra that this app has no class for: the activity is
+                // exported, and any app could end it with one.
             }
         }
         loadAppNativeLibrary();
@@ -70,7 +71,10 @@ public class ScionActivity extends Activity {
         host.restoreState(savedInstanceState);
         // Why the app was opened. A recreated activity still carries the intent of the first time,
         // but was already told.
-        host.deliverLaunch(savedInstanceState == null ? ScionLaunch.of(intent) : ScionLaunch.REBUILT);
+        if (savedInstanceState == null) {
+            ScionShared.receive(this, intent);
+        }
+        host.deliverLaunch(savedInstanceState == null ? ScionLaunch.of(this, intent) : ScionLaunch.REBUILT);
         if (bench != null && !bench.isEmpty() && host.nativeDevtoolsEnabled()) {
             ScionFrameProbe.start(this, "scion", bench, benchSeconds);
         }
@@ -170,7 +174,7 @@ public class ScionActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (host != null) {
-            host.deliverPermissionResult(permissions, grantResults);
+            host.deliverPermissionResult(requestCode, permissions, grantResults);
         }
     }
 

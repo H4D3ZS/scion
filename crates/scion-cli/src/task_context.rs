@@ -180,7 +180,8 @@ const PHRASES: &[(&str, &str)] = &[
 /// Words that name a device capability, per `scion::sdk` module. The module's own name counts too.
 const CAPABILITY_WORDS: &[(&str, &[&str])] = &[
     ("permissions", &["permission", "permissions"]),
-    ("push", &["notification", "notifications", "reminder", "remind", "icon badge"]),
+    ("notifications", &["notification", "notifications", "reminder", "remind", "icon badge"]),
+    ("push", &["push notification", "push notifications", "remote notification", "device token"]),
     ("background-push", &["silent push", "background push"]),
     ("transfers", &["background download", "background upload", "download in the background"]),
     ("app-group", &["home screen widget", "app group", "share extension"]),

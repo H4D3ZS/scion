@@ -499,7 +499,7 @@ pub fn resolve_deploy_signing_policy(
     Ok(Some(policy))
 }
 
-/// Whether the project's `scion.toml` enables the `push` SDK module (`[sdk] enabled = [... "push"]`).
+/// Whether the project's `scion.toml` enables a module that needs Apple's push service (`[sdk] enabled = [... "push"]`).
 fn push_enabled_in_project() -> bool {
     std::env::current_dir()
         .ok()
@@ -508,9 +508,9 @@ fn push_enabled_in_project() -> bool {
         .unwrap_or(false)
 }
 
-/// Whether a parsed `scion.toml` enables the `push` SDK module.
+/// Whether a parsed `scion.toml` enables a module that needs Apple's push service.
 fn push_enabled(toml: &crate::scion_toml::ScionToml) -> bool {
-    toml.list("sdk.enabled").iter().any(|m| m == "push")
+    toml.list("sdk.enabled").iter().any(|m| m == "push" || m == "background-push")
 }
 
 /// Whether a parsed `scion.toml` opts into the dev-host preview runtime (`[dev_host] dev_host = true`).
