@@ -165,6 +165,8 @@ pub mod prelude {
     pub use crate::run_app;
     pub use scion_layout::lifecycle::request_rebuild;
     pub use scion_core::*;
+    // Over the core's, which knows no platform.
+    pub use scion_platform::signed_out;
     pub use scion_layout::{
         ABOVE_BAR_TAG, OVER_PAGE_TAG, SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_SIDES_TAG,
         SAFE_TOP_IF_IMMERSIVE_TAG, SAFE_TOP_TAG, UNDER_BAR_TAG,

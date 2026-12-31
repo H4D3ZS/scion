@@ -49,6 +49,9 @@ pub use scion_platform;
 /// `scion_platform`.
 pub use scion_platform::storage;
 
+/// One person signs out, and the next one finds nothing of theirs.
+pub use scion_platform::signed_out;
+
 /// Native OS SDK surfaces (`scion::sdk::permissions`, `::push`, `::haptics`), each behind its
 /// `sdk-*` feature. The platform host installs the real backend at boot; a desktop/test host gets
 /// a safe no-op fallback.
@@ -239,6 +242,8 @@ pub mod prelude {
 
     #[cfg(not(feature = "ui"))]
     pub use scion_core::*;
+    #[cfg(not(feature = "ui"))]
+    pub use scion_platform::signed_out;
     #[cfg(not(feature = "ui"))]
     pub use scion_layout::{GridColumns, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits};
 

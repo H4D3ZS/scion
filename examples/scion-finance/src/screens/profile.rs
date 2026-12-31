@@ -118,8 +118,9 @@ pub fn profile(cx: &mut UiContext<'_>, app: App) {
     .destructive(true)
     .mount_native(cx, confirm_reset, move || {
         store.reset();
-        app.confirm("Fresh ledger generated");
-        request_rebuild();
+        if !app.warn_if_unsaved() {
+            crate::start_over();
+        }
     });
 }
 

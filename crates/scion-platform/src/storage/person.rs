@@ -22,6 +22,24 @@ const KEY: &str = "scion:person";
 /// Beside the mark: which state a start has used, until the app has left the screen again.
 const USED: &str = "scion-used";
 
+/// Clears everything that belongs to the person who used the app, and starts it over. Call it in the one place where the
+/// app signs somebody out, after it has deleted what it keeps itself. See [`scion_core::account`].
+///
+/// It is good in every process, also in one that a push or a background task has started and that never builds a screen:
+/// what iOS and Android still hold of the last person's screens is nobody's from here on. `left` names "the screens" there,
+/// because there is no app on that thread to start over.
+///
+/// ```
+/// for left in scion_platform::signed_out().left {
+///     eprintln!("{} is still on this phone: {}", left.what, left.why.message());
+/// }
+/// ```
+pub fn signed_out() -> scion_core::SignedOut {
+    // Here and not where a host starts: there are several ways to start a process, and there will be more.
+    Person::of_this_app().install();
+    scion_core::signed_out()
+}
+
 /// The mark of the person who uses the app now, in a file of its own.
 #[derive(Clone)]
 pub struct Person {
@@ -45,7 +63,7 @@ impl Person {
     /// Has a sign-out make a new mark. Before the app is built.
     pub fn install(&self) {
         let person = self.clone();
-        scion_core::forgets("the screens the system keeps", move || person.another());
+        scion_core::forgets(scion_core::SCREENS_OF_THE_SYSTEM, move || person.another());
     }
 
     /// Puts the mark into `state`. `false` when it cannot be read: such a state could be anybody's, so do not keep it.

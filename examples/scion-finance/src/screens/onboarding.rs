@@ -388,7 +388,7 @@ pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
         .mount_native(cx, confirm_reset, move || {
             store.erase();
             if !app.warn_if_unsaved() {
-                request_rebuild();
+                crate::start_over();
             }
         });
     });

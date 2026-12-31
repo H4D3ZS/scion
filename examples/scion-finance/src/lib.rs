@@ -139,6 +139,15 @@ fn asked_to_open_on() -> Option<Route> {
     None
 }
 
+/// The ledger is gone, and so is everything else that was somebody's: the screens the system keeps, what is typed, the
+/// pictures. The app begins again in the next frame.
+pub fn start_over() {
+    for left in scion::signed_out().left {
+        // There is no screen left to say it on.
+        eprintln!("{} is still on this phone: {}", left.what, left.why.message());
+    }
+}
+
 /// The entry point `run_app` and `android_entry!` call.
 pub fn build_app(rt: &mut Runtime) {
     // `scion bench` launches an app with `SCION_BENCH=<scenario>` to measure it.

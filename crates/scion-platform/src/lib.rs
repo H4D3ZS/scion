@@ -19,6 +19,7 @@ pub mod qr;
 pub mod secure;
 pub mod sdk;
 pub mod speech;
+pub use storage::person::signed_out;
 pub mod storage;
 
 #[cfg(debug_assertions)]
