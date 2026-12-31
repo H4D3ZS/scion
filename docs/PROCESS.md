@@ -1,5 +1,7 @@
 # How your project works: records a tool can check
 
+> **New on 31 December 2026.** Its author has tested it, and no independent reading has confirmed yet that a signed approval cannot be made up.
+
 An app needs none of this. Without `[sdlc]` in `scion.toml` there is no file, no rule and no line in the output.
 
 With it, you write down what you would write down anyway, as short text files in `docs/sdlc/`, and `scion check` says
