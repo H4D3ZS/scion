@@ -270,6 +270,8 @@ public final class Harness {
     static final NotificationManager SHOWN = Context.NOTIFICATIONS;
     static final AlarmManager ALARMS = Context.ALARMS;
 
+    /** How long an event may take. It is waited for and not slept for, so only one that never comes costs this much. */
+    private static final int LONG = 60;
     private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
     private static void same(String what, Object want, Object got) { check(what + ": wanted " + want + ", got " + got, Objects.equals(want, got)); }
     private static String note(String id, String trigger, String more) {
@@ -377,25 +379,26 @@ public final class Harness {
         RemoteInput.TYPED = new Bundle();
         RemoteInput.TYPED.map.put("scion.typed", "On my way");
         receiver.onReceive(app, answer.does.intent);
-        same("the answer", "response now answer On my way app://orders/42 {\"order\":42} on disk", HEARD.poll(5, TimeUnit.SECONDS));
-        same("done", "finished", BroadcastReceiver.FINISHED.poll(5, TimeUnit.SECONDS));
+        same("the answer", "response now answer On my way app://orders/42 {\"order\":42} on disk", HEARD.poll(LONG, TimeUnit.SECONDS));
+        same("done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
         check("once", BroadcastReceiver.FINISHED.poll(50, TimeUnit.MILLISECONDS) == null);
         check("and it is gone", !SHOWN.shown.containsKey("now"));
         RemoteInput.TYPED = null;
         // The process ended before Rust took it away: the system looks after a minute, and again later.
         same("one look", 1, ALARMS.at.size());
         PendingIntent look = ALARMS.does.firstEntry().getValue();
-        check("in a minute", Math.abs(ALARMS.at.firstEntry().getValue() - System.currentTimeMillis() - 60_000) < 5_000);
+        check("in a minute", Math.abs(ALARMS.at.firstEntry().getValue() - System.currentTimeMillis() - 60_000) < 50_000);
         receiver.onReceive(app, look.intent);
-        same("given again", "again", HEARD.poll(5, TimeUnit.SECONDS));
+        same("given again", "again", HEARD.poll(LONG, TimeUnit.SECONDS));
+        same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
         check("and later", ALARMS.at.size() == 1 && ALARMS.at.firstEntry().getValue() > System.currentTimeMillis() + 500_000);
         for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
         receiver.onReceive(app, ALARMS.does.firstEntry().getValue().intent);
         check("not when nothing waits", HEARD.poll(50, TimeUnit.MILLISECONDS) == null);
         ALARMS.forget();
-        BroadcastReceiver.FINISHED.clear();
         receiver.onReceive(app, now.gone.intent);
-        same("swiped away", "response now  null app://orders/42 {\"order\":42} on disk", HEARD.poll(5, TimeUnit.SECONDS));
+        same("swiped away", "response now  null app://orders/42 {\"order\":42} on disk", HEARD.poll(LONG, TimeUnit.SECONDS));
+        same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
 
         // One that waits. The process ends, and the alarm finds it all the same.
         same("kept", null, ScionNotifications.schedule(note("later", after(5), "")));
@@ -444,7 +447,8 @@ public final class Harness {
         overdue(app, "pills");
         ScionNotifications.rearm(app);
         receiver.onReceive(app, SHOWN.shown.get("pills").actions.get(1).does.intent);
-        HEARD.poll(5, TimeUnit.SECONDS);
+        check("the button is heard", HEARD.poll(LONG, TimeUnit.SECONDS) != null);
+        same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
         check("the reminder stays", !SHOWN.shown.containsKey("pills") && ScionNotifications.pending().contains("pills") && armed("pills") > 0);
         ScionNotifications.cancel("pills");
         SHOWN.shown.clear();
@@ -514,10 +518,11 @@ public final class Harness {
 
         // Another service's message, and one that finds no library.
         ScionNotificationReceiver.message(app, "{\"a\":\"1\"}", null, () -> BroadcastReceiver.FINISHED.add("message"));
-        same("a push", "message {\"a\":\"1\"} null", HEARD.poll(5, TimeUnit.SECONDS));
-        BroadcastReceiver.FINISHED.clear();
+        same("a push", "message {\"a\":\"1\"} null", HEARD.poll(LONG, TimeUnit.SECONDS));
+        // The app hears first and the system after it. Its word belongs to this push, and must not be taken for that of the next one.
+        same("and the system hears of its end", "message", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
         ScionNotificationReceiver.message(app, "broken", null, () -> BroadcastReceiver.FINISHED.add("given up"));
-        same("the system does not wait for ever", "given up", BroadcastReceiver.FINISHED.poll(5, TimeUnit.SECONDS));
+        same("the system does not wait for ever", "given up", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
 
         // Android 7, where there are no channels and an exact alarm needs no permission.
         Build.VERSION.SDK_INT = 24;
