@@ -194,7 +194,7 @@ The API digest changes with any public declaration.
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 173 | `f4fd2ff7ab33` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 769 | `ce83f6b768b3` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 778 | `4f00010ff072` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 500 | `3158ea65e769` |
@@ -279,6 +279,8 @@ The API digest changes with any public declaration.
 | SCION029 | No more circles of modules that use each other than `module_cycles` in `[workspace.metadata.scion.limits]` allows, if it is set |
 | SCION030 | No source file has more lines than `file_lines` in `[workspace.metadata.scion.limits]` allows, if it is set |
 | SCION031 | Every line of `[store.products]` in `scion.toml` means something, an app that sells registers the plugins of both stores, and no release has the fake store |
+| SCION032 | In a project with `[sdlc]` in `scion.toml`, no record of `docs/sdlc/` claims more than there is behind it |
+| SCION033 | In such a project, every signature is one of a listed approver and for the text as it is now |
 
 ## Plugins
 
