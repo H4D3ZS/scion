@@ -129,10 +129,12 @@ fn every_pair_of_layers_is_allowed_or_rejected_as_the_architecture_says() {
                 assert_eq!(found, Vec::<String>::new(), "{from} -> {to}");
             } else {
                 let expected = format!(
-                    "SCION027 {file}: `{package}` ({from}) depends on `{planted}` ({to}); a crate of this layer may use only: {}",
+                    "SCION027 {file}: `{package}` ({from}) depends on `{planted}` ({to}); a crate of this layer may use only: {}; ",
                     may_use.replace(' ', ", ")
                 );
-                assert_eq!(found, [expected]);
+                // And then what to do about it.
+                let fix = found[0].strip_prefix(&expected).unwrap_or_else(|| panic!("{found:?}\n{expected}"));
+                assert!(found.len() == 1 && fix.split(' ').count() > 5, "{found:?}");
                 rejected += 1;
             }
             fs::remove_dir_all(crate_dir).unwrap();

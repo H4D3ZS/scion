@@ -106,3 +106,73 @@ fn a_package_that_was_not_resolved_yet_was_not_looked_behind() {
     let (skip, detail) = crates_read(&report);
     assert!(skip == Some(Skip::NotRun) && detail.contains("`rates` of `domain`"), "{detail}");
 }
+
+/// No list has every database. This one is called something no list knows, and it says itself what it is.
+#[test]
+fn a_database_that_no_list_names_is_known_by_what_it_says_of_itself() {
+    let home = Home::new("category");
+    home.package("outside/shelf", "categories = [\"data-structures\", \"database\"]\n");
+    home.package("outside/prices", "[dependencies]\nshelf = { path = \"../shelf\" }\n");
+    home.package("outside/tables", "categories = [\"data-structures\"]\n");
+    let domain = |package: &str, more: &str| {
+        let used = format!("[dependencies]\n{package} = {{ path = \"../../../outside/{package}\" }}\n{more}");
+        home.package("app/crates/domain", &used);
+        home.resolve();
+        run_check_strict(&home.app(), false)
+    };
+    let says = |report: &CheckReport| layering(report).iter().map(|found| found.message.clone()).collect::<Vec<_>>();
+    for (package, way) in [("shelf", "depends on `shelf`, a database library"), ("prices", "a database library: `prices` -> `shelf`")] {
+        let report = domain(package, "");
+        let found = says(&report);
+        assert!(!report.passed && found.len() == 1 && found[0].contains(way) && found[0].contains("category `database`"), "{found:?}");
+        // The rule names the way out for a package that is not what its category says, and it is one that works.
+        assert!(found[0].contains("[package.metadata.scion.plain] shelf ="), "{found:?}");
+        let plain = |reason: &str| says(&domain(package, &format!("[package.metadata.scion.plain]\nshelf = \"{reason}\"\n")));
+        assert_eq!(plain("a sorted list in memory"), Vec::<String>::new());
+        assert_eq!(plain(" ").len(), 1, "an exception without a reason is none");
+    }
+    assert_eq!(says(&domain("tables", "")), Vec::<String>::new());
+    // What is known by name cannot be talked away.
+    assert_eq!(says(&domain("ledger", "[package.metadata.scion.plain]\npostgres = \"harmless\"\n")).len(), 1);
+}
+
+/// `tokio` is a scheduler, and with one feature more it is a network library.
+#[test]
+fn a_feature_that_opens_connections_is_found_and_the_same_package_without_it_is_not() {
+    let home = Home::new("sockets");
+    home.package("outside/socket2", "");
+    home.package(
+        "outside/tasks",
+        "[features]\nnet = [\"dep:socket2\"]\n[dependencies]\nsocket2 = { path = \"../socket2\", optional = true }\n",
+    );
+    let found = |features: &str| {
+        home.package("app/crates/domain", &format!("[dependencies]\ntasks = {{ path = \"../../../outside/tasks\"{features} }}\n"));
+        home.resolve();
+        layering(&run_check_strict(&home.app(), false)).iter().map(|found| found.message.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(found(""), Vec::<String>::new());
+    let with = found(", features = [\"net\"]");
+    assert!(with.len() == 1 && with[0].contains("`tasks` without the feature that brings `socket2`"), "{with:?}");
+}
+
+/// Where infrastructure has crates of its own, the steps of the app and the screens are held to that as well,
+/// also behind a package. The framework's own network and storage are its affair.
+#[test]
+fn a_step_of_the_app_does_not_reach_a_database_behind_a_package() {
+    let home = Home::new("middle");
+    home.package("outside/scion-framework", "[dependencies]\npostgres = { path = \"../postgres\" }\n");
+    let used = |package: &str| format!("[dependencies]\n{package} = {{ path = \"../../../outside/{package}\" }}\n");
+    for (name, package) in [("app-core", "rates"), ("ui-kit", "rates"), ("app-core", "scion-framework")] {
+        let _ = fs::remove_dir_all(home.app().join("crates"));
+        home.package(&format!("app/crates/{name}"), &used(package));
+        home.resolve();
+        let report = run_check_strict(&home.app(), false);
+        assert!(layering(&report).is_empty(), "nothing here asked for infrastructure apart: {:?}", report.diagnostics);
+        home.package("app/crates/infra-db", &used("rates"));
+        home.resolve();
+        let report = run_check_strict(&home.app(), false);
+        let found = layering(&report);
+        assert_eq!(found.len(), usize::from(package == "rates"), "{name} with {package}: {found:?}");
+        assert!(found.iter().all(|f| f.severity == Severity::Error && f.message.contains("`rates` -> `ledger` -> `postgres`")), "{found:?}");
+    }
+}

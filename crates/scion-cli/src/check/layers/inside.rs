@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::modules::{ROOT, Source, circles, read_source};
-use super::{Edge, edges, outside, relative, why_outside};
+use super::{Edge, edges, outside, relative, way_out, why_outside};
 use crate::check::{CheckDiagnostic, GateCheck, Severity, Skip};
 use crate::context_layers::{Layer, MODULES_KEY, module_layer};
 use crate::plugin::parse_toml_scalar;
@@ -197,8 +197,8 @@ fn check_modules(
         let Some(used) = used.filter(|used| !layer.may_depend_on(*used)) else { continue };
         let allowed: Vec<&str> = layer.may_use().iter().map(|layer| layer.name()).collect();
         found.push(finding("SCION027", project.root, &graph[from].dir, format!(
-            "{} ({}) of `{name}` uses {} ({}){through}; a module of this layer may use only: {}",
-            shown(from), layer.name(), shown(to), used.name(), allowed.join(", ")
+            "{} ({}) of `{name}` uses {} ({}){through}; a module of this layer may use only: {}; {}",
+            shown(from), layer.name(), shown(to), used.name(), allowed.join(", "), way_out(layer, used)
         )));
     }
 

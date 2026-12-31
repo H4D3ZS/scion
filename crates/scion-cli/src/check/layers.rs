@@ -11,62 +11,18 @@ use std::path::Path;
 
 use super::{CheckDiagnostic, GateCheck, Severity, Skip};
 use crate::context_layers::{LAYER_KEY, Layer, framework_layer_of, layer_of};
-use crate::project_docs::{CrateNode, Crates, manifest_string, read_crates};
+use crate::plugin::parse_toml_scalar;
+use crate::project_docs::{CrateNode, Crates, manifest_settings, manifest_string, read_crates};
 
 mod inside;
 mod modules;
+mod packages;
 
-/// The crates of the framework. An app can have a `scion-something` of its own.
-const FRAMEWORK: &[&str] = &[
-    "scion", "scion-agent-cockpit", "scion-agent-protocol", "scion-ai", "scion-android", "scion-cli", "scion-codesign",
-    "scion-core", "scion-framework", "scion-ios", "scion-ios-deploy", "scion-layout", "scion-net", "scion-ota",
-    "scion-platform", "scion-plugin", "scion-router", "scion-ui", "scion-wasm-abi", "scion-web",
-];
+use packages::{Barred, CONNECTIONS, FRAMEWORK_PART, INTERFACE, PLAIN_KEY, Packages, Reach, built_for, is_barred, outside_domain, resolved, said};
 
-/// Bindings to UIKit, Android and the browser. A name also stands for the crates that extend it:
-/// `objc2` for `objc2-ui-kit`.
-const NATIVE: &[&str] = &[
-    "objc", "objc2", "block2", "jni", "ndk", "android-activity", "web-sys", "js-sys", "wasm-bindgen", "cocoa",
-    "core-foundation", "core-graphics", "uikit-sys", "icrate", "security-framework", "android-logger",
-];
-const PLATFORM: &str = "a binding to the platform's own API";
-const FRAMEWORK_PART: &str = "part of the Scion framework";
-const NETWORK: &str = "an HTTP library";
-const DATA: &str = "a database library";
-const INTERFACE: &str = "a user interface library";
-
-/// HTTP clients and servers.
-const HTTP: &[&str] = &[
-    "reqwest", "ureq", "hyper", "isahc", "surf", "attohttpc", "minreq", "curl", "awc", "h2", "h3", "quinn",
-    "tungstenite", "tokio-tungstenite", "tonic", "graphql-client", "axum", "actix-web", "warp", "rocket", "tide",
-    "poem", "salvo", "tiny-http", "ehttp", "gloo-net", "async-tungstenite", "wreq", "octocrab", "cynic", "oauth2",
-    "aws-config", "aws-sdk", "pingora", "async-graphql",
-];
-
-/// Database drivers, embedded stores and the layers over them.
-const DATABASE: &[&str] = &[
-    "rusqlite", "libsqlite3-sys", "sqlite", "sqlx", "diesel", "sea-orm", "libsql", "turso", "postgres",
-    "tokio-postgres", "mysql", "mysql-async", "mongodb", "redis", "surrealdb", "duckdb", "scylla", "elasticsearch",
-    "sled", "redb", "rocksdb", "heed", "fjall", "native-db", "lmdb", "gluesql", "limbo", "persy",
-    "polodb", "cozo", "bonsaidb", "firestore", "deadpool", "bb8", "r2d2", "object-store", "keyring",
-];
-
-/// Other user interfaces.
-const SCREENS: &[&str] = &[
-    "egui", "eframe", "iced", "dioxus", "slint", "leptos", "yew", "sycamore", "tauri", "gtk", "gtk4", "gpui", "xilem",
-    "makepad-widgets", "ratatui", "crossterm", "winit", "wgpu",
-];
-
-/// What `package` is, if a crate of `layer` may not use it. A project that has no infra crate has not asked
-/// for its infrastructure to be kept `apart`, and a screen may fetch what it shows. For a server, see [`built_into`].
+/// What the package called `package` is, if a crate of `layer` may not use it.
 fn outside(layer: Layer, apart: bool, package: &str) -> Option<&'static str> {
-    let what = outside_domain(package)?;
-    let is_barred = match layer {
-        Layer::Domain | Layer::Ports | Layer::Contract => true,
-        Layer::App | Layer::State | Layer::Ui => apart && (what == NETWORK || what == DATA),
-        Layer::Infra | Layer::Shell | Layer::Backend => false,
-    };
-    is_barred.then_some(what)
+    outside_domain(package).filter(|what| is_barred(layer, apart, what))
 }
 
 /// Why, and what to do about it.
@@ -83,6 +39,20 @@ const fn why_outside(layer: Layer) -> &'static str {
             "the rules must build and be tested without it: move that code to an infra crate, or to the screen \
              that uses it"
         }
+    }
+}
+
+/// How to do without a dependency of a crate or module of `from` on one of `to`, which its layer may not have.
+const fn way_out(from: Layer, to: Layer) -> &'static str {
+    match (from, to) {
+        (Layer::Contract, _) => "the contract is plain data: let the side that receives it turn it into its own types",
+        (_, Layer::Backend) => "share the rules (`domain`) or what goes over the network (`contract`), and leave the server out",
+        (_, Layer::Shell) => "the shell only starts the app and puts it together: move what is needed out of it, inwards",
+        (_, Layer::Contract) => "let an infra crate turn what comes over the network into domain types",
+        (Layer::Backend, _) => "move what both need to `domain`",
+        (_, Layer::Infra) => "say what is needed as a trait (a port), and let the shell hand over what implements it",
+        (_, Layer::Ui | Layer::State) => "move what both need inwards, to `app` or `domain`, and let the screen use it from there",
+        _ => "move the part that is needed to `domain`, or do this step in an `app` crate",
     }
 }
 
@@ -105,27 +75,6 @@ fn built_into(graph: &BTreeMap<String, CrateNode>, layers: &BTreeMap<&str, Layer
         }
     }
     None
-}
-
-/// What `package` is, if a domain crate may not use it.
-fn outside_domain(package: &str) -> Option<&'static str> {
-    let package = package.replace('_', "-");
-    let is_one_of = |names: &[&str]| {
-        names.iter().any(|name| package.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
-    };
-    if FRAMEWORK.contains(&package.as_str()) {
-        Some(FRAMEWORK_PART)
-    } else if is_one_of(NATIVE) {
-        Some(PLATFORM)
-    } else if is_one_of(HTTP) {
-        Some(NETWORK)
-    } else if is_one_of(DATABASE) {
-        Some(DATA)
-    } else if is_one_of(SCREENS) {
-        Some(INTERFACE)
-    } else {
-        None
-    }
 }
 
 /// A dependency of a crate with a layer.
@@ -160,61 +109,6 @@ fn edges<'a, L: Copy>(graph: &'a BTreeMap<String, CrateNode>, layers: &BTreeMap<
         }
     }
     found
-}
-
-/// What packages build against, by name. Versions of one package are taken together.
-type Packages = BTreeMap<String, BTreeSet<String>>;
-
-/// The packages in the `Cargo.lock` of the workspace `root` is in; none when nothing was resolved yet. It
-/// holds what any crate of the workspace asks for, so it says what a package may build against for one of them.
-fn resolved(root: &Path) -> Packages {
-    let mut packages = Packages::new();
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let lock = root.ancestors().find_map(|dir| fs::read_to_string(dir.join("Cargo.lock")).ok()).unwrap_or_default();
-    for package in lock.split("[[package]]").skip(1) {
-        // `name = "x"`, and ` "x",` or ` "x 1.0.0",` for each dependency.
-        let quoted = |line: &str| line.split('"').nth(1).and_then(|text| text.split(' ').next()).map(str::to_string);
-        let Some(name) = package.lines().find(|line| line.starts_with("name = ")).and_then(quoted) else { continue };
-        packages.entry(name).or_default().extend(package.lines().filter(|line| line.starts_with(" \"")).filter_map(quoted));
-    }
-    packages
-}
-
-/// The shortest way from the package `from`, which is not of the project, to one that a domain crate may
-/// not use. Bindings to a platform do not count: a clock or a random number needs them on some target.
-fn hidden_in(resolved: &Packages, from: &str) -> Option<(Vec<String>, &'static str)> {
-    let mut seen = BTreeSet::from([from.to_string()]);
-    let mut ways = VecDeque::from([vec![from.to_string()]]);
-    while let Some(way) = ways.pop_front() {
-        for to in resolved.get(way.last()?).into_iter().flatten() {
-            if !seen.insert(to.clone()) {
-                continue;
-            }
-            let way: Vec<String> = way.iter().chain([to]).cloned().collect();
-            match outside_domain(to) {
-                Some(what) if what != PLATFORM => return Some((way, what)),
-                _ => ways.push_back(way),
-            }
-        }
-    }
-    None
-}
-
-/// The part of `resolved` that is built for the crate `name` alone, on some target. Another crate can turn on
-/// a feature of a package they share, such as the database types of a decimal number. None when Cargo cannot say.
-fn built_for(root: &Path, name: &str, resolved: &Packages) -> Option<Packages> {
-    let out = std::process::Command::new("cargo")
-        .args(["tree", "--package", name, "--edges", "normal", "--target", "all", "--prefix", "none", "--format", "{p}"])
-        .args(["--offline", "--locked"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|out| out.status.success())?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let built: BTreeSet<&str> = text.lines().filter_map(|line| line.split(' ').next()).collect();
-    let within = resolved.iter().filter(|(package, _)| built.contains(package.as_str()));
-    let only = |used: &BTreeSet<String>| used.iter().filter(|to| built.contains(to.as_str())).cloned().collect();
-    Some(within.map(|(package, used)| (package.clone(), only(used))).collect())
 }
 
 /// Checks the crates of the project at `root`, and says how much there was to check and whether that was all.
@@ -266,39 +160,65 @@ pub(super) fn check_layers(
     }
     let apart = layers.values().any(|layer| *layer == Layer::Infra);
     let resolved = resolved(root);
+    // Asked once, and only when a crate with something to keep out uses a package from outside.
+    let mut categories: Option<Option<BTreeMap<_, _>>> = None;
     let mut own: BTreeMap<&str, Option<Packages>> = BTreeMap::new();
     for Edge { from, layer, to, used, through } in edges(graph, &layers) {
         if let Some(used) = used.filter(|used| !layer.may_depend_on(*used)) {
             let allowed: Vec<&str> = layer.may_use().iter().map(|layer| layer.name()).collect();
             add(Severity::Error, "SCION027", from, format!(
-                "`{from}` ({}) depends on `{to}` ({}){through}; a crate of this layer may use only: {}",
-                layer.name(), used.name(), allowed.join(", ")
+                "`{from}` ({}) depends on `{to}` ({}){through}; a crate of this layer may use only: {}; {}",
+                layer.name(), used.name(), allowed.join(", "), way_out(layer, used)
             ));
-        } else if let Some(what) = outside(layer, apart, to) {
+            continue;
+        }
+        if let Some(what) = outside(layer, apart, to) {
             add(Severity::Error, "SCION026", from, format!(
                 "{} crate `{from}` depends on `{to}`{through}, {what}; {}", layer.name(), why_outside(layer)
             ));
-        } else if matches!(layer, Layer::Domain | Layer::Ports | Layer::Contract) && !graph.contains_key(to) {
-            if !resolved.contains_key(to) {
-                unseen.insert(format!("`{to}` of `{from}`"));
-            }
-            let Some((way, what)) = hidden_in(&resolved, to) else { continue };
-            let known = own.entry(from).or_insert_with(|| if may_ask { built_for(root, from, &resolved) } else { None });
-            let behind = |way: &[String]| format!("`{}`", way.join("` -> `"));
-            if let Some(built) = known {
-                let Some((way, what)) = hidden_in(built, to) else { continue };
-                add(Severity::Error, "SCION026", from, format!(
-                    "{} crate `{from}` depends on `{to}`{through}, which is built against {what}: {}; {}",
-                    layer.name(), behind(&way), why_outside(layer)
-                ));
-            } else {
-                unseen.insert(format!("`{to}` of `{from}`"));
-                add(Severity::Warning, "SCION026", from, format!(
-                    "{} crate `{from}` depends on `{to}`{through}, which may be built against {what}: {}. Cargo.lock \
-                     has it for some crate of the workspace; `cargo tree -p {from}` tells whether for this one",
-                    layer.name(), behind(&way)
-                ));
-            }
+            continue;
+        }
+        if graph.contains_key(to) || !is_barred(layer, apart, packages::NETWORK) {
+            continue;
+        }
+        let asked = may_ask.then(|| categories.get_or_insert_with(|| said(root)).as_ref()).flatten();
+        let (none, plain) = (BTreeMap::new(), plain_packages(&graph[from]));
+        let reach = Reach { layer, apart, said: asked.unwrap_or(&none), plain: &plain };
+        if reach.ends_at(to) {
+            continue;
+        }
+        if !resolved.contains_key(to) || (may_ask && asked.is_none()) {
+            unseen.insert(format!("`{to}` of `{from}`"));
+        }
+        if let Some(Barred { what, category: Some(category) }) = reach.barred(to) {
+            add(Severity::Error, "SCION026", from, format!(
+                "{} crate `{from}` depends on `{to}`{through}, {what}; {}{}",
+                layer.name(), why_outside(layer), by_category(to, category)
+            ));
+            continue;
+        }
+        let Some((way, Barred { what, .. })) = reach.hidden_in(&resolved, to) else { continue };
+        let known = own.entry(from).or_insert_with(|| if may_ask { built_for(root, from, &resolved) } else { None });
+        let behind = |way: &[String]| format!("`{}`", way.join("` -> `"));
+        if let Some(built) = known {
+            let Some((way, Barred { what, category })) = reach.hidden_in(built, to) else { continue };
+            let last = &way[way.len() - 1];
+            let or = match category {
+                Some(category) => by_category(last, category),
+                None if what == CONNECTIONS => format!("; or ask for `{to}` without the feature that brings `{last}`"),
+                None => String::new(),
+            };
+            add(Severity::Error, "SCION026", from, format!(
+                "{} crate `{from}` depends on `{to}`{through}, which is built against {what}: {}; {}{or}",
+                layer.name(), behind(&way), why_outside(layer)
+            ));
+        } else {
+            unseen.insert(format!("`{to}` of `{from}`"));
+            add(Severity::Warning, "SCION026", from, format!(
+                "{} crate `{from}` depends on `{to}`{through}, which may be built against {what}: {}. Cargo.lock \
+                 has it for some crate of the workspace; `cargo tree -p {from}` tells whether for this one",
+                layer.name(), behind(&way)
+            ));
         }
     }
     for (&name, _) in layers.iter().filter(|(_, layer)| **layer == Layer::Backend) {
@@ -312,7 +232,7 @@ pub(super) fn check_layers(
     }
     if may_ask && !unseen.is_empty() {
         let unseen = unseen.into_iter().collect::<Vec<_>>().join(", ");
-        let why = format!("what {unseen} builds against is not in Cargo.lock, or not downloaded: build once, and check again");
+        let why = format!("what {unseen} builds against is not in Cargo.lock, or not all downloaded: run `cargo fetch` once, and check again");
         read = GateCheck::skipped("crates_read", Skip::NotRun, format!("{why}. Otherwise {}", read.detail));
     }
 
@@ -350,6 +270,26 @@ pub(super) fn check_layers(
     let judged = judged.unless_unread(&crates.unread, diagnostics);
     let [modules, limits] = inside::check_inside(&inside::Project { root, graph, layers: &layers, apart }, diagnostics);
     [judged, read, modules, limits]
+}
+
+/// The packages that the manifest of `node` calls plain, each with a reason.
+fn plain_packages(node: &CrateNode) -> BTreeSet<String> {
+    let manifest = fs::read_to_string(node.dir.join("Cargo.toml")).unwrap_or_default();
+    let settings = manifest_settings(&manifest).into_iter();
+    settings
+        .filter_map(|(path, reason)| Some((path.strip_prefix(PLAIN_KEY)?.to_string(), parse_toml_scalar(&reason).ok()?)))
+        .filter(|(_, reason)| !reason.trim().is_empty())
+        .map(|(package, _)| package)
+        .collect()
+}
+
+/// Why a package nobody knows by name was taken for something, and what to do if it is not that.
+fn by_category(package: &str, category: &str) -> String {
+    let table = PLAIN_KEY.trim_end_matches('.');
+    format!(
+        ". `{package}` puts itself in the category `{category}`; if it does no such work, say so in this Cargo.toml: \
+         [{table}] {package} = \"why it is harmless\""
+    )
 }
 
 /// The crates Cargo has at `root`, which can be part of a larger workspace. None when it cannot say.
