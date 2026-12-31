@@ -775,6 +775,7 @@ public final class ScionHost extends ContextWrapper {
             initialized = true;
             // The first screen is built inside nativeInit, and has to know already.
             refreshReduceMotion();
+            ScionRegion.follow(this);
             nativeInit(
                     mounter,
                     widthDp,

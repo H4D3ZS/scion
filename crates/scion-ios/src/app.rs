@@ -1660,6 +1660,7 @@ fn boot_state(
         feature = "voice"
     ))]
     crate::sdk::install_all();
+    crate::region::follow(mtm);
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);
     let embedded = SHOWN.with(std::cell::Cell::get) != Shown::Window;

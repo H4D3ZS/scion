@@ -53,6 +53,8 @@ pub mod sdk;
 mod background;
 #[cfg(target_os = "android")]
 mod process;
+#[cfg(target_os = "android")]
+mod region;
 #[cfg(all(target_os = "android", feature = "sdk-app-group"))]
 mod shared;
 #[cfg(all(target_os = "android", feature = "sdk-transfers"))]

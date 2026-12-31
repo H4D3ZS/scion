@@ -964,7 +964,8 @@ fn flush_state_inner<'local>(env: &mut Env<'local>, state: &mut AndroidAppState)
         // builder on the successor of the runtime, which keeps the state of the app when it is only
         // the appearance that switched.
         let mut replaced = false;
-        if scion_layout::lifecycle::take_rebuild_request()
+        // The day and the region change without a viewport, and are asked about here.
+        if (scion_layout::lifecycle::take_rebuild_request() || state.runtime.needs_restyle())
             && let Some(builder) = builder_of(&state.entry)
         {
             // Collect what the mounted tree registered before the build below queues the next

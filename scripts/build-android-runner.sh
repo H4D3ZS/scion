@@ -40,6 +40,7 @@ SOURCES_SHA256="$(runner_sources_sha256)"
     "$RUNNER_DIR/src/dev/scion/runner/ScionTransfers.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionShared.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionStart.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionRegion.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionFiles.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionHost.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionCamera.java" \
