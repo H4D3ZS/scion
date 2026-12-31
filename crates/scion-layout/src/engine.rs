@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use scion_core::component::Extent;
-use scion_core::{Dimension, Frame, Insets, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
-use taffy::prelude::{AvailableSpace, Layout, Size as TaffySize, TaffyTree};
+use scion_core::{Frame, Insets, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
+use taffy::prelude::{AvailableSpace, Display, Layout, Size as TaffySize, TaffyTree};
 use taffy::{LayoutInput, LayoutOutput, RunMode, TraversePartialTree};
 
-use crate::give_way::{Fits, Given, Pressed, breaks_a_word, most_room, rows_over};
+use crate::give_way::{Asked, Given, Measured, is_as_wide, is_as_wide_a_style, most_room, stands_apart, word_of};
 use crate::hit::hit_test_frame;
 use crate::measure::TextMeasurer;
 use crate::snap::{snap_frame, snap_size};
@@ -46,15 +46,31 @@ pub struct LayoutEngine {
     last_measure_keys: FastMap<NodeId, u64>,
     /// The rows that gave way to keep their words whole. Empty on nearly every screen at the usual size of the type.
     pub(crate) rows: FastMap<NodeId, Given>,
-    /// A width in which every word of a text is known to be whole, so that nothing is measured to find out again.
-    whole_in: FastMap<NodeId, f32>,
-    /// The texts whose word is kept in a row that wraps, and which stand in another row besides: whether the word is one that
-    /// has to break wherever it stands.
-    pub(crate) nested: FastMap<NodeId, bool>,
-    /// Those of them that no longer keep their word, because it pushed its neighbour out.
+    /// The texts in a row that wraps which no longer keep their word, because it pushed its neighbour out.
     pub(crate) let_break: FastMap<NodeId, ()>,
+    /// What is known of the texts, so that nothing is measured to find out again.
+    pub(crate) measured: FastMap<NodeId, Measured>,
+    /// The texts that were asked for their narrowest width in a row that keeps words, and what they answered from.
+    pub(crate) asked: FastMap<NodeId, Asked>,
+    /// Those of them whose answer is out of date. Empty between two passes, and kept for its room.
+    pub(crate) moved: Vec<NodeId>,
+    /// The texts and buttons of the tree, by id.
+    pub(crate) texts: Vec<NodeId>,
+    /// Those that changed in this pass and stand in columns only, where no row hears of it.
+    pub(crate) apart: Vec<NodeId>,
+    /// Whether the app has a row that wraps.
+    pub(crate) some_row_wraps: bool,
     /// The window of the last pass, and the space it was given.
     last_window: Option<(Viewport, TaffySize<AvailableSpace>)>,
+}
+
+/// How much of a layout a change can move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Changed {
+    Nothing,
+    /// What lies further down, and as a rule no width but that of a text that stands in a column.
+    Heights,
+    Widths,
 }
 
 impl Default for LayoutEngine {
@@ -80,9 +96,13 @@ impl LayoutEngine {
             last_scale_factor: None,
             last_measure_keys: FastMap::default(),
             rows: FastMap::default(),
-            whole_in: FastMap::default(),
-            nested: FastMap::default(),
             let_break: FastMap::default(),
+            measured: FastMap::default(),
+            asked: FastMap::default(),
+            moved: Vec::new(),
+            texts: Vec::new(),
+            apart: Vec::new(),
+            some_row_wraps: false,
             last_window: None,
         }
     }
@@ -135,10 +155,10 @@ impl LayoutEngine {
         let _ = self.sync_changes(runtime);
     }
 
-    /// [`Self::sync`], and the nodes that have another style, content or children than before.
-    fn sync_changes(&mut self, runtime: &Runtime) -> Vec<NodeId> {
+    /// [`Self::sync`], and how much of the layout it can move.
+    fn sync_changes(&mut self, runtime: &Runtime) -> Changed {
         let viewport = runtime.viewport();
-        let mut changed = Vec::new();
+        let mut changed = Changed::Nothing;
 
         // 1. Remove any mirrored nodes that no longer exist in `scion-core`'s SlotMap.
         let stale_ids: Vec<NodeId> = self
@@ -150,7 +170,7 @@ impl LayoutEngine {
 
         for scion_id in stale_ids {
             if let Some(taffy_id) = self.scion_to_taffy.remove(&scion_id) {
-                changed.extend(self.taffy.parent(taffy_id).and_then(|parent| self.taffy_to_scion.get(&parent)));
+                changed = Changed::Widths;
                 self.taffy_to_scion.remove(&taffy_id);
                 let _ = self.taffy.remove(taffy_id);
             }
@@ -160,9 +180,9 @@ impl LayoutEngine {
             self.last_text_insets.remove(&scion_id);
             self.last_measure_keys.remove(&scion_id);
             self.rows.remove(&scion_id);
-            self.whole_in.remove(&scion_id);
-            self.nested.remove(&scion_id);
             self.let_break.remove(&scion_id);
+            self.measured.remove(&scion_id);
+            self.asked.remove(&scion_id);
         }
 
         // Collect live node IDs in deterministic order.
@@ -170,11 +190,18 @@ impl LayoutEngine {
         live_ids.sort_unstable();
 
         // 2. Insert new nodes and update styles on all live nodes.
+        self.texts.clear();
+        self.apart.clear();
+        self.some_row_wraps = false;
         for &scion_id in &live_ids {
             let Some(node) = runtime.get_node(scion_id) else {
                 continue;
             };
+            if matches!(node.kind, WidgetKind::Text | WidgetKind::Button) {
+                self.texts.push(scion_id);
+            }
             let style = taffy_style(runtime, node, &viewport, &self.rows);
+            self.some_row_wraps |= style.flex_wrap != taffy::FlexWrap::NoWrap && !self.rows.contains_key(&scion_id);
             let measure_key = measure_key(node, &viewport, runtime.font_generation());
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
                 // An unchanged style is not re-set, so taffy's caches keep every untouched subtree
@@ -184,21 +211,27 @@ impl LayoutEngine {
                 {
                     // Whether a text keeps its longest word hangs on the rows above it.
                     let other_rows = was.flex_wrap != style.flex_wrap || was.flex_direction != style.flex_direction;
+                    changed = changed.max(if is_as_wide_a_style(was, &style) { Changed::Heights } else { Changed::Widths });
                     let _ = self.taffy.set_style(taffy_id, style);
-                    changed.push(scion_id);
                     if other_rows {
                         self.ask_again_below(runtime, scion_id);
                     }
                 }
                 if self.last_measure_keys.insert(scion_id, measure_key) != Some(measure_key) {
                     let _ = self.taffy.mark_dirty(taffy_id);
-                    self.whole_in.remove(&scion_id);
-                    changed.push(scion_id);
+                    self.measured.remove(&scion_id);
+                    if matches!(node.kind, WidgetKind::Text | WidgetKind::Button) && stands_apart(runtime, node, &viewport) {
+                        self.apart.push(scion_id);
+                        changed = changed.max(Changed::Heights);
+                    } else {
+                        changed = Changed::Widths;
+                    }
                 }
             } else if let Ok(taffy_id) = self.taffy.new_leaf_with_context(style, scion_id) {
                 self.scion_to_taffy.insert(scion_id, taffy_id);
                 self.taffy_to_scion.insert(taffy_id, scion_id);
                 self.last_measure_keys.insert(scion_id, measure_key);
+                changed = Changed::Widths;
             }
         }
 
@@ -219,7 +252,9 @@ impl LayoutEngine {
             if !is_same {
                 let desired_children: Vec<taffy::NodeId> = desired().collect();
                 let _ = self.taffy.set_children(parent_taffy_id, &desired_children);
-                changed.push(scion_id);
+                changed = Changed::Widths;
+                // One that came from elsewhere stands in other rows here.
+                self.ask_again_below(runtime, scion_id);
             }
         }
         changed
@@ -255,10 +290,14 @@ impl LayoutEngine {
 
     /// Forgets what the text `id` answered about its widths.
     pub(crate) fn ask_again(&mut self, id: NodeId) {
-        self.nested.remove(&id);
         if let Some(&taffy_id) = self.scion_to_taffy.get(&id) {
             let _ = self.taffy.mark_dirty(taffy_id);
         }
+    }
+
+    /// Whether `id` takes no room at all.
+    pub(crate) fn is_out_of_flow(&self, id: NodeId) -> bool {
+        self.scion_to_taffy.get(&id).and_then(|&id| self.taffy.style(id).ok()).is_none_or(|style| style.display == Display::None)
     }
 
     pub(crate) fn taffy_layout(&self, id: NodeId) -> Option<&Layout> {
@@ -325,18 +364,31 @@ impl LayoutEngine {
         };
 
         let viewport = runtime.viewport();
-        let window = Some((viewport, available_space));
-        let resized = std::mem::replace(&mut self.last_window, window) != window;
-        self.release(runtime, &viewport, &changed, resized);
-        loop {
-            let pressed = self.lay_out(runtime, measurer, root_taffy_id, available_space, &viewport);
-            if self.give_way(runtime, &viewport, &pressed) {
-                continue;
+        let available = available_space.width.into_option();
+        let changed = match self.last_window.replace((viewport, available_space)) {
+            Some((was, space)) if is_as_wide(&was, &viewport) && space.width == available_space.width => {
+                let lower = was.height != viewport.height || space.height != available_space.height;
+                changed.max(if lower { Changed::Heights } else { Changed::Nothing })
             }
-            if !self.other_room() {
+            _ => Changed::Widths,
+        };
+        // Rows that gave way stay as they are only if every width they came from is still the same.
+        let mut widths = None;
+        if self.has_given_way() {
+            match changed {
+                Changed::Nothing => {}
+                Changed::Heights => widths = Some(self.widths_of_texts()),
+                Changed::Widths => self.start_again(runtime, &viewport),
+            }
+        }
+        self.ask_the_moved(runtime, &viewport, available);
+        loop {
+            self.lay_out(runtime, measurer, root_taffy_id, available_space, &viewport);
+            if widths.take().is_some_and(|were| were != self.widths_of_texts()) {
+                self.start_again(runtime, &viewport);
+            } else if !self.give_way(runtime, measurer, &viewport, available) {
                 break;
             }
-            self.release(runtime, &viewport, &[], true);
         }
 
         // The platform turns points into pixels when it applies an op, so at a new density even an
@@ -374,7 +426,7 @@ impl LayoutEngine {
         ops
     }
 
-    /// One pass of `taffy` over the tree as it is styled. Returns the texts and buttons in which a word breaks.
+    /// One pass of `taffy` over the tree as it is styled.
     fn lay_out(
         &mut self,
         runtime: &Runtime,
@@ -382,9 +434,8 @@ impl LayoutEngine {
         root: taffy::NodeId,
         available_space: TaffySize<AvailableSpace>,
         viewport: &Viewport,
-    ) -> Vec<Pressed> {
-        let mut pressed = Vec::new();
-        let Self { taffy, rows, whole_in, nested, let_break, .. } = self;
+    ) {
+        let Self { taffy, rows, measured: known, asked, let_break, .. } = self;
         let _ = taffy.compute_layout_with_measure(
             root,
             available_space,
@@ -426,14 +477,13 @@ impl LayoutEngine {
                     && keeps != KeepsWords::No
                     && !let_break.contains_key(&scion_id)
                 {
-                    let size = node.resolved_font_size(viewport) * font_scale;
-                    let text = node.text.as_deref().unwrap_or("");
-                    word = longest_word(measurer, text, size, node.text_style.weight, traits);
+                    word = word_of(known, measurer, node, viewport);
                     // A word that is wider than any place it could get breaks. In a row that wraps it still asks for a line
                     // of its own.
-                    let most = most_room(runtime, node, viewport, available_space.width.into_option()) - pad_h;
-                    let breaks = word > most;
-                    if breaks {
+                    let most = most_room(runtime, node, viewport, available_space.width.into_option());
+                    asked.insert(scion_id, Asked { keeps, most });
+                    let most = most - pad_h;
+                    if word > most {
                         word = if keeps == KeepsWords::InWrappingRow { most.max(0.0) } else { 0.0 };
                     }
                     // Room for one word must not come from a neighbour that a finger has to hit.
@@ -441,32 +491,21 @@ impl LayoutEngine {
                         word = word.max(FINGER - pad_h);
                     }
                     max_width = Some(word);
-                    if !rows_over(runtime, scion_id, viewport).is_empty() {
-                        nested.insert(scion_id, breaks);
-                    }
                 }
                 let measured = match node.kind {
                     WidgetKind::Text if traits.rich => {
-                        let spans = crate::rich::decode(node.text.as_deref().unwrap_or(""));
                         let scaled_font = node.resolved_font_size(viewport) * font_scale;
-                        measurer.measure_rich(
-                            &spans,
-                            scaled_font,
-                            node.text_style.weight,
-                            traits,
-                            max_width,
-                        )
+                        known.entry(scion_id).or_default().size(max_width, || {
+                            let spans = crate::rich::decode(node.text.as_deref().unwrap_or(""));
+                            measurer.measure_rich(&spans, scaled_font, node.text_style.weight, traits, max_width)
+                        })
                     }
                     WidgetKind::Text | WidgetKind::Button => {
                         let text = node.text.as_deref().unwrap_or("");
                         let scaled_font = node.resolved_font_size(viewport) * font_scale;
-                        measurer.measure_with_traits(
-                            text,
-                            scaled_font,
-                            node.text_style.weight,
-                            traits,
-                            max_width,
-                        )
+                        known.entry(scion_id).or_default().size(max_width, || {
+                            measurer.measure_with_traits(text, scaled_font, node.text_style.weight, traits, max_width)
+                        })
                     }
                     WidgetKind::TextInput => {
                         let traits = traits.for_input();
@@ -535,7 +574,7 @@ impl LayoutEngine {
 
                 // No word is wider than the line it stands in, so where that fits nothing has to be looked at.
                 if max_width.is_none() && matches!(node.kind, WidgetKind::Text | WidgetKind::Button) {
-                    whole_in.insert(scion_id, measured.0);
+                    known.entry(scion_id).or_default().whole_in = Some(measured.0);
                 }
 
                 let is_text_leaf = matches!(
@@ -550,27 +589,9 @@ impl LayoutEngine {
                 };
                 let width = layout_input.known_dimensions.width.unwrap_or(outer_w);
                 let height = layout_input.known_dimensions.height.unwrap_or(outer_h);
-                if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
-                    && layout_input.run_mode == RunMode::PerformLayout
-                    && whole_in.get(&scion_id).is_none_or(|enough| width - pad_h + 0.1 < *enough)
-                {
-                    let size = node.resolved_font_size(viewport) * font_scale;
-                    // A text of a width of its own has that width in every row.
-                    let own_width = matches!(node.resolved_layout(viewport).width, Dimension::Px(_));
-                    let may_give_way = || !own_width && !rows_over(runtime, scion_id, viewport).is_empty();
-                    let most = || most_room(runtime, node, viewport, available_space.width.into_option()) - pad_h;
-                    match breaks_a_word(measurer, node, size, traits, width - pad_h, may_give_way, most) {
-                        Fits::Yes => {
-                            whole_in.insert(scion_id, width - pad_h);
-                        }
-                        Fits::No => pressed.push((scion_id, width)),
-                        Fits::NotAsked => {}
-                    }
-                }
                 LayoutOutput::from_outer_size(TaffySize { width, height })
             },
         );
-        pressed
     }
 
     /// Deterministic screen-space hit-testing over the snapped layout tree.
@@ -769,7 +790,7 @@ impl LayoutEngine {
 }
 
 /// The width of the longest word of `text`, rounded up so that the word fits in it.
-fn longest_word(measurer: &mut dyn TextMeasurer, text: &str, size: f32, weight: u16, traits: crate::TextTraits) -> f32 {
+pub(crate) fn longest_word(measurer: &mut dyn TextMeasurer, text: &str, size: f32, weight: u16, traits: crate::TextTraits) -> f32 {
     let one_line = crate::TextTraits { max_lines: 1, rich: false, ..traits };
     let mut widest = |text: &str, size: f32, weight: u16| {
         let widths = crate::words::unbroken(text).map(|piece| measurer.measure_with_traits(piece, size, weight, one_line, None).0);
@@ -835,6 +856,8 @@ fn measure_key(node: &scion_core::UiNode, viewport: &scion_core::Viewport, font_
     node.placeholder.hash(&mut h);
     node.tag.hash(&mut h);
     node.min_lines.hash(&mut h);
+    // Not in the style, and says which rows may give way.
+    node.layout.never_wraps.hash(&mut h);
     node.resolved_font_size(viewport).to_bits().hash(&mut h);
     node.text_style.weight.hash(&mut h);
     node.text_style.font_family.hash(&mut h);
