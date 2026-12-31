@@ -31,8 +31,15 @@ struct App {
 
 fn screen<'a>(cx: &'a mut UiContext<'_>, tab: u32, made: &Made) -> NodeBuilder<'a> {
     let plain = cx.use_state(String::new());
-    let text = |cx: &mut UiContext<'_>| cx.use_state(String::new());
-    let secrets = [text(cx), text(cx), text(cx), text(cx), text(cx)];
+    // Each on a line of its own. Made by one line they would be rows of a loop, which are never written down, and this
+    // test would pass whatever became of the secrets.
+    let secrets = [
+        cx.use_state(String::new()),
+        cx.use_state(String::new()),
+        cx.use_state(String::new()),
+        cx.use_state(String::new()),
+        cx.use_state(String::new()),
+    ];
     let asks = cx.use_state(true);
     cx.restores(asks);
     made.borrow_mut().push((tab, Fields { plain, secrets, asks }));
@@ -146,4 +153,18 @@ fn live(seed: u64) -> u32 {
 fn no_life_of_an_app_writes_a_secret_down() {
     let plain: u32 = (1..=1500).map(live).sum();
     assert!(plain > 5_000, "only {plain} of the states had something in them, so this shows little");
+}
+
+/// The screen above is kept with its secrets left out. Were it not kept at all, the lives would show nothing.
+#[test]
+fn a_secret_costs_the_field_beside_it_nothing() {
+    let mut rt = Runtime::new();
+    let app = build(&mut rt, 1);
+    let fields = app.made.borrow()[0].1;
+    fields.plain.set("plain;".into());
+    let left = |rt: &Runtime| String::from_utf8_lossy(&rt.snapshot_state(|_| None).to_bytes()).into_owned();
+    assert!(left(&rt).contains("plain;"));
+    fields.secrets.iter().for_each(|secret| secret.set("s3cret".into()));
+    rt.flush_mutations();
+    assert!(left(&rt).contains("plain;") && !left(&rt).contains("s3cret"));
 }

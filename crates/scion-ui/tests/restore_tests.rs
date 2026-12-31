@@ -52,7 +52,7 @@ fn a_choice_is_what_was_chosen_and_not_its_number() {
 fn the_number_of_a_card_is_never_written_down() {
     let number = "4242424242424242";
     // A label over the field, and `.private()` on what `mount` gives back: that marked the box around it.
-    let ways: [fn(&mut UiContext<'_>) -> Field; 4] = [
+    let ways: [fn(&mut UiContext<'_>) -> Field; 5] = [
         |cx| {
             let field = Field::plain(cx, "");
             field.mount(cx, "Card", "", Theme::light()).private();
@@ -63,6 +63,8 @@ fn the_number_of_a_card_is_never_written_down() {
             field.mount(cx, "Card", "", Theme::light());
             field
         },
+        // Filled by a scan, on a step before the one that shows it.
+        |cx| Field::private(cx, Vec::new()),
         |cx| {
             let field = Field::plain(cx, "");
             field.mount_for(cx, TextContent::CardNumber, "Card", "", Theme::light());
