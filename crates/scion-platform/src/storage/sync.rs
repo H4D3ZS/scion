@@ -8,7 +8,8 @@
 //!   and the note that it has to be sent then reach the disk together or not at all, and both are
 //!   there after a crash.
 //! - **Send with a loop**, when the app opens, after a change, when the network is back, and from a background
-//!   task. Save after every step.
+//!   task. Save **before you send** and after the answer: a change that went out and was never answered may have been
+//!   made, and only what is on the disk remembers it after a crash.
 //!
 //! ```
 //! # use scion_core::Failure;
@@ -36,9 +37,10 @@
 //!
 //! let run = lists.begin_run();
 //! while let Some(entry) = lists.next(run) {
+//!     // save the document here
 //!     let answer = send(&entry); // POST with `Idempotency-Key: entry.key`
 //!     lists.settle(run, &entry, answer);
-//!     // save the document here
+//!     // and here
 //! }
 //! assert_eq!(lists.waiting(), 0);
 //! ```
@@ -122,6 +124,12 @@ pub enum Held {
     Conflict,
     /// The server failed on it [`MAX_REFUSALS`] times; the text is from the last time.
     GaveUp(String),
+    /// **It was done, as it was first sent**, and the user has corrected it since. This is no [`Self::Conflict`]: nobody
+    /// else was there, and something has happened. The server gives no versions, so it cannot be told that the correction
+    /// is the same change: a payment that is sent again is paid again. Say both halves, from [`Entry::made`] and
+    /// [`Entry::change`]: "20 was paid. Your change to 25 was not made." [`Replica::retry`] sends the correction on top,
+    /// [`Replica::discard`] leaves it at what was done.
+    Made,
 }
 
 /// One change on its way to the server.
@@ -142,12 +150,28 @@ pub struct Entry<C> {
     pub made_at_ms: u64,
     /// Why it waits for the user, if it does.
     pub held: Option<Held>,
+    /// What the server has already done, while it is held as [`Held::Made`].
+    pub made: Option<C>,
     revision: u32,
     tries: u32,
     refusals: u32,
+    /// What went out and has no certain answer yet.
+    sent: Option<Sent<C>>,
     /// The run that has tried it already.
     #[serde(skip)]
     tried_in: u64,
+}
+
+/// A change as it went out. The server may have made it, so whatever the user makes of it since, this goes out first, with
+/// the same key, until there is an answer: then it was made once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Sent<C> {
+    key: String,
+    record: String,
+    change: C,
+    based_on: Option<String>,
+    /// It went out before this try, and nobody knows what came of that.
+    is_unsure: bool,
 }
 
 /// What [`Replica::settle`] did.
@@ -187,10 +211,14 @@ enum Slot<C> {
 }
 
 impl<C> Slot<C> {
-    fn record(&self) -> Option<&str> {
+    /// The records it is about: its own, and the one it was sent for before the user corrected that.
+    fn records(&self) -> Vec<&str> {
         match self {
-            Self::Entry(entry) => Some(&entry.record),
-            Self::Damaged(value) => value.get("record")?.as_str(),
+            Self::Entry(entry) => {
+                let sent = entry.sent.as_ref().map(|sent| sent.record.as_str());
+                sent.into_iter().filter(|record| *record != entry.record).chain([entry.record.as_str()]).collect()
+            }
+            Self::Damaged(value) => value.get("record").and_then(Value::as_str).into_iter().collect(),
         }
     }
 }
@@ -257,9 +285,11 @@ impl<C: Change> Replica<C> {
             change,
             made_at_ms: now_ms,
             held: None,
+            made: None,
             revision: 0,
             tries: 0,
             refusals: 0,
+            sent: None,
             tried_in: 0,
         }));
         number
@@ -301,23 +331,50 @@ impl<C: Change> Replica<C> {
 
     /// The next change to send in `run`, or `None` when it is over. Those tried least often come first, so one
     /// that never gets an answer cannot keep the others from going out.
+    ///
+    /// **Save before you send it.** From here on it may have been made, and one that was corrected since goes out as it
+    /// was first, until the server has said what became of that.
     #[must_use]
-    pub fn next(&self, run: Run) -> Option<Entry<C>> {
+    pub fn next(&mut self, run: Run) -> Option<Entry<C>> {
         if run.0 != self.run || self.stopped {
             return None;
         }
         // Behind the first of its record, whatever is wrong with that one.
         let mut seen = BTreeSet::new();
-        let first_of_record = |slot: &&Slot<C>| slot.record().is_none_or(|record| seen.insert(record.to_owned()));
-        self.queue
+        let first_of_record = |slot: &&Slot<C>| {
+            let records = slot.records();
+            let is_first = records.iter().all(|record| !seen.contains(*record));
+            seen.extend(records.into_iter().map(str::to_owned));
+            is_first
+        };
+        let number = self
+            .queue
             .iter()
             .filter(first_of_record)
             .filter_map(|slot| match slot {
                 Slot::Entry(entry) => (entry.held.is_none() && entry.tried_in != run.0).then_some(entry),
                 Slot::Damaged(_) => None,
             })
-            .min_by_key(|entry| (entry.tries, entry.number))
-            .cloned()
+            .min_by_key(|entry| (entry.tries, entry.number))?
+            .number;
+        let entry = self.queue.iter_mut().find_map(|slot| match slot {
+            Slot::Entry(entry) if entry.number == number => Some(entry),
+            _ => None,
+        })?;
+        let sent = match entry.sent.take() {
+            // It went out before and has no answer.
+            Some(sent) => Sent { is_unsure: true, ..sent },
+            None => Sent {
+                key: entry.key.clone(),
+                record: entry.record.clone(),
+                change: entry.change.clone(),
+                based_on: entry.based_on.clone(),
+                is_unsure: false,
+            },
+        };
+        entry.sent = Some(sent.clone());
+        let Sent { key, record, change, based_on, .. } = sent;
+        Some(Entry { key, record, change, based_on, ..entry.clone() })
     }
 
     /// Takes the server's answer to `sent`, the entry as [`Self::next`] gave it. Save afterwards: until then a crash
@@ -335,17 +392,23 @@ impl<C: Change> Replica<C> {
         }
         match answer {
             Ok(Reply::Done { version }) => {
-                let record = entry.record.clone();
+                entry.sent = None;
+                let record = sent.record.clone();
                 // A refresh that came since the change was made has another version of the record. The server took the
                 // change before that, and this is the answer it remembers: what the refresh brought is newer.
                 let is_old_news = self.versions.get(&record) != sent.based_on.as_ref();
                 if !is_old_news {
                     sent.change.apply(&mut self.base);
                 }
-                if is_corrected {
-                    entry.based_on.clone_from(&version);
-                } else {
+                let is_same_record = entry.record == record;
+                if !is_corrected {
                     self.queue.remove(at);
+                } else if is_same_record {
+                    entry.based_on.clone_from(&version);
+                    if version.is_none() {
+                        entry.held = Some(Held::Made);
+                        entry.made = Some(sent.change.clone());
+                    }
                 }
                 // What the user changed next, they changed on top of this. An entry based on anything else has
                 // not seen the record as it is, and has to meet its own conflict.
@@ -358,12 +421,25 @@ impl<C: Change> Replica<C> {
                         later.based_on.clone_from(&version);
                     }
                 }
+                let version_is_missing = version.is_none();
                 if !is_old_news {
                     self.remember(record, version);
                 }
-                if is_corrected { Settled::Corrected } else { Settled::Synced }
+                match (is_corrected, is_same_record && version_is_missing) {
+                    (false, _) => Settled::Synced,
+                    (true, true) => Settled::Held(Held::Made),
+                    (true, false) => Settled::Corrected,
+                }
+            }
+            // It was not made, so what the user made of it since is all there is to send.
+            Ok(Reply::Conflict { theirs, version }) if entry.record != sent.record => {
+                entry.sent = None;
+                sent.change.adopt(&theirs, &mut self.base);
+                self.remember(sent.record.clone(), version);
+                Settled::Corrected
             }
             Ok(Reply::Conflict { theirs, version }) => {
+                entry.sent = None;
                 entry.change.adopt(&theirs, &mut self.base);
                 let record = entry.record.clone();
                 let settled = match entry.change.on_conflict(&theirs) {
@@ -393,8 +469,12 @@ impl<C: Change> Replica<C> {
                 settled
             }
             // What was refused is not what the user wants any more.
-            Ok(Reply::Refused(_)) if is_corrected => Settled::Corrected,
+            Ok(Reply::Refused(_)) if is_corrected => {
+                entry.sent = None;
+                Settled::Corrected
+            }
             Ok(Reply::Refused(why)) => {
+                entry.sent = None;
                 entry.held = Some(Held::Refused(why.clone()));
                 Settled::Held(Held::Refused(why))
             }
@@ -402,11 +482,13 @@ impl<C: Change> Replica<C> {
                 match &failure {
                     Failure::Failed(why) => {
                         entry.tries += 1;
+                        entry.is_unsure();
                         if let Some(held) = entry.refused(why.clone()) {
                             return Settled::Held(held);
                         }
                     }
                     Failure::Unsupported(why) => {
+                        entry.sent = None;
                         let held = Held::Refused(why.clone());
                         entry.held = Some(held.clone());
                         return Settled::Held(held);
@@ -414,9 +496,14 @@ impl<C: Change> Replica<C> {
                     // Nobody answered, or nobody will before something is done: the others would fare the same.
                     Failure::Inconclusive(_) => {
                         entry.tries += 1;
+                        entry.is_unsure();
                         self.stopped |= run.0 == self.run;
                     }
-                    Failure::NotExecuted(_) | Failure::Blocked(_) => self.stopped |= run.0 == self.run,
+                    // It did not go out this time.
+                    Failure::NotExecuted(_) | Failure::Blocked(_) => {
+                        entry.sent.take_if(|sent| !sent.is_unsure);
+                        self.stopped |= run.0 == self.run;
+                    }
                 }
                 Settled::Waiting(failure)
             }
@@ -483,10 +570,16 @@ impl<C: Change> Replica<C> {
         self.with_entry(number, |entry, _| entry.release())
     }
 
-    /// Sends `change` in the place of the one with this number.
+    /// Sends `change` in the place of the one with this number, on whatever record it is about. When that one went out
+    /// already and was not answered, it goes out once more as it was, so that it is made once, and this one after it.
     pub fn amend(&mut self, number: u64, change: C) -> bool {
         self.decided(number);
+        let record = change.record();
+        let version = self.versions.get(&record).cloned();
         self.with_entry(number, |entry, device| {
+            if entry.record != record {
+                (entry.record, entry.based_on) = (record, version);
+            }
             entry.replace(device, change);
             entry.release();
         })
@@ -550,8 +643,16 @@ impl<C: Change> Entry<C> {
         self.change = change;
     }
 
+    /// It went out, and nobody can say what came of it.
+    fn is_unsure(&mut self) {
+        if let Some(sent) = &mut self.sent {
+            sent.is_unsure = true;
+        }
+    }
+
     fn release(&mut self) {
         self.held = None;
+        self.made = None;
         self.refusals = 0;
         self.tried_in = 0;
     }

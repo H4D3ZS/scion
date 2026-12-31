@@ -137,7 +137,7 @@ fn sync(rt: &mut Runtime, api: &Client, replica: &Rc<RefCell<Replica<Name>>>) ->
     rt.spawn_local(async move {
         let run = replica.borrow_mut().begin_run();
         loop {
-            let Some(entry) = replica.borrow().next(run) else { break };
+            let Some(entry) = replica.borrow_mut().next(run) else { break };
             let answer = send(api.clone(), entry.clone()).await;
             let result = replica.borrow_mut().settle(run, &entry, answer);
             settled.update(|v| v.push(result));

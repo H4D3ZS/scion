@@ -411,3 +411,67 @@ fn a_repeated_answer_does_not_take_the_screen_back() {
     assert_eq!(sync(&mut server, &mut replica), [Settled::Synced]);
     assert_eq!((replica.waiting(), replica.view()[&1].amount), (0, 77), "20 is older than what the refresh brought");
 }
+
+/// A server of payments gives no versions. 20 was paid and the answer was lost; the user makes it 25.
+#[test]
+fn a_payment_that_was_made_is_not_made_again_for_a_correction() {
+    let mut replica = Replica::<Edit>::new("phone", BTreeMap::new());
+    let mut paid = BTreeMap::<String, i64>::new();
+    let mut pay = |entry: &Entry<Edit>| {
+        let Edit::Amount { amount, .. } = entry.change else { panic!("no payment") };
+        paid.entry(entry.key.clone()).or_insert(amount);
+        Ok(Reply::Done { version: None })
+    };
+    let amount = |amount| Edit::Amount { id: 9, amount };
+    let number = replica.change(amount(20), NOW);
+    let run = replica.begin_run();
+    let sent = replica.next(run).unwrap();
+    let _lost = pay(&sent);
+    replica.settle(run, &sent, Err(Failure::Inconclusive("no answer".into())));
+    assert!(replica.amend(number, amount(25)));
+
+    // It goes out once more as it was, with the key that the server knows, and the correction waits for the user.
+    let run = replica.begin_run();
+    let again = replica.next(run).unwrap();
+    assert_eq!((&again.key, &again.change), (&sent.key, &amount(20)));
+    let answer = pay(&again);
+    assert_eq!(replica.settle(run, &again, answer), Settled::Held(Held::Made));
+    assert!(replica.next(run).is_none());
+    let held = replica.held().next().expect("it waits for the user").clone();
+    assert_eq!((held.held, held.made, held.change), (Some(Held::Made), Some(amount(20)), amount(25)), "both halves can be said");
+
+    // Only the user can say that it is to be paid on top.
+    assert!(replica.retry(number));
+    let run = replica.begin_run();
+    let on_top = replica.next(run).unwrap();
+    assert!(on_top.made.is_none() && on_top.key != sent.key);
+    let answer = pay(&on_top);
+    assert_eq!(replica.settle(run, &on_top, answer), Settled::Synced);
+    assert_eq!(paid.into_values().sum::<i64>(), 45);
+}
+
+/// The app is ended after it has sent, and before it has an answer. What it saved before it sent says so.
+#[test]
+fn a_change_that_went_out_before_a_crash_is_known_to_have_gone_out() {
+    let (mut server, mut replica) = pair();
+    let number = replica.change(Edit::Amount { id: 1, amount: 20 }, NOW);
+    let run = replica.begin_run();
+    let sent = replica.next(run).unwrap();
+    let mut replica = killed(replica);
+    let _lost = server.take(&sent);
+    assert!(replica.amend(number, Edit::Amount { id: 1, amount: 99 }));
+    assert_eq!(sync(&mut server, &mut replica), [Settled::Corrected, Settled::Synced]);
+    assert_eq!(server.rows[&1].0.amount, 99);
+}
+
+#[test]
+fn a_correction_may_be_about_another_record() {
+    let (mut server, mut replica) = pair();
+    server.put(2, row(5, "food"));
+    server.put(2, row(6, "food"));
+    refresh(&server, &mut replica);
+    let number = replica.change(Edit::Amount { id: 1, amount: 20 }, NOW);
+    assert!(replica.amend(number, Edit::Amount { id: 2, amount: 20 }));
+    assert_eq!(sync(&mut server, &mut replica), [Settled::Synced]);
+    assert_eq!((server.rows[&1].0.amount, server.rows[&2].0.amount), (100, 20));
+}
