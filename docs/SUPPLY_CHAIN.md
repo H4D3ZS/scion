@@ -1,7 +1,9 @@
 # What a command loads, and what holds it
 
-> **31 December 2026.** Three independent readings looked for ways around this page. What the third one found is corrected, and nobody but the author
-> has checked that yet: a fourth reader is asked whether the promise below is true. Until then take it for what is meant.
+> **31 December 2026.** A fourth independent reading asked whether every sentence here is true. What Scion fetches is held, as the first table
+> says. What this page says about **files of the app's own repository** is a help for whoever reads a pull request, and no protection from somebody
+> who hides something: a path written as a template, a name in upper case or a submodule gets around it today. That, and five sentences that say a
+> little too much, are being corrected.
 
 **The promise.** What Scion fetches for a build is held to a checksum that somebody has committed to a repository: crates, Swift packages,
 Maven libraries, Gradle and its plugins. So are the Android platforms, the build tools and, on a Mac, the NDK, which you install. The first
