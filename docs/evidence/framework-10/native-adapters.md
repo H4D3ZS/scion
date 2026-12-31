@@ -70,7 +70,11 @@ Read, before a device had run the Java halves. Each of these took something of t
 | The id of an event that repeats is that of the series: on Android all of its dates went, on iOS the first, whichever was meant | **unsupported** (`repeats`), on both, also for one date that was changed by itself |
 | On Android an event of an account was deleted twice with success, and an id that is none was **inconclusive** | **failed** (`not_found`) |
 
-State: compiled, and *not executed* on a phone, a Simulator or an emulator since. The script plants the first and the third and compares every row.
+On the Simulator (iPhone 17 Pro, iOS 26.3), 31 December, permission given: with a person of the same name and number there first, two were found,
+the new one was deleted, and the next start found the first again. A weekly event of a subscribed calendar was **unsupported** (`repeats`), an
+event of the app's own was deleted, and deleted again: **failed** (`not_found`). *Not executed:* cards of one person from several accounts, a date
+that was changed by itself, every Java half, and any phone. `scripts/android-plugins.sh` plants the first and the third on an emulator and
+compares every row.
 
 ## What running them found
 
