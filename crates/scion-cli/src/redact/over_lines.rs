@@ -798,10 +798,16 @@ mod tests {
         assert_eq!(mask_file(".env", "TOKEN=\nUSER=ada\n", &[]), "TOKEN=\nUSER=[REDACTED]");
     }
 
-    /// Each element used to look for the end of the next one, to the end of the file.
+    /// Each element used to look for the end of the next one, to the end of the file: eight times the text took sixty-four
+    /// times as long. Compared with itself, because a number of seconds says more about what else the machine does.
     #[test]
     fn a_long_file_takes_a_short_time() {
-        let started = std::time::Instant::now();
+        let read = |path: &str, text: &str| {
+            let started = std::time::Instant::now();
+            assert!(super::find(&FileKind::of(path), text).is_empty(), "{path}");
+            assert!(!mask_file(path, text, &[]).is_empty(), "{path}");
+            started.elapsed()
+        };
         for (path, one) in [
             ("a.xml", "<row a='1' b=\"2\"/>\n"),
             ("a.xml", "<a b=\"<"),
@@ -814,16 +820,24 @@ mod tests {
             // A list that nobody closes.
             ("a.rs", "password=[\n"),
         ] {
-            let text = one.repeat(1_000_000 / one.len());
-            assert!(super::find(&FileKind::of(path), &text).is_empty(), "{path}");
-            assert!(!mask_file(path, &text, &[]).is_empty(), "{path}");
+            let long = one.repeat(1_000_000 / one.len());
+            let short = &long[..one.len() * (125_000 / one.len())];
+            // The quickest of some tries: what else runs on the machine can only make one slower.
+            let quickest = |text: &str, tries: usize| (0..tries).map(|_| read(path, text)).min().unwrap().as_secs_f64();
+            let judged = |tries: usize| {
+                let (whole, eighth) = (quickest(&long, tries), quickest(short, tries).max(1e-4));
+                (whole < 10.0 && whole < 24.0 * eighth, format!("{whole:.2} s for 1 MB and {eighth:.3} s for an eighth of it"))
+            };
+            let (mut good, mut took) = judged(1);
+            if !good {
+                (good, took) = judged(3);
+            }
+            assert!(good, "{path} {one:?}: {took}");
         }
         // A line as long as is shown, with a value at every step.
         let long = "token:\"hunter2\",".repeat(3_000);
         masked("a.js", &long);
         assert!(!mask_file("a.js", &long.repeat(20), &[]).contains("hunter2"));
-        let took = started.elapsed();
-        assert!(took.as_secs() < 30, "{took:?} for eight files of 1 MB");
     }
 
     #[test]
