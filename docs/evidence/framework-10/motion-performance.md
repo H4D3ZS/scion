@@ -75,7 +75,9 @@ A reader who did not know this text found six critical faults and four major one
 
 - the swipe back from the edge did nothing in any Scion app when a tool made it. UIKit's screen edge recognizer had been used; it is an ordinary pan now that takes only a finger at the edge. Whether the old one heard a real finger is *inconclusive*;
 - a picture that was turned and made small again stood 25 points beside the middle;
-- in a card that changes its proportions the picture was drawn over the title. It is cropped to its place now; that correction is *compiled* and tested in the engine, and was not looked at again when this was written.
+- in a card that changes its proportions the picture was drawn over the title. It is cropped to its place now.
+
+All four were looked at again after the correction, and are right.
 
 Seen twice and not again in eight tries: the very first tap after an app was installed did nothing. *Inconclusive*.
 
@@ -124,10 +126,11 @@ The release package of hello-lippie for Android is 1.0 MB, and exports every ent
 
 The first time a picture grew from a card into its page, the page was brown for about a second, until the large picture was decoded. Now the one that is there is shown until the sharp one has come, which is decoded when the card is touched. In Travel no frame of the recording is without the photograph (**simulator**).
 
-`hero::push(router, card, route)` has the page grow out of the card. A finger from the edge takes it back as a card: what was under the finger stays under it, the screen beneath is seen, and letting go lays it on the card at the speed it had. Seen in Travel and in the gestures app: opening, closing with the button, closing with the finger. A finger that gives up showed two faults, a page that vanished for a frame and a screen beneath that went at once; both are corrected, and that was not looked at again when this was written. On Android it is *compiled*, its arithmetic is held against Rust's in a JVM test, and the system's back gesture now also shows the screen beneath, which was invisible for every page. `scripts/android-gestures.sh` goes through all of it on an emulator: *not executed*.
+`hero::push(router, card, route)` has the page grow out of the card. A finger from the edge takes it back as a card: what was under the finger stays under it, the screen beneath is seen, and letting go lays it on the card at the speed it had. Seen in Travel and in the gestures app: opening, closing with the button, closing with the finger. A finger that gives up showed two faults, a page that vanished for a frame and a screen beneath that went at once. Both are corrected, and it was seen again: the page is whole all the way back, and the screen beneath stays until it is there. On Android it is *compiled*, its arithmetic is held against Rust's in a JVM test, and the system's back gesture now also shows the screen beneath, which was invisible for every page. `scripts/android-gestures.sh` goes through all of it on an emulator: *not executed*.
 
 ## 7. Open
 
+- a card that *closes* to other proportions shows a closer part of its picture at the start, and is right at the end: the small layout holds only a strip of the photograph, and the engine does not know the photograph's own proportions. Opening is right;
 - no frame rate was measured: no phone is here;
 - the title of the screen beneath fades for a moment while the finger takes a page back in Travel;
 - in a browser a picture in a growing card is not cropped, and a page does not come out of its card;
