@@ -71,7 +71,8 @@ above has any part of them. Each is corrected and has a test. (Seen to fail firs
 - `Runtime::enter_text` for the box around a field goes to the field. The `test_id` of a form field or a search bar is on the box, and the text
   went nowhere: three of the twenty tests failed by it.
 - The title of `ProductCard` takes taps and was 20 points high. `scion verify` found 46 of these in the Explore tab that `scion new`
-  writes, once the routes were declared. It does not declare them, so nobody had been told. The card is taller now.
+  writes, once the routes were declared. The template did not declare them then, so nobody had been told. The card is taller now. The workstream *architecture*
+  found the same defect independently on the same day.
 
 ## What ran
 
@@ -88,8 +89,9 @@ mode; `browser::open` takes options; `Failure` is not `Display`, which nothing s
 
 ## Still open
 
-- **A scaffolded app declares no routes,** so `scion verify` looks at its first screen only. With `Route::every_route` in the template the 46 findings would have been
-  seen on the first day.
+- **When the twenty tasks were measured, a scaffolded app declared no routes,** so `scion verify` looked at its first screen only, and the 46 findings in the
+  Explore tab stayed hidden. Since the commit "fix(new): a new app tells `scion verify` of every screen it has" it declares the tabs it is born with. The
+  measurement was not repeated against that template: no figure here describes it, before or after.
 - **`scion api show format_cents`** and `ErrorState` lead nowhere useful. There is no function for money in the API; `AGENTS.md` has the line.
 - **Signing in is the dearest task** (`count.py sign-in`): no recipe has the form, the gate and the safe place for the token together.
 - `scion docs --task` lists names that share a word with the task and nothing else: `ProductDetail` for "product".
