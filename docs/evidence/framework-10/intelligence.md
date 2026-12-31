@@ -12,6 +12,8 @@ script. `benchmarks/context/README.md` says what is counted and what the numbers
 | Commands | 205 | 135 |
 | Failures: untrue answers, dead ends, facts that no tool gives | 14 | 2 |
 
+The twenty tasks are Scion's own, not an outside benchmark.
+
 What a coding assistant spends on the same tasks, in tokens, money, failed builds and repairs: **not executed**. No inference server is
 available. Fewer bytes are no proof of fewer mistakes.
 
@@ -59,12 +61,11 @@ Every task needs fewer bytes and fewer reads. `feature`, `settings` and `brand` 
 | 5 | 4 | `scion add` and `scion plugin add` left lines for `Cargo.toml` to be written by hand, or wrote them where no screen is | Both write them where every crate of the app can take them |
 | 6 | 2 | `ToastQueue::mount` is not there, and the answer was five other types that have a `mount` | What the type has, and the functions that take it |
 
-## Changes that the counter does not see
+## Defects found on the way, counted nowhere
 
-It counts what is read and asked, not what has to be edited or what fails later. These were kept because each corrects a defect that was met in
-the twenty tasks and has a test now; none is part of the numbers above. (Seen to fail first: the text for a box, in three finished tasks, and the
-card, in `scion verify`. The tests for `Cargo.toml` were written with the correction and not run without it.)
-
+The four numbers above are the cost of context: what is read and asked. These three are defects that the twenty tasks exposed, and no number
+above has any part of them. Each is corrected and has a test. (Seen to fail first: the text for a box, in three finished tasks, and the card, in
+`scion verify`. The tests for `Cargo.toml` were written with the correction and not run without it.)
 
 - `scion add` and `scion plugin add` write the lines of `Cargo.toml` (row 5).
 - `Runtime::enter_text` for the box around a field goes to the field. The `test_id` of a form field or a search bar is on the box, and the text
