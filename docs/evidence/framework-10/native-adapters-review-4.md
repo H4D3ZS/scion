@@ -45,3 +45,25 @@ A `Cargo.lock` without its checksum lines. A `target-dir` or `build-dir` with a 
 
 ## Not looked at
 A real Gradle, Swift package, Tart or signed store build, and any phone. The NDK's digest. Linux and Windows. `ota publish`, where the key is checked.
+
+## The page read once more against the code, 1 January 2027
+
+By the author of both, sentence by sentence, after the corrections above. The code did not change. These sentences did, because they said more
+than it does:
+
+| The page said | The code |
+|---|---|
+| The patch that `scion ota publish` compares with is held to your Ed25519 key | it reads the version in the channel's manifest and no signature (`ota.rs`, `require_upgrade`). Whoever writes to the channel can stop a publication, and cannot change one. The row is in the second table now |
+| Rust is compared in every `scion ship` | `rustc` is asked. A `cargo` that rustup did not install, such as a fork in its place, is not compared, and the report does not say so |
+| Crates that a feature brings are compared before a build | in `dev`, `deploy`, `web` and `bench`, and not in the tests that `scion knowledge` runs with `--features` |
+| A SHA-256 over the files of Scion | over `crates/`, `plugins/`, `templates/`, `Cargo.toml`, `Cargo.lock` and `scion.lock` of its checkout |
+| Every command looks at the repository before it starts a Cargo | once, when the command starts. `scion dev` and `scion mcp` run for hours |
+| Another compiler, linker or flag is named | by the commands that build, and other keys that can start a program, such as a credential provider, by none |
+| `scion plugin lock` shows commits and dates | commits for Swift packages, dates for Maven libraries |
+| `scion lock` shows who published a crate | for up to 25 new ones, and when crates.io answers |
+| Every file of an SDK package is compared | but `package.xml`, which `sdkmanager` writes |
+| The second table has what you install yourself | without Tart, and without Node for the website |
+| The crates are held by the app's `Cargo.lock` | what `scion dev` and `scion verify` add is held by Scion's |
+
+Two of these could be better in the code, and nothing that ships depends on it: the report could name a `cargo` from elsewhere, and
+`scion ota publish` could refuse a manifest that your key did not sign.
