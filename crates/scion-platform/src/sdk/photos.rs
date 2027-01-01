@@ -2,6 +2,10 @@
 //! `ACTION_GET_CONTENT`). Selection is asynchronous: picked items (or an empty
 //! cancel / error) arrive via a one-shot callback. Neither picker needs
 //! a library permission.
+//!
+//! **The files are the app's** ([`sdk::taken`](super::taken)): copy what you want to keep, and delete a file once you have used it. A
+//! sign-out deletes them. An app without accounts never signs anybody out, so nothing of Scion's ever deletes them there, and
+//! only the system does when it needs room.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -81,6 +85,10 @@ pub fn install(provider: impl PhotoPicker + 'static) {
 
 /// Presents the photo picker. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn pick(options: PhotoPickerOptions, callback: PhotosPickCallback) {
+    let asked = super::taken::Asked::now();
+    let callback: PhotosPickCallback = Box::new(move |answer| {
+        callback(asked.answer(answer, |items: &Vec<PickedMedia>| items.iter().map(|item| item.path.clone()).collect()));
+    });
     match backend() {
         Some(p) => p.pick(&options, callback),
         None => callback(Err(SdkError::Unavailable("no photo picker backend installed".into()))),

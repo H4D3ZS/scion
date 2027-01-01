@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use scion_core::Failure;
+
 pub use super::SdkError;
 
 /// An opaque handle to a playing sound.
@@ -58,8 +60,9 @@ fn next_id() -> SoundId {
     SoundId(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Installs the native audio backend (host only).
+/// Installs the native audio backend, and has a sign-out end what it records (host only).
 pub fn install(provider: impl AudioBackend + 'static) {
+    scion_core::forgets(PART, forget);
     *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(provider));
 }
 
@@ -108,7 +111,19 @@ pub fn set_volume(id: SoundId, volume: f32) {
     }
 }
 
-/// Starts recording microphone audio to `path`.
+/// What a sign-out calls it.
+const PART: &str = "the microphone";
+
+/// Ends the recording of somebody who has signed out. Its file stays: the app has said where it is, so it is the app's to
+/// delete, in a part of its own ([`scion_core::forgets`]).
+fn forget() -> Result<(), Failure> {
+    if !is_recording() {
+        return Ok(());
+    }
+    stop_recording().map(|_| ()).map_err(|e| Failure::Failed(format!("it still records: {e}")))
+}
+
+/// Starts recording microphone audio to `path`. A sign-out ends it, and leaves the file.
 ///
 /// # Errors
 /// [`SdkError::Unavailable`] without a backend, else the backend's error.

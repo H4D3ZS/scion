@@ -19,6 +19,7 @@ use scion_platform::sdk::camera::{
     CameraController, CameraFacing, CaptureCallback, CapturedMedia, SdkError, CAMERA_PREVIEW_SLOT,
     QR_SCANNER_SLOT,
 };
+use scion_platform::sdk::taken;
 
 use crate::embed::{PlatformViewHandlers, register_platform_view_with};
 
@@ -347,8 +348,10 @@ define_class!(
                     cb(Err(SdkError::Failed("no photo data".into())));
                     return;
                 }
-                let path = scion_platform::sdk::filesystem::cache_dir()
-                    .join(format!("scion-photo-{}.jpg", unique_suffix()));
+                let path = match taken::place("photo.jpg") {
+                    Ok(path) => path,
+                    Err(error) => return cb(Err(SdkError::Failed(format!("no place for the photo: {error}")))),
+                };
                 let path_ns = NSString::from_str(&path.to_string_lossy());
                 let wrote: bool = msg_send![data, writeToFile: &*path_ns, atomically: true];
                 if wrote {
@@ -370,41 +373,35 @@ define_class!(
 
     impl ScionMovieDelegate {
         #[unsafe(method(captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:))]
-        fn did_finish_movie(&self, _output: *mut AnyObject, url: *mut AnyObject, _conns: *mut AnyObject, error: *mut NSError) {
-            let cb = {
+        fn did_finish_movie(&self, _output: *mut AnyObject, _url: *mut AnyObject, _conns: *mut AnyObject, error: *mut NSError) {
+            let (path, cb) = {
                 // Under the session lock, so a `stop_recording` either sees the recording and is
                 // answered here, or sees none.
                 let mut st = session_state().lock().unwrap_or_else(PoisonError::into_inner);
-                st.recording_path = None;
-                movie_pending().lock().unwrap_or_else(PoisonError::into_inner).take()
+                (st.recording_path.take(), movie_pending().lock().unwrap_or_else(PoisonError::into_inner).take())
             };
             sync_running();
-            let Some(cb) = cb else { return };
-            // SAFETY: `url` is the finished movie file URL.
-            unsafe {
-                if !error.is_null() {
-                    let desc: Retained<NSString> = msg_send![error, localizedDescription];
-                    cb(Err(SdkError::Failed(desc.to_string())));
-                    return;
+            // SAFETY: an NSError that is not null has a description.
+            let failed = (!error.is_null()).then(|| unsafe {
+                let desc: Retained<NSString> = msg_send![error, localizedDescription];
+                desc.to_string()
+            });
+            let answer = match (path, failed) {
+                (Some(path), None) if cb.is_some() => Ok(CapturedMedia { path, width: 0, height: 0 }),
+                (path, failed) => {
+                    // Nobody is told of this file, so nobody else can delete it.
+                    if let Some(path) = path {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    Err(SdkError::Failed(failed.unwrap_or_else(|| "no movie output path".into())))
                 }
-                let path_ns: *mut NSString = if url.is_null() { std::ptr::null_mut() } else { msg_send![url, path] };
-                if path_ns.is_null() {
-                    cb(Err(SdkError::Failed("no movie output path".into())));
-                    return;
-                }
-                let path = std::path::PathBuf::from((*path_ns).to_string());
-                cb(Ok(CapturedMedia { path, width: 0, height: 0 }));
+            };
+            if let Some(cb) = cb {
+                cb(answer);
             }
         }
     }
 );
-
-fn unique_suffix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-}
 
 // ---------------------------------------------------------------------------------------------
 // Preview PlatformView (AVCaptureVideoPreviewLayer-backed UIView)
@@ -522,8 +519,7 @@ impl CameraController for IosCamera {
         let Some(output) = output else {
             return Err(SdkError::Unavailable("no movie output".into()));
         };
-        let path = scion_platform::sdk::filesystem::cache_dir()
-            .join(format!("scion-video-{}.mov", unique_suffix()));
+        let path = taken::place("video.mov").map_err(|error| SdkError::Failed(format!("no place for the video: {error}")))?;
         {
             // Set before recording starts: a failed start clears it from another thread.
             let mut st = session_state()

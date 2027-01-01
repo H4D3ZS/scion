@@ -89,7 +89,9 @@ for left in signed_out().left {    // then this, on the UI thread, in the one pl
 - What iOS and Android still hold of the screens is not used any more, also when the app ends in the next second.
 - What you keep outside the runtime for a person you name once, with how it goes: `cx.forgets("the draft", || ..)`, or `forgets(..)` for a part of
   the process. These are named by the framework: notifications that wait and that are shown, answers nobody has dealt with
-  (`push::unfinished()` has them before), the registration for pushes, what was shared, what a widget shows, and transfers. Live Activities
+  (`push::unfinished()` has them before), the registration for pushes, what was shared, what a widget shows, transfers, the
+  pictures that were loaded, and the photos, videos and documents that the camera and the pickers gave your app (`sdk::taken`: copy what you want
+  to keep, and delete the rest yourself, because without a sign-out nothing of Scion's does). It also ends a recording. Live Activities
   are the app's to name, because it started them (`end_activities` in `examples/notifications`).
 - Work of `carry_on` is told to stop, and named until its thread has ended. **A handler of yours that is at work goes on**: of an answer, a silent
   push or a task. Have it look at who is signed in (`push::person()`) before it writes.

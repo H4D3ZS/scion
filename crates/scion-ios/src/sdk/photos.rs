@@ -1,6 +1,6 @@
 //! iOS photo/video picking via `PHPickerViewController` (PhotosUI). The out-of-process picker needs
-//! no library permission. Picked items are copied out of their transient URLs into the app cache
-//! inside the load completion block (the system deletes the originals when the block returns).
+//! no library permission. Picked items are copied out of their transient URLs into a place of their own in
+//! the app cache inside the load completion block (the system deletes the originals when the block returns).
 //!
 //! `PhotosUI` / `Photos` are linked only here (module compiled solely under `sdk-photos`).
 
@@ -16,6 +16,7 @@ use objc2_foundation::{NSArray, NSError, NSString};
 use scion_platform::sdk::photos::{
     MediaFilter, PhotoPickerOptions, PhotoPicker, PhotosPickCallback, PickedMedia, SdkError,
 };
+use scion_platform::sdk::taken;
 
 // Force-link PhotosUI + Photos only when this module is compiled (sdk-photos).
 #[link(name = "PhotosUI", kind = "framework")]
@@ -64,8 +65,12 @@ fn copy_into_cache(url: *mut AnyObject) -> Option<(PathBuf, bool)> {
         }
         let src = (*path_ns).to_string();
         let name = if last_ns.is_null() { "media".to_string() } else { (*last_ns).to_string() };
-        let dest = scion_platform::sdk::filesystem::cache_dir().join(&name);
-        std::fs::copy(&src, &dest).ok()?;
+        let dest = taken::place(&name).ok()?;
+        if std::fs::copy(&src, &dest).is_err() {
+            // What there is of it is of no use to anybody.
+            let _ = std::fs::remove_file(&dest);
+            return None;
+        }
         let is_video = matches!(
             dest.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
             Some("mov" | "mp4" | "m4v" | "avi")

@@ -41,6 +41,8 @@ pub mod browser;
 pub mod system_ui;
 #[cfg(feature = "sdk-document-picker")]
 pub mod document_picker;
+#[cfg(any(feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"))]
+pub mod taken;
 #[cfg(feature = "sdk-camera")]
 pub mod camera;
 #[cfg(feature = "sdk-photos")]

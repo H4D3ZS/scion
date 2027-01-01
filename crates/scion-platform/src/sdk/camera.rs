@@ -5,11 +5,17 @@
 //! through the installed [`CameraController`] backend (iOS `AVCaptureSession`, Android `Camera2`).
 //! QR payloads scanned from the live feed arrive on the shared [`crate::qr`] queue, so the
 //! [`QR_SCANNER_SLOT`] preview and `drain_scanned_qr` keep working unchanged.
+//!
+//! **The files are the app's** ([`sdk::taken`](super::taken)): copy what you want to keep, and delete a file once you have used it. A
+//! sign-out deletes them. An app without accounts never signs anybody out, so nothing of Scion's ever deletes them there, and
+//! only the system does when it needs room.
+//! It also ends a recording.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub use super::SdkError;
+use super::taken::Asked;
 pub use crate::qr::QR_SCANNER_SLOT;
 
 /// `PlatformView` slot name for the live camera preview (`cx.platform_view(CAMERA_PREVIEW_SLOT)`).
@@ -89,8 +95,29 @@ pub fn install(controller: impl CameraController + 'static) {
     *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(controller));
 }
 
+/// The recording that runs, by who asked for it.
+static RECORDING: Mutex<Option<Asked>> = Mutex::new(None);
+
+fn recording() -> MutexGuard<'static, Option<Asked>> {
+    RECORDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `callback`, for an answer to who `asked`.
+fn answers(asked: Asked, callback: CaptureCallback) -> CaptureCallback {
+    Box::new(move |answer| callback(asked.answer(answer, |media: &CapturedMedia| vec![media.path.clone()])))
+}
+
+/// Ends the recording of somebody who has signed out. Its file is deleted when the camera has finished it.
+pub(crate) fn stop_at_sign_out() {
+    let Some(asked) = recording().take() else { return };
+    if let Some(camera) = backend() {
+        camera.stop_recording(answers(asked, Box::new(|_| {})));
+    }
+}
+
 /// Captures a still photo. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn capture_photo(callback: CaptureCallback) {
+    let callback = answers(Asked::now(), callback);
     match backend() {
         Some(c) => c.capture_photo(callback),
         None => callback(Err(SdkError::Unavailable("no camera backend installed".into()))),
@@ -102,15 +129,20 @@ pub fn capture_photo(callback: CaptureCallback) {
 /// # Errors
 /// [`SdkError::Unavailable`] when no backend is installed, else whatever the backend reports.
 pub fn start_recording() -> Result<(), SdkError> {
+    let asked = Asked::now();
     with_backend(
         |c| c.start_recording(),
         || Err(SdkError::Unavailable("no camera backend installed".into())),
-    )
+    )?;
+    *recording() = Some(asked);
+    Ok(())
 }
 
 /// Stops recording, delivering the clip. Without a backend, `callback` fires with
 /// [`SdkError::Unavailable`].
 pub fn stop_recording(callback: CaptureCallback) {
+    let asked = recording().take().unwrap_or_else(Asked::now);
+    let callback = answers(asked, callback);
     match backend() {
         Some(c) => c.stop_recording(callback),
         None => callback(Err(SdkError::Unavailable("no camera backend installed".into()))),

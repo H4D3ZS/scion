@@ -154,6 +154,15 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   widgets show, and transfers. New for that: `app_group::clear` and `transfers::{running, cancel_all}`. `scion check` warns about an app with
   a gate or a sign-in that never calls it (SCION034). `push::unregister` is awaited, and a push
   service has a way to stop (`RemotePushProvider::stop`). `push::cancel_all` says whether it worked.
+- **A sign-out deletes the photos, videos and documents that the camera and the pickers gave the app**, and ends a recording. They stayed in the
+  cache, for whoever came next. So copy what you want to keep. What was picked on iOS with an earlier version had its own name there and
+  cannot be told from your files: it stays. What comes from a camera or a picker after the sign-out is deleted, and the app gets an error.
+- On iOS, two picked files of one name are two files. The second took the place of the first. A document that could not be copied with
+  `copy_to_cache` is an error; the app was given the path in the system's inbox instead.
+- **If you store the `uri` of a document that was picked with `copy_to_cache` on iOS, look at this.** The document is moved out of the system's
+  inbox now, and `uri` names the copy. An address of the inbox that you stored leads to nothing once the system has emptied it, and the new
+  one leads to nothing after a sign-out: store a copy of your own. A photo or a video has another path than before, in a folder of its own, and
+  the path of a video is the one Scion gave the camera, not the one the camera gives back.
 - `transfers` and `share::share_file` work on Android, and so does what other apps share with the app (`[android] share`,
   `app_group::{on_received, received}`). The picture in the status bar is made from the app's icon.
 - A transfer that takes the place of another is no longer told as ended.

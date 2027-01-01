@@ -1614,3 +1614,26 @@ fn a_sound_ends_with_its_activity_unless_the_app_plays_in_the_background() {
     assert!(asks.contains("PackageManager.GET_PERMISSIONS") && asks.contains(ASKED));
     assert!(!repo_file("crates/scion-cli/src/sdk_modules.rs").contains(ASKED));
 }
+
+/// A sign-out knows what the camera and the pickers put into the cache by these names (`sdk::taken`). Under another one it would stay
+/// there for whoever comes next, and nothing would say so.
+#[test]
+fn a_sign_out_knows_every_name_that_the_runner_gives_in_the_cache() {
+    let rule = repo_file("crates/scion-platform/src/sdk/taken.rs");
+    let rule = section(&rule, "fn is_named(", "\n}\n");
+    // The pictures have a part of their own, and a font is nobody's.
+    let others = ["scion-images", "scion-font"];
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/android-runner/src/dev/scion/runner")).unwrap() {
+        let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        for line in source.lines().filter(|line| line.contains("getCacheDir()")) {
+            let name = line.split('"').nth(1).unwrap_or_else(|| panic!("no name in this line: {line}"));
+            names.push(name.split('/').next().unwrap().to_owned());
+        }
+    }
+    names.retain(|name| !others.contains(&name.as_str()));
+    assert!(names.len() >= 3, "{names:?}");
+    for name in names {
+        assert!(rule.contains(&format!("\"{name}\"")), "`{name}` stays after a sign-out: say it in `sdk::taken`");
+    }
+}

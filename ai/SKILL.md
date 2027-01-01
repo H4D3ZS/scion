@@ -1163,6 +1163,8 @@ pub fn receipt_screen(cx: &mut UiContext<'_>, theme: Theme) {
 
 `scion add --list` says what each is for. The 25 modules: `permissions`, `notifications` (what the phone shows by itself; no entitlement), `push` (from a server; brings `notifications`), `background_push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`, `background_tasks`, `transfers`, `app_group`.
 
+Files from `camera`, `photos` and `document_picker` (with `copy_to_cache`) lie in the cache. Copy what you keep, delete the rest; a sign-out deletes them.
+
 Platform gaps:
 - Android returns an error: `camera::start_recording`, and `push::device_token` without the `fcm` plugin.
 - Does nothing: Android `push::set_badge` and `video::set_muted`; iOS `set_brightness(None)`; Android `browser::dismiss`.

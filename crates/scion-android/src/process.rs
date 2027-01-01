@@ -3,7 +3,10 @@
 use std::sync::{Mutex, PoisonError};
 
 use jni::objects::{JObject, JValue};
-#[cfg(any(feature = "sdk-notifications", feature = "sdk-transfers", feature = "sdk-app-group"))]
+#[cfg(any(
+    feature = "sdk-notifications", feature = "sdk-transfers", feature = "sdk-app-group",
+    feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"
+))]
 use jni::objects::JString;
 use jni::{jni_sig, jni_str};
 use scion_core::Failure;
@@ -31,6 +34,9 @@ pub(crate) fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::R
     scion_platform::storage::person::Person::of_this_app().install();
     // And the pictures that were loaded for the last person.
     forget_pictures(env, app);
+    // And the photos, videos and documents that they gave the app.
+    #[cfg(any(feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"))]
+    forget_taken(env, app);
     #[cfg(feature = "sdk-app-group")]
     crate::shared::install(env, app)?;
     #[cfg(feature = "sdk-transfers")]
@@ -72,6 +78,24 @@ fn forget_pictures(env: &mut jni::Env<'_>, app: &JObject<'_>) {
             Err(error) => Err(Failure::NotExecuted(crate::plugins::reason(error))),
         }
     });
+}
+
+/// Has a sign-out delete what the camera and the pickers gave the app, and end a video that is still recorded. It returns
+/// no error, like [`forget_pictures`].
+#[cfg(any(feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"))]
+fn forget_taken(env: &mut jni::Env<'_>, app: &JObject<'_>) {
+    let cache = (|| -> jni::errors::Result<_> {
+        let folder = env.call_method(app, jni_str!("getCacheDir"), jni_sig!("()Ljava/io/File;"), &[])?.l()?;
+        let path = env.call_method(&folder, jni_str!("getAbsolutePath"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        env.cast_local::<JString>(path)?.try_to_string(env)
+    })();
+    match cache {
+        Ok(cache) => scion_platform::sdk::taken::install(cache.into()),
+        Err(error) => {
+            let why = crate::plugins::reason(error);
+            scion_core::forgets(scion_platform::sdk::taken::PART, move || Err(Failure::NotExecuted(why.clone())));
+        }
+    }
 }
 
 /// What the runner answers: `blocked:`, `unsupported:` or `failed:`, and the words.

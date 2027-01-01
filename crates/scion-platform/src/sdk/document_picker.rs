@@ -1,6 +1,11 @@
 //! `scion::sdk::document_picker` — the system document picker (iOS
 //! `UIDocumentPickerViewController`, Android `ACTION_OPEN_DOCUMENT`). Selection is asynchronous:
 //! the picked documents (or an error / empty cancel) arrive via a one-shot callback.
+//!
+//! **With `copy_to_cache` the copies are the app's** ([`sdk::taken`](super::taken)): copy what you want to keep, and
+//! delete a file once you have used it. A sign-out deletes them. An app without accounts never signs anybody out, so nothing of Scion's ever deletes them there, and
+//! only the system does when it needs room.
+//! Without it there is no copy, and no rule of Scion's for the file that `uri` names.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -23,7 +28,7 @@ pub struct DocumentPickerOptions {
 pub struct PickedDocument {
     /// Display name.
     pub name: String,
-    /// Opaque source URI (`file://`, `content://`, or a security-scoped URL).
+    /// Opaque source URI (`file://`, `content://`, or a security-scoped URL). On iOS with `copy_to_cache` it names the copy.
     pub uri: String,
     /// Local filesystem path when `copy_to_cache` was set (readable with `std::fs`).
     pub local_path: Option<PathBuf>,
@@ -65,6 +70,10 @@ pub fn install(provider: impl DocumentPickerProvider + 'static) {
 
 /// Presents the document picker. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn pick(options: DocumentPickerOptions, callback: PickCallback) {
+    let asked = super::taken::Asked::now();
+    let callback: PickCallback = Box::new(move |answer| {
+        callback(asked.answer(answer, |items: &Vec<PickedDocument>| items.iter().filter_map(|item| item.local_path.clone()).collect()));
+    });
     match backend() {
         Some(p) => p.pick(&options, callback),
         None => callback(Err(SdkError::Unavailable("no document picker backend installed".to_string()))),

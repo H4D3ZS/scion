@@ -16,6 +16,7 @@ use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController};
 use scion_platform::sdk::document_picker::{
     DocumentPickerOptions, DocumentPickerProvider, PickCallback, PickedDocument, SdkError,
 };
+use scion_platform::sdk::taken;
 
 struct Pending {
     callback: Option<PickCallback>,
@@ -40,31 +41,24 @@ fn finish(result: Result<Vec<PickedDocument>, SdkError>) {
     }
 }
 
-fn describe(url: &NSURL, copy_to_cache: bool) -> PickedDocument {
-    {
-        let path = url.path().map(|s| s.to_string()).unwrap_or_default();
-        let name = url
-            .lastPathComponent()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "document".to_string());
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let local_path = if copy_to_cache && !path.is_empty() {
-            let dest = scion_platform::sdk::filesystem::cache_dir().join(&name);
-            match std::fs::copy(&path, &dest) {
-                Ok(_) => Some(dest),
-                Err(_) => Some(PathBuf::from(&path)),
-            }
-        } else {
-            Some(PathBuf::from(&path))
-        };
-        PickedDocument {
-            name,
-            uri: url.absoluteString().map(|s| s.to_string()).unwrap_or(path),
-            local_path,
-            mime_type: String::new(),
-            size_bytes: size,
-        }
+fn describe(url: &NSURL, copy_to_cache: bool) -> Result<PickedDocument, SdkError> {
+    let name = url.lastPathComponent().map_or_else(|| "document".to_string(), |s| s.to_string());
+    let Some(mut path) = url.path().map(|s| PathBuf::from(s.to_string())) else {
+        return Err(SdkError::Failed(format!("{name}: the document has no path")));
+    };
+    let mut uri = url.absoluteString().map(|s| s.to_string());
+    if copy_to_cache {
+        path = taken::take_in(&path, &name).map_err(|error| SdkError::Failed(format!("{name}: could not be copied: {error}")))?;
+        // The file in the inbox is gone, and its address with it.
+        uri = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy())).absoluteString().map(|s| s.to_string());
     }
+    Ok(PickedDocument {
+        name,
+        uri: uri.unwrap_or_else(|| path.to_string_lossy().into_owned()),
+        size_bytes: std::fs::metadata(&path).map_or(0, |m| m.len()),
+        local_path: Some(path),
+        mime_type: String::new(),
+    })
 }
 
 define_class!(
@@ -83,7 +77,19 @@ define_class!(
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .is_some_and(|p| p.copy_to_cache);
-            let docs: Vec<PickedDocument> = urls.iter().map(|u| describe(&u, copy)).collect();
+            let mut docs = Vec::new();
+            for url in urls {
+                match describe(&url, copy) {
+                    Ok(doc) => docs.push(doc),
+                    Err(error) => {
+                        // The app is not told of the others, so it cannot delete them.
+                        for copied in docs.iter().filter(|_| copy).filter_map(|doc| doc.local_path.as_ref()) {
+                            let _ = std::fs::remove_file(copied);
+                        }
+                        return finish(Err(error));
+                    }
+                }
+            }
             finish(Ok(docs));
         }
 
