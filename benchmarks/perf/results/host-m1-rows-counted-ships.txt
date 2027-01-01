@@ -1,0 +1,1141 @@
+Instructions inside each step, `cx.keyed` and plain rows with a text field each, release. 2 January 2027, Apple M1, 8 GB, macOS 26.2.
+
+Two builds of the same program. "With devtools" is how `benchmarks/perf` is built, because its telemetry is not optional there. "As an app
+ships it" has neither `devtools` nor debug assertions. Between the two lies a loop of the developer tools: each row of `cx.keyed` that is
+kept walked over every signal of the app so far. bcba94a1, 3b1a39dd, 82199bb7 and bb646836 are d4b17f5f, b5e0689f, 2fbc3109 and 860315bd
+with an early return in front of it. They are no commits of this branch.
+
+The counter is `ri_instructions` of `proc_pid_rusage` (RUSAGE_INFO_V4) around each step. It was in a copy of `examples/rows.rs`, because
+that call is unsafe code. It needs no quiet machine: the five runs of a commit are some hundredths of a per cent apart. Headless, no native
+view. Something is typed into the first 1,000 rows at every size, so at 1,000 rows each has text and at 8,000 one in eight.
+
+01:25:10 building bb646836, with devtools
+01:26:09 building 3b1a39dd, with devtools
+01:27:07 building 82199bb7, with devtools
+01:28:03 building bcba94a1, with devtools
+01:28:55 building 860315bd, as an app ships it
+01:29:19 building b5e0689f, as an app ships it
+01:29:40 building 2fbc3109, as an app ships it
+01:30:00 building d4b17f5f, as an app ships it
+01:30:19 building bb646836, as an app ships it
+
+with devtools, as measured so far
+millions of instructions, middle of five (how far apart the five are, %) | quickest ms
+                                       d4b17f5f                      b5e0689f                      2fbc3109                      860315bd                      bcba94a1                      3b1a39dd                      82199bb7                      bb646836
+keyed build             561.266 (0.010) | 56.40       358.806 (0.040) | 34.44       358.736 (0.090) | 34.53       358.762 (0.066) | 34.41       561.298 (0.021) | 55.75       358.671 (0.069) | 33.05       358.619 (0.108) | 32.95       358.730 (0.051) | 32.63
+keyed first           1141.079 (0.052) | 119.36       667.124 (0.123) | 67.51       666.658 (0.089) | 67.70       666.919 (0.126) | 67.87     1141.486 (0.021) | 115.85       666.711 (0.329) | 65.46       666.791 (0.116) | 64.86       666.909 (0.047) | 64.91
+keyed leave              118.564 (0.565) | 9.66       177.801 (0.107) | 13.93       177.141 (0.311) | 13.66       177.446 (0.843) | 13.65        119.259 (0.741) | 9.01       176.979 (0.462) | 13.16       179.069 (0.628) | 13.07       177.268 (0.071) | 13.00
+keyed successor            6.804 (0.000) | 0.81         11.317 (0.080) | 1.50         11.321 (0.133) | 1.53         11.329 (0.459) | 1.41          6.807 (0.059) | 0.77         11.323 (0.062) | 1.41         11.317 (0.044) | 1.38         11.317 (0.141) | 1.42
+keyed rebuild         1224.645 (0.007) | 126.78     1367.925 (0.011) | 139.31     1399.972 (0.013) | 150.90     1399.949 (0.045) | 150.50       744.463 (0.010) | 78.95       407.622 (0.026) | 38.02       407.626 (0.019) | 37.83       407.598 (0.023) | 37.52
+keyed dark            1231.449 (0.007) | 127.59     1379.240 (0.011) | 140.82     1411.295 (0.013) | 152.47     1411.270 (0.048) | 151.92       751.268 (0.010) | 79.76       418.942 (0.025) | 39.42       418.943 (0.017) | 39.37       418.913 (0.021) | 38.95
+plain build             927.391 (0.011) | 77.43       306.718 (0.023) | 29.13       306.706 (0.024) | 28.60       306.692 (0.036) | 29.61       927.367 (0.005) | 76.80       306.680 (0.031) | 28.21       306.678 (0.021) | 28.13       306.685 (0.011) | 28.17
+plain first           1141.164 (0.033) | 121.66       666.127 (0.047) | 65.36       666.246 (0.061) | 65.99       666.126 (0.046) | 67.27     1141.220 (0.052) | 120.81       666.216 (0.122) | 65.38       666.248 (0.034) | 64.60       666.246 (0.038) | 64.69
+plain leave                4.355 (0.115) | 0.42         12.640 (0.680) | 1.37         12.644 (0.677) | 1.34         12.641 (0.689) | 1.37          4.438 (1.929) | 0.43         12.639 (0.677) | 1.33         12.643 (0.040) | 1.33         12.720 (0.016) | 1.31
+plain successor            5.628 (0.000) | 0.66          8.057 (0.000) | 0.81          8.057 (0.000) | 0.84          8.057 (0.074) | 0.85          5.628 (0.000) | 0.67          8.057 (0.062) | 0.81          8.057 (0.000) | 0.82          8.057 (0.000) | 0.80
+plain rebuild          1111.587 (0.003) | 97.90       329.941 (0.038) | 30.74       329.992 (0.049) | 30.72       329.991 (0.021) | 31.75      1111.602 (0.003) | 95.83       329.950 (0.083) | 30.36       329.969 (0.018) | 30.13       330.004 (0.034) | 30.14
+plain dark             1117.215 (0.003) | 98.57       337.998 (0.037) | 31.54       338.049 (0.048) | 31.55       338.046 (0.020) | 32.61      1117.230 (0.003) | 96.52       338.007 (0.081) | 31.17       338.026 (0.018) | 30.95       338.061 (0.033) | 30.93
+b5e0689f -> 3b1a39dd: keyed dark -69.625 %, keyed successor +0.053 %, keyed rebuild -70.201 %, keyed build -0.038 %, keyed leave -0.462 %, plain dark +0.003 %
+860315bd -> bb646836: keyed dark -70.317 %, keyed successor -0.106 %, keyed rebuild -70.885 %, keyed build -0.009 %, keyed leave -0.100 %, plain dark +0.004 %
+bcba94a1 -> 3b1a39dd: keyed dark -44.235 %, keyed successor +66.343 %, keyed rebuild -45.246 %, keyed build -36.100 %, keyed leave +48.399 %, plain dark -69.746 %
+3b1a39dd -> 82199bb7: keyed dark +0.000 %, keyed successor -0.053 %, keyed rebuild +0.001 %, keyed build -0.014 %, keyed leave +1.181 %, plain dark +0.006 %
+82199bb7 -> bb646836: keyed dark -0.007 %, keyed successor +0.000 %, keyed rebuild -0.007 %, keyed build +0.031 %, keyed leave -1.006 %, plain dark +0.010 %
+bcba94a1 -> bb646836: keyed dark -44.239 %, keyed successor +66.255 %, keyed rebuild -45.249 %, keyed build -36.089 %, keyed leave +48.641 %, plain dark -69.741 %
+
+without devtools, as an app ships it
+millions of instructions, middle of five (how far apart the five are, %) | quickest ms
+                                       d4b17f5f                      b5e0689f                      2fbc3109                      860315bd                      bb646836
+keyed build             554.407 (0.111) | 55.13       351.364 (0.037) | 32.29       351.253 (0.023) | 32.01       351.376 (0.194) | 32.91       351.334 (0.057) | 32.37
+keyed first           1139.511 (0.051) | 114.37       663.773 (0.058) | 65.45       664.352 (0.049) | 64.59       664.380 (0.152) | 65.58       664.422 (0.111) | 65.08
+keyed leave              118.950 (0.544) | 8.81       177.147 (0.641) | 13.39       177.638 (0.642) | 12.98       178.009 (0.625) | 13.32       177.958 (0.646) | 13.07
+keyed successor            6.820 (0.059) | 0.73         11.383 (0.062) | 1.43         11.378 (0.114) | 1.44         11.378 (0.202) | 1.46         11.379 (0.044) | 1.42
+keyed rebuild           737.945 (0.019) | 77.08       394.693 (0.022) | 36.59       394.619 (0.032) | 36.35       394.642 (0.032) | 37.01       394.652 (0.022) | 36.51
+keyed dark              744.765 (0.019) | 77.82       406.076 (0.022) | 38.04       405.997 (0.030) | 37.79       406.021 (0.037) | 38.51       406.032 (0.021) | 37.94
+plain build             920.882 (0.006) | 72.54       300.273 (0.016) | 27.72       300.258 (0.008) | 27.74       300.256 (0.015) | 28.34       300.240 (0.025) | 27.86
+plain first           1139.405 (0.029) | 119.72       663.442 (0.063) | 65.03       663.693 (0.070) | 64.02       663.899 (0.079) | 65.50       663.795 (0.022) | 64.52
+plain leave                4.412 (1.963) | 0.42         12.568 (0.653) | 1.34         12.646 (0.656) | 1.33         12.649 (0.664) | 1.35         12.648 (0.680) | 1.33
+plain successor            5.644 (0.000) | 0.67          8.071 (0.074) | 0.81          8.071 (0.000) | 0.81          8.071 (0.050) | 0.82          8.071 (0.012) | 0.80
+plain rebuild          1105.147 (0.012) | 94.47       316.789 (0.013) | 29.18       316.776 (0.018) | 29.09       316.759 (0.011) | 29.86       316.765 (0.032) | 29.21
+plain dark             1110.791 (0.012) | 95.15       324.860 (0.014) | 30.00       324.847 (0.017) | 29.90       324.830 (0.012) | 30.68       324.836 (0.031) | 30.02
+d4b17f5f -> b5e0689f: keyed dark -45.476 %, keyed successor +66.906 %, keyed rebuild -46.515 %, keyed build -36.623 %, keyed leave +48.926 %, plain dark -70.754 %
+b5e0689f -> 2fbc3109: keyed dark -0.019 %, keyed successor -0.044 %, keyed rebuild -0.019 %, keyed build -0.032 %, keyed leave +0.277 %, plain dark -0.004 %
+2fbc3109 -> 860315bd: keyed dark +0.006 %, keyed successor +0.000 %, keyed rebuild +0.006 %, keyed build +0.035 %, keyed leave +0.209 %, plain dark -0.005 %
+d4b17f5f -> 860315bd: keyed dark -45.483 %, keyed successor +66.833 %, keyed rebuild -46.521 %, keyed build -36.621 %, keyed leave +49.650 %, plain dark -70.757 %
+860315bd -> bb646836: keyed dark +0.003 %, keyed successor +0.009 %, keyed rebuild +0.003 %, keyed build -0.012 %, keyed leave -0.029 %, plain dark +0.002 %
+
+Is it a cost for each row? thousands of instructions a row at 1,000, 4,000 and 8,000 rows, as an app ships it
+                                     d4b17f5f                      b5e0689f                      860315bd                      bb646836
+keyed build             18.74 / 40.27 / 69.16         19.12 / 29.77 / 43.85         19.11 / 29.57 / 43.85         19.11 / 29.57 / 43.84
+keyed first            63.80 / 97.53 / 142.68         56.81 / 68.50 / 83.01         56.84 / 68.12 / 83.05         56.83 / 68.12 / 82.98
+keyed leave             97.51 / 26.68 / 14.89        113.57 / 35.06 / 22.15        113.68 / 35.08 / 22.26        115.29 / 35.48 / 22.45
+keyed dark              21.75 / 52.38 / 92.94         28.12 / 37.11 / 50.75         28.06 / 37.06 / 50.76         28.09 / 37.06 / 50.76
+plain build            21.69 / 60.69 / 114.94         12.74 / 23.27 / 37.37         12.74 / 23.27 / 37.36         12.74 / 23.26 / 37.38
+plain first            63.81 / 97.55 / 142.55         56.78 / 67.23 / 83.17         56.83 / 67.25 / 83.14         56.82 / 67.25 / 83.14
+plain leave                1.36 / 0.67 / 0.55            2.72 / 1.72 / 1.58            2.81 / 1.74 / 1.59            2.73 / 1.72 / 1.58
+plain dark             24.61 / 72.73 / 138.69         17.84 / 26.61 / 40.43         17.81 / 26.59 / 40.42         17.84 / 26.62 / 40.43
+d4b17f5f -> b5e0689f, keyed, going dark, instructions more for each row at 1,000 / 4,000 / 8,000: +6378 / -15268 / -42193
+d4b17f5f -> 860315bd, keyed, going dark, instructions more for each row at 1,000 / 4,000 / 8,000: +6315 / -15313 / -42183
+RESULT bad=[]
+
+As the programs printed it:
+== d4b17f5f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      64.95     127.61      10.37     144.85       4.75  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.237 64.940
+count release keyed 8000 first 1141.079 127.600
+count release keyed 8000 leave 118.564 10.359
+count release keyed 8000 successor 6.804 0.861
+count release keyed 8000 rebuild 1224.681 143.767
+release  plain      8000      77.65     122.68       0.44      99.81       4.52  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.388 77.643
+count release plain 8000 first 1141.286 122.677
+count release plain 8000 leave 4.355 0.431
+count release plain 8000 successor 5.628 0.658
+count release plain 8000 rebuild 1111.569 99.001
+== d4b17f5f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      57.67     119.88       9.78     128.48       4.58  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.268 57.658
+count release keyed 8000 first 1140.961 119.877
+count release keyed 8000 leave 119.223 9.772
+count release keyed 8000 successor 6.804 0.812
+count release keyed 8000 rebuild 1224.645 127.483
+release  plain      8000      85.49     149.85       0.53     113.15       5.12  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.460 85.484
+count release plain 8000 first 1140.906 149.838
+count release plain 8000 leave 4.355 0.519
+count release plain 8000 successor 5.628 0.833
+count release plain 8000 rebuild 1111.587 112.146
+== d4b17f5f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      56.41     119.36       9.67     128.00       4.61  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.259 56.400
+count release keyed 8000 first 1141.083 119.358
+count release keyed 8000 leave 118.564 9.662
+count release keyed 8000 successor 6.804 0.823
+count release keyed 8000 rebuild 1224.645 126.995
+release  plain      8000      77.44     123.35       0.44      99.74       4.56  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.407 77.428
+count release plain 8000 first 1141.164 123.346
+count release plain 8000 leave 4.360 0.432
+count release plain 8000 successor 5.628 0.664
+count release plain 8000 rebuild 1111.579 98.923
+== d4b17f5f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      59.85     121.50       9.72     129.69       4.72  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.292 59.833
+count release keyed 8000 first 1140.665 121.490
+count release keyed 8000 leave 119.202 9.708
+count release keyed 8000 successor 6.804 0.859
+count release keyed 8000 rebuild 1224.594 128.613
+release  plain      8000      77.57     122.34       0.43      99.22       4.56  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.391 77.560
+count release plain 8000 first 1141.190 122.328
+count release plain 8000 leave 4.355 0.423
+count release plain 8000 successor 5.628 0.669
+count release plain 8000 rebuild 1111.604 98.382
+== d4b17f5f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      59.11     120.14       9.78     127.77       4.44  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.266 59.098
+count release keyed 8000 first 1141.256 120.128
+count release keyed 8000 leave 118.553 9.766
+count release keyed 8000 successor 6.804 0.810
+count release keyed 8000 rebuild 1224.615 126.779
+release  plain      8000      77.49     121.67       0.45      98.71       4.52  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.356 77.484
+count release plain 8000 first 1141.043 121.662
+count release plain 8000 leave 4.355 0.440
+count release plain 8000 successor 5.628 0.666
+count release plain 8000 rebuild 1111.587 97.904
+== b5e0689f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      42.03      87.25      18.90     173.01       6.12  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.817 42.022
+count release keyed 8000 first 667.124 87.241
+count release keyed 8000 leave 177.945 18.885
+count release keyed 8000 successor 11.324 1.876
+count release keyed 8000 rebuild 1368.049 170.921
+release  plain      8000      29.14      65.36       1.38      31.70       4.44  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.718 29.134
+count release plain 8000 first 666.214 65.358
+count release plain 8000 leave 12.639 1.369
+count release plain 8000 successor 8.057 0.806
+count release plain 8000 rebuild 329.995 30.738
+== b5e0689f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      34.46      67.52      14.13     141.03       5.88  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.710 34.444
+count release keyed 8000 first 667.188 67.513
+count release keyed 8000 leave 177.755 14.118
+count release keyed 8000 successor 11.317 1.510
+count release keyed 8000 rebuild 1367.971 139.306
+release  plain      8000      39.04      85.97       1.73      41.00       4.91  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.653 39.035
+count release plain 8000 first 666.065 85.965
+count release plain 8000 leave 12.725 1.727
+count release plain 8000 successor 8.057 1.012
+count release plain 8000 rebuild 329.870 39.800
+== b5e0689f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      34.71      67.72      13.94     143.63       5.38  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.712 34.699
+count release keyed 8000 first 666.457 67.719
+count release keyed 8000 leave 177.801 13.934
+count release keyed 8000 successor 11.315 1.521
+count release keyed 8000 rebuild 1367.925 141.917
+release  plain      8000      29.65      67.19       1.40      32.81       4.46  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.654 29.634
+count release plain 8000 first 665.952 67.184
+count release plain 8000 leave 12.640 1.398
+count release plain 8000 successor 8.057 0.829
+count release plain 8000 rebuild 329.941 31.828
+== b5e0689f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      35.30      67.79      14.14     143.27       5.53  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.806 35.293
+count release keyed 8000 first 667.278 67.781
+count release keyed 8000 leave 177.819 14.122
+count release keyed 8000 successor 11.322 1.495
+count release keyed 8000 rebuild 1367.894 141.611
+release  plain      8000      29.74      67.20       1.42      32.76       4.50  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.725 29.725
+count release plain 8000 first 666.127 67.192
+count release plain 8000 leave 12.644 1.409
+count release plain 8000 successor 8.057 0.835
+count release plain 8000 rebuild 329.957 31.786
+== b5e0689f-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      35.22      67.80      14.29     144.50       5.41  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.855 35.218
+count release keyed 8000 first 666.891 67.793
+count release keyed 8000 leave 177.801 14.274
+count release keyed 8000 successor 11.316 1.625
+count release keyed 8000 rebuild 1367.919 142.666
+release  plain      8000      29.61      67.30       1.40      32.84       4.45  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.725 29.604
+count release plain 8000 first 666.265 67.293
+count release plain 8000 leave 12.639 1.394
+count release plain 8000 successor 8.057 0.833
+count release plain 8000 rebuild 329.939 31.857
+== 2fbc3109-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      44.26      80.56      15.66     167.95       5.12  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.775 44.253
+count release keyed 8000 first 666.589 80.558
+count release keyed 8000 leave 177.135 15.651
+count release keyed 8000 successor 11.321 1.768
+count release keyed 8000 rebuild 1399.917 165.952
+release  plain      8000      28.61      66.00       1.35      31.70       4.36  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.728 28.598
+count release plain 8000 first 666.203 65.992
+count release plain 8000 leave 12.645 1.344
+count release plain 8000 successor 8.057 0.836
+count release plain 8000 rebuild 329.992 30.717
+== 2fbc3109-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      36.45      81.04      15.69     167.74       5.83  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.981 36.434
+count release keyed 8000 first 666.802 81.030
+count release keyed 8000 leave 177.141 15.683
+count release keyed 8000 successor 11.332 1.718
+count release keyed 8000 rebuild 1400.093 165.814
+release  plain      8000      29.52      67.49       1.39      32.69       4.44  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.706 29.512
+count release plain 8000 first 666.246 67.489
+count release plain 8000 leave 12.640 1.385
+count release plain 8000 successor 8.057 0.856
+count release plain 8000 rebuild 330.046 31.667
+== 2fbc3109-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      34.54      67.71      13.66     153.53       5.43  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.710 34.528
+count release keyed 8000 first 666.637 67.699
+count release keyed 8000 leave 176.635 13.657
+count release keyed 8000 successor 11.323 1.532
+count release keyed 8000 rebuild 1399.972 151.796
+release  plain      8000      29.60      67.92       1.40      32.82       4.50  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.655 29.589
+count release plain 8000 first 666.266 67.907
+count release plain 8000 leave 12.562 1.396
+count release plain 8000 successor 8.057 0.869
+count release plain 8000 rebuild 330.033 31.802
+== 2fbc3109-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      35.25      67.77      14.05     152.54       5.56  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.736 35.238
+count release keyed 8000 first 666.658 67.763
+count release keyed 8000 leave 177.162 14.037
+count release keyed 8000 successor 11.317 1.568
+count release keyed 8000 rebuild 1399.955 150.897
+release  plain      8000      33.95      81.53       1.63      37.65       4.85  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.715 33.946
+count release plain 8000 first 666.094 81.524
+count release plain 8000 leave 12.647 1.622
+count release plain 8000 successor 8.057 0.999
+count release plain 8000 rebuild 329.980 36.480
+== 2fbc3109-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      36.24      68.22      13.86     154.40       5.69  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.657 36.229
+count release keyed 8000 first 667.181 68.211
+count release keyed 8000 leave 177.184 13.854
+count release keyed 8000 successor 11.320 1.581
+count release keyed 8000 rebuild 1400.022 152.540
+release  plain      8000      34.11      74.70       1.74      39.50       4.61  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.662 34.099
+count release plain 8000 first 666.502 74.695
+count release plain 8000 leave 12.644 1.732
+count release plain 8000 successor 8.057 1.066
+count release plain 8000 rebuild 329.884 38.274
+== 860315bd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      60.67     125.49      26.93     305.56       8.22  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.963 60.660
+count release keyed 8000 first 666.966 125.480
+count release keyed 8000 leave 176.888 26.920
+count release keyed 8000 successor 11.373 2.538
+count release keyed 8000 rebuild 1400.505 302.602
+release  plain      8000      29.61      67.28       1.38      32.78       4.37  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.591 29.605
+count release plain 8000 first 666.278 67.273
+count release plain 8000 leave 12.636 1.373
+count release plain 8000 successor 8.055 0.864
+count release plain 8000 rebuild 329.991 31.745
+== 860315bd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      34.43      68.11      13.67     152.20       5.41  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.726 34.414
+count release keyed 8000 first 666.808 68.104
+count release keyed 8000 leave 176.780 13.654
+count release keyed 8000 successor 11.323 1.414
+count release keyed 8000 rebuild 1399.912 150.504
+release  plain      8000      29.70      67.91       1.40      32.93       4.53  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.700 29.695
+count release plain 8000 first 666.188 67.909
+count release plain 8000 leave 12.641 1.389
+count release plain 8000 successor 8.057 0.855
+count release plain 8000 rebuild 330.018 31.860
+== 860315bd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      34.70      67.87      13.98     155.86       5.52  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.755 34.687
+count release keyed 8000 first 666.919 67.868
+count release keyed 8000 leave 178.066 13.968
+count release keyed 8000 successor 11.321 1.538
+count release keyed 8000 rebuild 1399.949 154.094
+release  plain      8000      29.67      67.62       1.38      32.82       4.49  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.701 29.666
+count release plain 8000 first 666.126 67.610
+count release plain 8000 leave 12.638 1.376
+count release plain 8000 successor 8.057 0.865
+count release plain 8000 rebuild 329.978 31.784
+== 860315bd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      45.76      82.27      15.78     201.12       6.06  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.801 45.751
+count release keyed 8000 first 666.290 82.261
+count release keyed 8000 leave 177.446 15.771
+count release keyed 8000 successor 11.333 1.869
+count release keyed 8000 rebuild 1400.233 199.005
+release  plain      8000      29.69      67.88       1.38      32.86       4.69  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.692 29.678
+count release plain 8000 first 666.056 67.869
+count release plain 8000 leave 12.646 1.375
+count release plain 8000 successor 8.061 0.882
+count release plain 8000 rebuild 329.997 31.825
+== 860315bd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      34.56      69.27      14.27     156.89       5.39  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.762 34.548
+count release keyed 8000 first 667.129 69.259
+count release keyed 8000 leave 178.271 14.257
+count release keyed 8000 successor 11.329 1.507
+count release keyed 8000 rebuild 1399.876 155.145
+release  plain      8000      29.68      67.81       1.38      32.89       4.51  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.673 29.675
+count release plain 8000 first 665.974 67.807
+count release plain 8000 leave 12.723 1.376
+count release plain 8000 successor 8.057 0.869
+count release plain 8000 rebuild 329.950 31.834
+== bcba94a1-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      55.89     118.54       9.65      81.20       4.68  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.288 55.884
+count release keyed 8000 first 1141.330 118.534
+count release keyed 8000 leave 119.431 9.643
+count release keyed 8000 successor 6.805 0.827
+count release keyed 8000 rebuild 744.478 80.194
+release  plain      8000      79.04     125.92       0.44     100.39       4.54  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.367 79.027
+count release plain 8000 first 1141.718 125.910
+count release plain 8000 leave 4.439 0.430
+count release plain 8000 successor 5.628 0.697
+count release plain 8000 rebuild 1111.629 99.513
+== bcba94a1-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      56.46     118.66       9.29      80.77       4.62  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.298 56.447
+count release keyed 8000 first 1141.479 118.650
+count release keyed 8000 leave 119.259 9.285
+count release keyed 8000 successor 6.807 0.765
+count release keyed 8000 rebuild 744.495 79.821
+release  plain      8000      77.74     121.32       0.44      98.02       4.43  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.367 77.734
+count release plain 8000 first 1141.128 121.317
+count release plain 8000 leave 4.438 0.431
+count release plain 8000 successor 5.628 0.673
+count release plain 8000 rebuild 1111.609 97.202
+== bcba94a1-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      56.00     118.74       9.66      80.01       4.68  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.290 55.986
+count release keyed 8000 first 1141.574 118.730
+count release keyed 8000 leave 119.415 9.652
+count release keyed 8000 successor 6.805 0.781
+count release keyed 8000 rebuild 744.463 79.049
+release  plain      8000      77.22     120.90       0.43      96.87       4.65  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.366 77.214
+count release plain 8000 first 1141.220 120.896
+count release plain 8000 leave 4.438 0.428
+count release plain 8000 successor 5.628 0.677
+count release plain 8000 rebuild 1111.602 96.022
+== bcba94a1-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      55.76     115.86       9.06      79.95       4.37  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.299 55.748
+count release keyed 8000 first 1141.499 115.853
+count release keyed 8000 leave 118.552 9.054
+count release keyed 8000 successor 6.809 0.809
+count release keyed 8000 rebuild 744.438 78.954
+release  plain      8000      77.76     121.34       0.44      97.57       4.54  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.342 77.752
+count release plain 8000 first 1141.574 121.339
+count release plain 8000 leave 4.355 0.434
+count release plain 8000 successor 5.628 0.676
+count release plain 8000 rebuild 1111.592 96.747
+== bcba94a1-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      56.52     117.63       9.01      80.50       4.67  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 561.407 56.510
+count release keyed 8000 first 1141.486 117.621
+count release keyed 8000 leave 118.879 9.007
+count release keyed 8000 successor 6.809 0.804
+count release keyed 8000 rebuild 744.418 79.537
+release  plain      8000      76.81     120.82       0.44      96.67       4.80  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 927.386 76.802
+count release plain 8000 first 1141.207 120.814
+count release plain 8000 leave 4.356 0.428
+count release plain 8000 successor 5.628 0.686
+count release plain 8000 rebuild 1111.595 95.833
+== 3b1a39dd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      34.52      68.63      13.48      40.51       5.20  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.655 34.511
+count release keyed 8000 first 666.711 68.621
+count release keyed 8000 leave 176.979 13.466
+count release keyed 8000 successor 11.320 1.439
+count release keyed 8000 rebuild 407.622 38.873
+release  plain      8000      28.22      65.39       1.34      31.33       4.28  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.659 28.208
+count release plain 8000 first 666.108 65.382
+count release plain 8000 leave 12.558 1.331
+count release plain 8000 successor 8.062 0.809
+count release plain 8000 rebuild 329.927 30.371
+== 3b1a39dd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.12      65.49      13.18      39.60       5.37  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.671 33.112
+count release keyed 8000 first 666.563 65.484
+count release keyed 8000 leave 176.331 13.164
+count release keyed 8000 successor 11.318 1.407
+count release keyed 8000 rebuild 407.610 38.017
+release  plain      8000      28.26      65.82       1.36      31.33       4.38  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.665 28.252
+count release plain 8000 first 666.417 65.814
+count release plain 8000 leave 12.643 1.349
+count release plain 8000 successor 8.057 0.812
+count release plain 8000 rebuild 329.956 30.358
+== 3b1a39dd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      37.46      72.15      15.09      44.62       5.61  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.848 37.442
+count release keyed 8000 first 666.614 72.140
+count release keyed 8000 leave 176.352 15.078
+count release keyed 8000 successor 11.323 1.596
+count release keyed 8000 rebuild 407.696 42.740
+release  plain      8000      51.68     114.97       2.39      57.74       6.28  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.753 51.670
+count release plain 8000 first 666.919 114.961
+count release plain 8000 leave 12.640 2.385
+count release plain 8000 successor 8.057 1.417
+count release plain 8000 rebuild 330.155 56.103
+== 3b1a39dd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      60.01     116.78      23.77      70.93       7.43  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.772 59.991
+count release keyed 8000 first 668.755 116.768
+count release keyed 8000 leave 177.146 23.760
+count release keyed 8000 successor 11.324 2.238
+count release keyed 8000 rebuild 407.676 68.518
+release  plain      8000      29.85      68.09       1.41      32.89       4.38  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.689 29.839
+count release plain 8000 first 666.216 68.082
+count release plain 8000 leave 12.639 1.405
+count release plain 8000 successor 8.057 0.848
+count release plain 8000 rebuild 329.881 31.884
+== 3b1a39dd-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.06      65.47      13.49      39.70       4.98  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.600 33.055
+count release keyed 8000 first 666.737 65.459
+count release keyed 8000 leave 177.064 13.477
+count release keyed 8000 successor 11.325 1.458
+count release keyed 8000 rebuild 407.590 38.023
+release  plain      8000      28.28      65.66       1.35      31.72       4.37  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.680 28.268
+count release plain 8000 first 666.214 65.654
+count release plain 8000 leave 12.639 1.338
+count release plain 8000 successor 8.057 0.820
+count release plain 8000 rebuild 329.950 30.749
+== 82199bb7-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.08      65.16      13.08      39.57       5.19  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.745 33.062
+count release keyed 8000 first 666.804 65.153
+count release keyed 8000 leave 178.124 13.071
+count release keyed 8000 successor 11.316 1.491
+count release keyed 8000 rebuild 407.647 37.882
+release  plain      8000      28.20      64.60       1.36      31.21       4.32  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.678 28.191
+count release plain 8000 first 666.248 64.598
+count release plain 8000 leave 12.644 1.355
+count release plain 8000 successor 8.057 0.825
+count release plain 8000 rebuild 329.943 30.246
+== 82199bb7-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.07      65.42      13.14      39.68       5.05  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.982 33.061
+count release keyed 8000 first 667.194 65.417
+count release keyed 8000 leave 179.243 13.135
+count release keyed 8000 successor 11.315 1.462
+count release keyed 8000 rebuild 407.631 38.012
+release  plain      8000      28.19      64.74       1.35      31.10       4.27  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.733 28.181
+count release plain 8000 first 666.306 64.728
+count release plain 8000 leave 12.640 1.339
+count release plain 8000 successor 8.057 0.821
+count release plain 8000 rebuild 329.969 30.130
+== 82199bb7-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.96      64.90      13.27      39.89       5.36  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.619 32.947
+count release keyed 8000 first 666.791 64.891
+count release keyed 8000 leave 179.109 13.267
+count release keyed 8000 successor 11.317 1.384
+count release keyed 8000 rebuild 407.617 38.163
+release  plain      8000      28.14      64.62       1.34      31.26       4.28  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.670 28.133
+count release plain 8000 first 666.078 64.613
+count release plain 8000 leave 12.645 1.329
+count release plain 8000 successor 8.057 0.819
+count release plain 8000 rebuild 330.003 30.275
+== 82199bb7-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.98      64.91      13.18      39.57       5.16  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.611 32.972
+count release keyed 8000 first 666.689 64.905
+count release keyed 8000 leave 179.069 13.172
+count release keyed 8000 successor 11.317 1.470
+count release keyed 8000 rebuild 407.626 37.916
+release  plain      8000      28.22      64.70       1.34      31.26       4.24  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.681 28.213
+count release plain 8000 first 666.288 64.693
+count release plain 8000 leave 12.643 1.332
+count release plain 8000 successor 8.057 0.829
+count release plain 8000 rebuild 329.965 30.280
+== 82199bb7-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.25      64.87      13.14      39.60       5.09  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.596 33.238
+count release keyed 8000 first 666.422 64.859
+count release keyed 8000 leave 178.262 13.137
+count release keyed 8000 successor 11.320 1.538
+count release keyed 8000 rebuild 407.570 37.829
+release  plain      8000      28.15      64.84       1.34      31.31       4.31  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.671 28.142
+count release plain 8000 first 666.150 64.832
+count release plain 8000 leave 12.642 1.335
+count release plain 8000 successor 8.057 0.854
+count release plain 8000 rebuild 329.980 30.283
+== bb646836-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.82      65.49      13.08      39.46       4.97  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.731 32.809
+count release keyed 8000 first 667.148 65.485
+count release keyed 8000 leave 177.366 13.068
+count release keyed 8000 successor 11.331 1.506
+count release keyed 8000 rebuild 407.573 37.725
+release  plain      8000      28.28      64.83       1.32      31.26       4.30  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.710 28.273
+count release plain 8000 first 666.246 64.820
+count release plain 8000 leave 12.721 1.311
+count release plain 8000 successor 8.057 0.806
+count release plain 8000 rebuild 329.943 30.298
+== bb646836-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.64      64.91      13.14      39.15       5.03  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.616 32.629
+count release keyed 8000 first 666.845 64.907
+count release keyed 8000 leave 177.240 13.136
+count release keyed 8000 successor 11.320 1.420
+count release keyed 8000 rebuild 407.553 37.525
+release  plain      8000      28.28      64.92       1.33      31.24       4.45  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.685 28.272
+count release plain 8000 first 666.153 64.908
+count release plain 8000 leave 12.719 1.318
+count release plain 8000 successor 8.057 0.805
+count release plain 8000 rebuild 330.004 30.265
+== bb646836-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.05      65.15      13.12      39.53       5.34  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.798 33.044
+count release keyed 8000 first 666.953 65.149
+count release keyed 8000 leave 177.268 13.110
+count release keyed 8000 successor 11.317 1.489
+count release keyed 8000 rebuild 407.628 37.801
+release  plain      8000      28.18      65.21       1.32      31.08       4.32  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.675 28.172
+count release plain 8000 first 666.307 65.205
+count release plain 8000 leave 12.721 1.319
+count release plain 8000 successor 8.057 0.796
+count release plain 8000 rebuild 329.982 30.139
+== bb646836-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.11      65.57      13.24      39.99       5.05  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.730 33.101
+count release keyed 8000 first 666.832 65.564
+count release keyed 8000 leave 177.272 13.227
+count release keyed 8000 successor 11.315 1.439
+count release keyed 8000 rebuild 407.598 38.356
+release  plain      8000      28.24      64.79       1.32      31.23       4.35  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.700 28.234
+count release plain 8000 first 666.380 64.787
+count release plain 8000 leave 12.719 1.312
+count release plain 8000 successor 8.057 0.797
+count release plain 8000 rebuild 330.054 30.289
+== bb646836-count
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.88      65.32      13.01      39.38       5.30  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 358.665 32.869
+count release keyed 8000 first 666.909 65.311
+count release keyed 8000 leave 177.255 13.004
+count release keyed 8000 successor 11.317 1.438
+count release keyed 8000 rebuild 407.646 37.755
+release  plain      8000      28.23      64.70       1.32      31.21       4.34  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 306.684 28.217
+count release plain 8000 first 666.124 64.695
+count release plain 8000 leave 12.720 1.316
+count release plain 8000 successor 8.057 0.795
+count release plain 8000 rebuild 330.006 30.264
+== d4b17f5f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      55.44     115.27       8.89      80.72       4.99  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 554.630 55.430
+count release keyed 8000 first 1139.693 115.266
+count release keyed 8000 leave 118.950 8.879
+count release keyed 8000 successor 6.824 0.738
+count release keyed 8000 rebuild 738.036 79.790
+release  plain      8000      76.96     142.85       0.51     106.82       4.44  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 920.918 76.952
+count release plain 8000 first 1139.522 142.845
+count release plain 8000 leave 4.412 0.503
+count release plain 8000 successor 5.644 0.767
+count release plain 8000 rebuild 1105.233 105.901
+== d4b17f5f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      55.14     116.11       8.95      78.65       4.48  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 554.988 55.129
+count release keyed 8000 first 1139.744 116.107
+count release keyed 8000 leave 119.090 8.944
+count release keyed 8000 successor 6.820 0.734
+count release keyed 8000 rebuild 737.907 77.725
+release  plain      8000      74.65     120.17       0.44      95.84       4.39  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 920.882 74.642
+count release plain 8000 first 1139.211 120.163
+count release plain 8000 leave 4.413 0.436
+count release plain 8000 successor 5.644 0.675
+count release plain 8000 rebuild 1105.154 94.924
+== d4b17f5f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      55.87     114.38       8.84      78.48       4.73  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 554.371 55.857
+count release keyed 8000 first 1139.161 114.371
+count release keyed 8000 leave 118.926 8.824
+count release keyed 8000 successor 6.820 0.763
+count release keyed 8000 rebuild 737.896 77.534
+release  plain      8000      73.52     120.00       0.44      95.33       4.26  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 920.866 73.512
+count release plain 8000 first 1139.405 119.991
+count release plain 8000 leave 4.415 0.432
+count release plain 8000 successor 5.644 0.679
+count release plain 8000 rebuild 1105.147 94.503
+== d4b17f5f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      55.23     114.68       8.84      77.99       4.73  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 554.375 55.225
+count release keyed 8000 first 1139.511 114.673
+count release keyed 8000 leave 118.605 8.825
+count release keyed 8000 successor 6.821 0.734
+count release keyed 8000 rebuild 737.970 77.082
+release  plain      8000      74.14     119.91       0.43      95.29       4.33  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 920.903 74.128
+count release plain 8000 first 1139.193 119.907
+count release plain 8000 leave 4.330 0.425
+count release plain 8000 successor 5.644 0.677
+count release plain 8000 rebuild 1105.102 94.470
+== d4b17f5f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      55.35     115.74       8.81      78.46       4.69  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 554.407 55.335
+count release keyed 8000 first 1139.416 115.731
+count release keyed 8000 leave 119.250 8.806
+count release keyed 8000 successor 6.820 0.732
+count release keyed 8000 rebuild 737.945 77.545
+release  plain      8000      72.55     119.73       0.43      95.53       4.27  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 920.867 72.539
+count release plain 8000 first 1139.406 119.724
+count release plain 8000 leave 4.330 0.428
+count release plain 8000 successor 5.644 0.670
+count release plain 8000 rebuild 1105.111 94.745
+== b5e0689f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.90      68.85      13.94      39.52       5.19  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.464 33.889
+count release keyed 8000 first 663.826 68.841
+count release keyed 8000 leave 177.147 13.931
+count release keyed 8000 successor 11.381 1.529
+count release keyed 8000 rebuild 394.681 37.778
+release  plain      8000      27.93      65.03       1.36      30.19       4.43  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.299 27.918
+count release plain 8000 first 663.349 65.027
+count release plain 8000 leave 12.645 1.352
+count release plain 8000 successor 8.071 0.817
+count release plain 8000 rebuild 316.762 29.228
+== b5e0689f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.30      65.56      13.40      38.27       5.12  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.365 32.288
+count release keyed 8000 first 663.773 65.552
+count release keyed 8000 leave 176.965 13.389
+count release keyed 8000 successor 11.387 1.446
+count release keyed 8000 rebuild 394.635 36.591
+release  plain      8000      28.15      73.32       1.45      36.13       5.16  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.259 28.136
+count release plain 8000 first 663.767 73.309
+count release plain 8000 leave 12.568 1.441
+count release plain 8000 successor 8.071 0.960
+count release plain 8000 rebuild 316.801 34.944
+== b5e0689f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      36.39      71.45      13.98      40.18       5.21  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.364 36.382
+count release keyed 8000 first 664.034 71.448
+count release keyed 8000 leave 177.067 13.971
+count release keyed 8000 successor 11.388 1.526
+count release keyed 8000 rebuild 394.723 38.482
+release  plain      8000      27.88      65.68       1.36      30.42       4.32  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.273 27.864
+count release plain 8000 first 663.604 65.673
+count release plain 8000 leave 12.567 1.353
+count release plain 8000 successor 8.071 0.813
+count release plain 8000 rebuild 316.789 29.457
+== b5e0689f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.32      65.46      13.64      38.27       5.18  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.335 32.312
+count release keyed 8000 first 663.648 65.451
+count release keyed 8000 leave 178.099 13.632
+count release keyed 8000 successor 11.383 1.434
+count release keyed 8000 rebuild 394.693 36.741
+release  plain      8000      27.73      65.13       1.35      30.16       4.42  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.252 27.718
+count release plain 8000 first 663.418 65.119
+count release plain 8000 leave 12.564 1.340
+count release plain 8000 successor 8.077 0.821
+count release plain 8000 rebuild 316.767 29.179
+== b5e0689f-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.08      66.48      13.95      39.17       5.45  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.357 33.064
+count release keyed 8000 first 663.716 66.470
+count release keyed 8000 leave 177.288 13.937
+count release keyed 8000 successor 11.382 1.583
+count release keyed 8000 rebuild 394.710 37.368
+release  plain      8000      33.06      73.62       1.50      33.88       4.45  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.287 33.056
+count release plain 8000 first 663.442 73.612
+count release plain 8000 leave 12.646 1.497
+count release plain 8000 successor 8.073 0.915
+count release plain 8000 rebuild 316.804 32.807
+== 2fbc3109-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.51      64.93      13.24      38.62       5.03  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.275 32.504
+count release keyed 8000 first 664.352 64.918
+count release keyed 8000 leave 177.126 13.223
+count release keyed 8000 successor 11.387 1.447
+count release keyed 8000 rebuild 394.626 36.951
+release  plain      8000      28.03      65.20       1.37      30.47       4.40  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.264 28.023
+count release plain 8000 first 663.891 65.189
+count release plain 8000 leave 12.644 1.357
+count release plain 8000 successor 8.071 0.817
+count release plain 8000 rebuild 316.785 29.474
+== 2fbc3109-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.02      64.60      13.08      38.09       5.02  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.215 32.009
+count release keyed 8000 first 664.086 64.590
+count release keyed 8000 leave 177.643 13.076
+count release keyed 8000 successor 11.381 1.468
+count release keyed 8000 rebuild 394.583 36.414
+release  plain      8000      27.75      64.03       1.34      30.05       4.42  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.239 27.738
+count release plain 8000 first 663.597 64.021
+count release plain 8000 leave 12.645 1.334
+count release plain 8000 successor 8.071 0.810
+count release plain 8000 rebuild 316.776 29.090
+== 2fbc3109-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.25      64.70      12.99      37.98       5.26  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.253 32.235
+count release keyed 8000 first 664.354 64.691
+count release keyed 8000 leave 177.634 12.979
+count release keyed 8000 successor 11.378 1.435
+count release keyed 8000 rebuild 394.599 36.353
+release  plain      8000      27.98      64.65       1.35      30.44       4.35  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.253 27.967
+count release plain 8000 first 663.693 64.644
+count release plain 8000 leave 12.727 1.346
+count release plain 8000 successor 8.071 0.823
+count release plain 8000 rebuild 316.758 29.461
+== 2fbc3109-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.57      65.66      13.26      38.80       5.34  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.245 32.561
+count release keyed 8000 first 664.412 65.657
+count release keyed 8000 leave 178.263 13.246
+count release keyed 8000 successor 11.374 1.482
+count release keyed 8000 rebuild 394.710 37.058
+release  plain      8000      29.17      67.80       1.40      31.93       4.64  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.263 29.161
+count release plain 8000 first 663.427 67.789
+count release plain 8000 leave 12.646 1.392
+count release plain 8000 successor 8.071 0.861
+count release plain 8000 rebuild 316.793 30.938
+== 2fbc3109-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.41      65.87      13.45      39.32       5.02  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.297 33.405
+count release keyed 8000 first 664.319 65.862
+count release keyed 8000 leave 177.638 13.437
+count release keyed 8000 successor 11.378 1.506
+count release keyed 8000 rebuild 394.619 37.569
+release  plain      8000      28.25      65.18       1.36      30.46       4.33  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.258 28.241
+count release plain 8000 first 663.740 65.169
+count release plain 8000 leave 12.727 1.355
+count release plain 8000 successor 8.071 0.825
+count release plain 8000 rebuild 316.737 29.493
+== 860315bd-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      51.52     115.71      23.63      68.90       6.29  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.960 51.509
+count release keyed 8000 first 664.609 115.699
+count release keyed 8000 leave 178.009 23.615
+count release keyed 8000 successor 11.400 2.243
+count release keyed 8000 rebuild 394.752 66.428
+release  plain      8000      29.25      67.94       1.40      32.41       4.94  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.241 29.240
+count release plain 8000 first 664.378 67.930
+count release plain 8000 leave 12.643 1.399
+count release plain 8000 successor 8.075 0.901
+count release plain 8000 rebuild 316.763 31.215
+== 860315bd-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      38.60      72.54      14.64      42.96       5.74  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.278 38.594
+count release keyed 8000 first 665.085 72.533
+count release keyed 8000 leave 177.977 14.631
+count release keyed 8000 successor 11.379 1.618
+count release keyed 8000 rebuild 394.642 41.140
+release  plain      8000      29.12      67.67       1.38      30.97       4.44  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.256 29.112
+count release plain 8000 first 663.902 67.663
+count release plain 8000 leave 12.725 1.372
+count release plain 8000 successor 8.071 0.826
+count release plain 8000 rebuild 316.729 30.005
+== 860315bd-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.92      65.91      13.33      38.82       5.14  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.376 32.914
+count release keyed 8000 first 664.331 65.903
+count release keyed 8000 leave 177.157 13.322
+count release keyed 8000 successor 11.377 1.464
+count release keyed 8000 rebuild 394.624 37.094
+release  plain      8000      28.34      65.98       1.38      30.94       4.53  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.256 28.335
+count release plain 8000 first 663.852 65.967
+count release plain 8000 leave 12.727 1.376
+count release plain 8000 successor 8.071 0.854
+count release plain 8000 rebuild 316.734 29.967
+== 860315bd-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      33.39      66.31      13.75      39.71       5.43  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.381 33.379
+count release keyed 8000 first 664.073 66.302
+count release keyed 8000 leave 178.093 13.736
+count release keyed 8000 successor 11.377 1.467
+count release keyed 8000 rebuild 394.633 38.042
+release  plain      8000      28.34      65.50       1.36      30.83       4.45  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.286 28.335
+count release plain 8000 first 663.861 65.499
+count release plain 8000 leave 12.643 1.350
+count release plain 8000 successor 8.071 0.825
+count release plain 8000 rebuild 316.759 29.859
+== 860315bd-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.93      65.58      13.56      38.72       5.40  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.304 32.921
+count release keyed 8000 first 664.380 65.578
+count release keyed 8000 leave 178.265 13.549
+count release keyed 8000 successor 11.378 1.499
+count release keyed 8000 rebuild 394.674 37.011
+release  plain      8000      40.32      92.80       1.88      44.05       5.29  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.279 40.315
+count release plain 8000 first 663.899 92.793
+count release plain 8000 leave 12.649 1.870
+count release plain 8000 successor 8.071 1.115
+count release plain 8000 rebuild 316.763 42.706
+== bb646836-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      42.53      86.35      18.07      51.35       6.16  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.334 42.524
+count release keyed 8000 first 663.863 86.347
+count release keyed 8000 leave 177.952 18.065
+count release keyed 8000 successor 11.380 1.875
+count release keyed 8000 rebuild 394.653 49.322
+release  plain      8000      36.79      86.71       1.72      41.68       5.26  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.272 36.788
+count release plain 8000 first 663.757 86.709
+count release plain 8000 leave 12.730 1.714
+count release plain 8000 successor 8.071 1.035
+count release plain 8000 rebuild 316.780 40.465
+== bb646836-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      42.59      86.93      18.56      52.09       6.11  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.191 42.579
+count release keyed 8000 first 664.321 86.927
+count release keyed 8000 leave 177.127 18.551
+count release keyed 8000 successor 11.379 1.930
+count release keyed 8000 rebuild 394.570 49.935
+release  plain      8000      31.48      70.76       1.40      32.03       4.64  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.240 31.471
+count release plain 8000 first 663.795 70.747
+count release plain 8000 leave 12.724 1.397
+count release plain 8000 successor 8.071 0.855
+count release plain 8000 rebuild 316.740 31.046
+== bb646836-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.79      65.25      13.41      38.57       5.10  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.297 32.782
+count release keyed 8000 first 664.484 65.243
+count release keyed 8000 leave 178.091 13.397
+count release keyed 8000 successor 11.377 1.435
+count release keyed 8000 rebuild 394.657 36.858
+release  plain      8000      27.91      64.53       1.34      30.19       4.36  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.234 27.896
+count release plain 8000 first 663.808 64.522
+count release plain 8000 leave 12.648 1.337
+count release plain 8000 successor 8.072 0.803
+count release plain 8000 rebuild 316.761 29.212
+== bb646836-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      32.38      65.08      13.08      38.27       4.89  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.335 32.367
+count release keyed 8000 first 664.422 65.077
+count release keyed 8000 leave 178.271 13.071
+count release keyed 8000 successor 11.380 1.424
+count release keyed 8000 rebuild 394.652 36.512
+release  plain      8000      27.86      64.52       1.34      30.23       4.39  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.239 27.855
+count release plain 8000 first 663.865 64.516
+count release plain 8000 leave 12.644 1.333
+count release plain 8000 successor 8.071 0.804
+count release plain 8000 rebuild 316.765 29.277
+== bb646836-ships
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      8000      45.67      90.78      18.57      53.97       6.47  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 351.390 45.659
+count release keyed 8000 first 664.603 90.776
+count release keyed 8000 leave 177.958 18.555
+count release keyed 8000 successor 11.375 1.815
+count release keyed 8000 rebuild 394.648 51.935
+release  plain      8000      29.32      68.28       1.39      32.24       4.39  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 300.308 29.313
+count release plain 8000 first 663.716 68.271
+count release plain 8000 leave 12.644 1.382
+count release plain 8000 successor 8.071 0.843
+count release plain 8000 rebuild 316.842 31.250
+== sizes d4b17f5f
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      1000       1.50       5.40       6.46       1.78       0.25  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 1000 build 18.736 1.502
+count release keyed 1000 first 63.800 5.395
+count release keyed 1000 leave 97.507 6.458
+count release keyed 1000 successor 0.863 0.086
+count release keyed 1000 rebuild 20.883 1.685
+release  keyed      4000      13.29      36.22       7.56      19.12       1.79  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 4000 build 161.073 13.281
+count release keyed 4000 first 390.133 36.218
+count release keyed 4000 leave 106.721 7.553
+count release keyed 4000 successor 3.421 0.365
+count release keyed 4000 rebuild 206.084 18.695
+release  keyed      8000      54.78     117.86       8.87      78.69       6.17  1000 of 1000 typed values kept, 111904 bytes
+count release keyed 8000 build 553.263 54.764
+count release keyed 8000 first 1141.402 117.856
+count release keyed 8000 leave 119.082 8.860
+count release keyed 8000 successor 6.820 0.732
+count release keyed 8000 rebuild 736.738 77.748
+release  plain      1000       2.71       9.86       0.19       3.14       0.49  1000 of 1000 typed values kept, 118 bytes
+count release plain 1000 build 21.687 2.707
+count release plain 1000 first 63.812 9.851
+count release plain 1000 leave 1.364 0.183
+count release plain 1000 successor 0.716 0.134
+count release plain 1000 rebuild 23.893 2.997
+release  plain      4000      30.16      66.91       0.43      42.36       2.53  1000 of 1000 typed values kept, 118 bytes
+count release plain 4000 build 242.745 30.152
+count release plain 4000 first 390.183 66.905
+count release plain 4000 leave 2.669 0.417
+count release plain 4000 successor 2.828 0.520
+count release plain 4000 rebuild 288.090 41.681
+release  plain      8000      72.52     120.05       0.44      95.32       5.32  1000 of 1000 typed values kept, 118 bytes
+count release plain 8000 build 919.523 72.512
+count release plain 8000 first 1140.388 120.047
+count release plain 8000 leave 4.417 0.430
+count release plain 8000 successor 5.644 0.668
+count release plain 8000 rebuild 1103.865 94.549
+== sizes b5e0689f
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      1000       1.93       5.58       8.51       2.93       0.54  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 1000 build 19.120 1.923
+count release keyed 1000 first 56.813 5.575
+count release keyed 1000 leave 113.568 8.499
+count release keyed 1000 successor 1.460 0.209
+count release keyed 1000 rebuild 26.664 2.676
+release  keyed      4000      19.09      44.63      18.81      28.30       3.53  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 4000 build 119.071 19.075
+count release keyed 4000 first 274.017 44.622
+count release keyed 4000 leave 140.259 18.797
+count release keyed 4000 successor 5.727 1.149
+count release keyed 4000 rebuild 142.705 27.051
+release  keyed      8000      36.50      68.52      14.07      39.96       5.12  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 350.795 36.491
+count release keyed 8000 first 664.117 68.512
+count release keyed 8000 leave 177.187 14.060
+count release keyed 8000 successor 11.378 1.483
+count release keyed 8000 rebuild 394.640 38.270
+release  plain      1000       1.15       4.72       0.19       1.52       0.27  1000 of 1000 typed values kept, 120 bytes
+count release plain 1000 build 12.745 1.148
+count release plain 1000 first 56.782 4.720
+count release plain 1000 leave 2.720 0.191
+count release plain 1000 successor 1.026 0.098
+count release plain 1000 rebuild 16.810 1.419
+release  plain      4000       8.55      23.80       0.69       9.89       1.75  1000 of 1000 typed values kept, 120 bytes
+count release plain 4000 build 93.080 8.541
+count release plain 4000 first 268.904 23.794
+count release plain 4000 leave 6.884 0.686
+count release plain 4000 successor 4.050 0.414
+count release plain 4000 rebuild 102.398 9.421
+release  plain      8000      27.57      65.72       1.35      30.05       5.23  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 298.967 27.565
+count release plain 8000 first 665.349 65.709
+count release plain 8000 leave 12.648 1.343
+count release plain 8000 successor 8.071 0.808
+count release plain 8000 rebuild 315.404 29.098
+== sizes 860315bd
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      1000       1.64       4.71       7.42       2.41       0.33  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 1000 build 19.108 1.639
+count release keyed 1000 first 56.845 4.705
+count release keyed 1000 leave 113.680 7.413
+count release keyed 1000 successor 1.458 0.140
+count release keyed 1000 rebuild 26.603 2.261
+release  keyed      4000      10.59      24.31       9.77      13.61       2.21  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 4000 build 118.288 10.583
+count release keyed 4000 first 272.495 24.304
+count release keyed 4000 leave 140.306 9.767
+count release keyed 4000 successor 5.731 0.584
+count release keyed 4000 rebuild 142.523 12.920
+release  keyed      8000      34.42      73.90      15.08      42.54       5.37  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 350.793 34.409
+count release keyed 8000 first 664.430 73.893
+count release keyed 8000 leave 178.113 15.069
+count release keyed 8000 successor 11.374 1.497
+count release keyed 8000 rebuild 394.722 40.825
+release  plain      1000       1.21       4.91       0.21       1.61       0.28  1000 of 1000 typed values kept, 120 bytes
+count release plain 1000 build 12.740 1.212
+count release plain 1000 first 56.830 4.904
+count release plain 1000 leave 2.814 0.208
+count release plain 1000 successor 1.026 0.104
+count release plain 1000 rebuild 16.788 1.500
+release  plain      4000       8.94      24.50       0.70      10.14       1.77  1000 of 1000 typed values kept, 120 bytes
+count release plain 4000 build 93.060 8.933
+count release plain 4000 first 269.005 24.497
+count release plain 4000 leave 6.957 0.698
+count release plain 4000 successor 4.050 0.416
+count release plain 4000 rebuild 102.307 9.632
+release  plain      8000      28.66      65.82       1.40      30.57       5.31  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 298.891 28.649
+count release plain 8000 first 665.108 65.810
+count release plain 8000 leave 12.729 1.391
+count release plain 8000 successor 8.071 0.824
+count release plain 8000 rebuild 315.299 29.530
+== sizes bb646836
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed      1000       1.66       4.76       7.58       2.45       0.35  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 1000 build 19.110 1.660
+count release keyed 1000 first 56.833 4.759
+count release keyed 1000 leave 115.293 7.572
+count release keyed 1000 successor 1.463 0.143
+count release keyed 1000 rebuild 26.625 2.297
+release  keyed      4000      10.69      24.54       9.92      13.83       2.11  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 4000 build 118.299 10.682
+count release keyed 4000 first 272.473 24.535
+count release keyed 4000 leave 141.908 9.915
+count release keyed 4000 successor 5.727 0.602
+count release keyed 4000 rebuild 142.532 13.171
+release  keyed      8000      32.64      66.12      13.38      38.59       5.18  1000 of 1000 typed values kept, 143835 bytes
+count release keyed 8000 build 350.693 32.633
+count release keyed 8000 first 663.858 66.117
+count release keyed 8000 leave 179.582 13.367
+count release keyed 8000 successor 11.374 1.376
+count release keyed 8000 rebuild 394.691 36.963
+release  plain      1000       1.17       4.73       0.20       1.56       0.28  1000 of 1000 typed values kept, 120 bytes
+count release plain 1000 build 12.744 1.168
+count release plain 1000 first 56.824 4.728
+count release plain 1000 leave 2.733 0.194
+count release plain 1000 successor 1.027 0.104
+count release plain 1000 rebuild 16.808 1.448
+release  plain      4000       8.88      24.38       0.71      10.10       1.71  1000 of 1000 typed values kept, 120 bytes
+count release plain 4000 build 93.057 8.878
+count release plain 4000 first 269.018 24.376
+count release plain 4000 leave 6.885 0.701
+count release plain 4000 successor 4.050 0.412
+count release plain 4000 rebuild 102.446 9.651
+release  plain      8000      28.04      65.29       1.37      30.39       5.19  1000 of 1000 typed values kept, 120 bytes
+count release plain 8000 build 299.002 28.034
+count release plain 8000 first 665.116 65.280
+count release plain 8000 leave 12.646 1.356
+count release plain 8000 successor 8.072 0.812
+count release plain 8000 rebuild 315.352 29.428
