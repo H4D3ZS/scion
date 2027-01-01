@@ -30,6 +30,9 @@ Gone with their holes: written results, waivers, `supersedes`, `body`, change re
 Found while building it, by the author: a person taken off the list could sign a list of their own dated before that; an entry could be put aside in another directory of the
 repository, where it counted as not lost. Both have a test.
 
+**Fewer lines: not met on the plain count.** It's 1,879 lines against 1,712, or 1,489 against 1,408 without comments and blank lines. It does more now: the approval command, `scion new`, the
+status page, the next step and the release gate.
+
 ### Going through it as a developer
 
 A script made an app for each of the six ways of working and did only what the sentence after `Next:` says, from the first `scion check` to the last, with a throwaway key. It got stuck in
@@ -41,6 +44,20 @@ these places, all mended:
 | `hybrid`, `waterfall` | after the entry was written the sentence still said to write it | it says who signs it, and with what |
 | `devops` | everything was done, and nothing spoke of a release | the next story, or a release |
 | the second app on one computer | it was told of a pass that belonged to the first | a pass is spoken of only for the source it is of |
+
+### Moving over from the first version
+
+The changelog says to delete the old approvals, and the check reports a signature that is gone from Git. Whether the two go together was tried on 1 January with the program of `9d471e39`, in a
+`hybrid` project as the first version left it: a requirement, a story, a written result, a list of approvers and an approval with a good signature, all committed.
+
+| Step | `scion check` |
+|---|---|
+| As it was | fails: "[sdlc] has no setting `require`; there are methodology, signed and wip" |
+| `require` taken out | fails twice, by name: `acceptance/ACC-0001.toml` is no record, and `approvals/APR-0001.toml` is not an entry |
+| `acceptance/`, `approvals/` and `approvers` deleted, and committed | no finding, and the next step: begin STORY-0001. The old signature is not reported as gone, because it was never an entry |
+| `scion knowledge approval approvers --add owner --key <key.pub>` | writes the first entry and prints the line that signs it |
+
+Done once, by hand. It is no test of the suite. A release record of the first version was not among the files.
 
 ### Do the tests hold what they say
 
