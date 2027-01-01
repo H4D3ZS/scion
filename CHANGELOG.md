@@ -91,6 +91,8 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   included. A `POST` is sent once, a transfer has an end, 64
   notifications wait at most, and an exception on a thread of the runner no longer ends the app.
 - Each module of the system finds the others in an app that was started without a screen. A sign-out stops what `carry_on` runs.
+- On Android an answer that is given again has the full time for its handler. The app was frozen in the middle of a longer one.
+- An app with Live Activities can be built for the Mac, and `scion verify --native` shows its screens.
 - `scion check` warns when a handler is registered while a screen is built, or `main.rs` does not call `on_launch` (SCION035).
 - `background_push`, `background_tasks::carry_on` (iOS 26 shows it), `transfers` and `app_group`.
 - **Breaking**: the module `push` is two. `notifications` is what the phone shows by itself and needs no entitlement and no profile;
