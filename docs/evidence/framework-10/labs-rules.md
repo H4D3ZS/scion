@@ -5,7 +5,9 @@ front page. 1,089 pictures had found none of it, because every picture was right
 down first and tried on data that is made up, and the faults were corrected until the rules held.
 
 Tiers: **unit** (the domain on its own), **headless** (the screens in a tree without a phone), **catalyst** (UIKit in a window of a Mac),
-**compiled**. No phone and no emulator was used.
+**emulator** (Android 16 on a Mac), **compiled**. No phone was used.
+
+A commit that is named here and is not in the public history is a working state of these changes, before they were put in order.
 
 ## What is always true
 
@@ -44,8 +46,11 @@ Two points of what the eye sees that are not in the apps' own code:
   the pictures: iOS was asked to align text "naturally", which goes by its letters and not by the direction of the app. The correction, with a
   test on UIKit (`check_sides` in `crates/scion-ios/tests/mac_answers/lines.rs`), is in the work on native iOS and not in this tree. Pictures of
   both apps with the direction forced: *not executed* yet.
-- **At the largest type** pickers, segmented controls and the titles of bars stay small. *Open*. They are UIKit's own, and UIKit may not let them
-  grow, but that is a guess until a program with nothing but UIKit in it stands beside them.
+- **At the largest type** pickers, segmented controls and the titles of bars stay small. *Open*, and it cannot be judged on a Mac. A program with
+  nothing but UIKit in it shows why: in a window of a Mac, UIKit's type does not grow for anybody. Asked for the largest size, its own body font is
+  17 points, as at the usual one, and so is a plain label that follows the size. So the pictures of tier catalyst at 1.75 and at the largest type show
+  what Scion draws itself and say nothing about a control of the system. Whether UIKit lets these three grow on an iPhone is *not executed*: it
+  needs a Simulator or a phone.
 
 Two of the reader's tests were taken out because the whole app passes them where one screen alone did not. The one about a goal's percentage
 looked at the old figure as well, which rolls out and is hidden from a reader; it looks at the one that is shown now.
@@ -79,3 +84,176 @@ midnight. It asks now. No test here shows it.
 
 They ran before the last seven changes of style and before the move to `c4238268`, which touches no crate. Pictures did not find the faults
 above, and they do not prove that there are no others.
+
+## On the Android emulator
+
+API 36, 1080 by 2340 pixels, the two apps as they were at `d500ff41`. **Their packages were made from the root of the repository, which takes the
+name, the settings and the pictures of the root and not those of the app.** So what depends on those is *inconclusive* in this run: the photographs
+of Travel, the id, Face ID and sharing. Packed from their own folders both were refused, because their ids had a hyphen; they have none now.
+
+| What | State |
+|---|---|
+| Finance, light and dark: the lock, the five tabs, the line one can touch | seen, in order |
+| Finance, in one of the two: alerts, accounts, one account and its form, calendar, bills, goals, a payment and its form, filters, a budget and its form, cash flow, one category | seen, in order but for what follows |
+| A sheet that is opened | **failed** in both. "New goal" of Finance ends behind the bar of tabs, so "Start saving" cannot be reached. "Filters" of Travel lies behind it whole |
+| A short flick on the open sheet: 412 pixels, which is 150 points, in 80 ms | **failed** in Finance. It slides out of sight and is still open. What is left is a grey box that no tap removes, and "+" does nothing. In Travel there was nothing to flick. These packages have the runner from before `e69ae721`, which told a fast finger as a slow one, so this says nothing about a flick with that correction |
+| The back button of the system with a sheet open | **failed** in Finance: it leaves the page and does not close the sheet |
+| The same with a keyboard on the screen | *inconclusive*: the tool that drives the emulator brings an invisible one |
+| The fields for the passcode and for search | **failed**: the system's own line under a field runs through them |
+| Every other page of Travel, the region, midnight | in the second run |
+
+A slow drag by the same 150 points, and a flick whose speed is told correctly, are in the second run.
+
+Where a sheet is called from decides what it can cover:
+
+| Sheet | Called | On the emulator |
+|---|---|---|
+| Finance, "New goal" | in its screen | its end is behind the bar of tabs |
+| Travel, "Filters" | in its screen | the whole of it is behind the bar |
+| Travel, "Add to a list" | in the root, after the tabs | it covers the window (second run) |
+
+An overlay is as large, and as far in front, as the place it is called from. `mount_native` tells people to call it in the screen, which is the
+place where it does not work.
+
+**The ids have changed**, from `com.scion.scion-finance` and `dev.scion.scion-travel` to `dev.scion.finance` and `dev.scion.travel`. On an iPhone
+each is a new app: a ledger or a journey in a development build that is installed stays with the old one.
+
+The sheet and the line under a field are the framework's. No application of this repository but these two opens a `BottomSheet` with `mount_native`, so
+no other would have shown it.
+
+### The second run, with packages that are the apps' own
+
+Packages of `cd5f14e9`, made from the folder of each app, with its own id, settings and pictures, and with the runner that tells the speed of a
+finger as it is (`9e5a211e`). 412 pixels are 150 points.
+
+| | Travel, "Filters", called in its screen | Finance, "New goal", called in its screen | Travel, "Add to a list", called after the tabs |
+|---|---|---|---|
+| At rest | wholly behind the tabs | its end behind them | covers the window and darkens all of it; its last row is partly under the buttons of the system |
+| Flick, 150 points in 80 ms | nothing to take hold of | closes | closes |
+| Slow, 150 points in 2.5 s | nothing to take hold of | out of sight and still open | springs back |
+| Slow, 200 points in 2.8 s | | | out of sight and still open |
+
+- **A sheet that a flick has closed does not come back** ("New goal", twice): it is opened out of sight, and its page is dead until the app is started
+  again. "Add to a list" does come back. Why the two differ is not known.
+  **Repaired in `84196f1f` and seen on the emulator:** flick, then "+", three times in a row, and each time the sheet is back where it was first, the
+  lower part of the screen the same to the pixel. The package was `e75e6823`, which is the public head `75051481` with the changes of this record; the
+  code of the sheet in it is the public one.
+- Where a sheet lay before it went out of sight, a tap does nothing. Elsewhere on the darkened page it closes the sheet.
+- The system's back button with "Add to a list" open leaves the app.
+
+| What | State |
+|---|---|
+| Travel, light: first page, a city, a journey, budget, packing, a day and its map, saved, lists and one list, gallery, alerts, you, settings, search, the form for a journey | seen, in order but for the map, whose words lay over its lowest place. They are under it now |
+| Travel, dark: first page, a city, saved, a journey, budget, a day, you, search | seen, in order |
+| Words on photographs | seen on some twenty of them, legible |
+| Export of the ledger | the system's sheet opens with the file. This system has no app that would take it |
+| German numbers and dates, a clock of 24 hours | seen in both |
+| Midnight with Finance left open | the new day is there at 00:00. The page jumped nearly to its top: open |
+| A real finger, a phone, a screen reader, Face ID, the sheet with a keyboard | *not executed* |
+
+## A test that agrees with the fault
+
+Two tests of the contrast check were green while the check looked in the wrong place. Frames count from the window. The check added them up as if each
+counted from its parent, and both tests wrote their frames by hand with the same mistake. **A test that builds its case with the same wrong picture
+of the world as the code cannot find that the picture is wrong.** The tests let the layout engine place things now, as a host does.
+
+How far the fault reaches, by reading:
+
+- **Headless audits:** only words whose nearest background is a gradient. They were judged by another part of it. A plain background needs no
+  position, and its results stand.
+- **Native audits:** not at all, because they do not judge contrast. So they say nothing about it either: "0 blocking findings" over a set of native
+  pictures was never evidence that the words in them can be read.
+
+Whether words that passed before fail now was measured over all 16 examples and both apps, with the corrected check, at `cd5f14e9`:
+
+| | |
+|---|---|
+| Words that passed before and fail now | **none** |
+| Passed with no finding about contrast | Finance, Travel, `store-paywall`, `notifications`, `plugin-probe`, `plugin-tour`, `scion-gallery`, and the reference app |
+| Travel | 1,768 findings with the old check, 1,737 with the first correction, **0** with both |
+| The same by wording | 1,638 failed before and pass now. The audit counts each text that is drawn, and this comparison counts a wording once for each screen and look. The other 130 are second and third captions with the same words on one screen: "5 places" three times on Discover, and eight wordings that stand there or on the traveller's page twice, each in 13 looks |
+| No result | 11 of the 18: see below |
+| Not judged at all, and the report says so | the contrast of 216 texts of Travel and 168 of Finance, over all looks: nothing opaque is behind them |
+
+So "none" is said of 7 out of 18, and only 4 of those declare routes: Finance, Travel, `store-paywall` and `notifications`. Of `plugin-probe`,
+`plugin-tour` and `scion-gallery` only the first screen is looked at.
+
+## What the audit does not open, and whether it says so
+
+| | |
+|---|---|
+| **An app the audit cannot reach** | `scion-go`, `scion-remote`, `scion-commerce-wasm`. Each builds itself with a function of another name, and the audit asks for `build_app` |
+| The same app under another name is audited | `hello-lippie`, which is the reference app; `hello-lippie-wasm` and `scion-gallery-wasm`, which are the way into a browser for two that are |
+| Not an app, nothing to audit | `android-contract-probe`, `motion-acceptance`, `motion-lab-wasm`, `native-input`, `hot-fixture`: programs that other checks drive |
+
+**The three in the first row are open.** Two of them are the applications of this repository in `apps/`, and no gate has audited their screens.
+
+What is said about it:
+
+- **Asked for one of them,** `scion verify` is not silent: it fails with exit status 1. But for a missing `build_app` it shows the compiler's error, which
+  looks like an app that does not build. It says in plain words only that a package does not depend on `scion`.
+- **Nothing says it of the whole repository.** The command looks at one project, and the gate names its apps by hand. What is not on that list is not
+  mentioned anywhere, so a clean gate reads as if all of them had passed.
+- An app without routes passes, and the report says that only the launch screen was verified.
+
+### The first audit of `scion-go` and `scion-remote`
+
+Both have a `build_app` now, through which the phone starts them too. They declare no routes, so this is **their first screen only**, in 24 looks, at
+`e75e6823`. Both **failed**. Nothing was repaired.
+
+| | `scion-go` | `scion-remote` |
+|---|---|---|
+| Words too pale, 2.15:1 | 52: "SCION GO · LIVE PREVIEW", "Load", "Reload" | 143: "Open Thread →", "2 new", "Running", "2h ago", the two lines about a branch |
+| Smaller than 44 points for a finger | 114: 71 of them by 2 points, and the lowest is 22 high | 243: between 30 and 40 high |
+| One control over another | 26 | none |
+
+- **The pale words have one cause:** both apps take the amber `F59E0B` as their accent and write with it on white. Only the light looks are red.
+- **The 26 are not a fault of the app, by reading.** The buttons are scrolled out below the end of their scroller, which cuts them off above the tabs. The
+  audit compares where controls were laid out and does not know that edge. That is a third gap of the audit, and this one is too strict.
+
+
+## What the contrast check does not see
+
+- Words straight on a picture, with no fill between, are compared with the page behind the picture.
+- The tint of a half-transparent fill with no picture under it does not count.
+
+Both can pass words that nobody can read, and both are open.
+
+## Seen in the native pictures, and open
+
+- The boxes of a passcode are filled from the right where the language is written from there. Numbers are written from the left in those languages
+  too. The field is the framework's (`otp_pin_input`).
+- At the largest type a payment in the list of Spending ends its second line with "…": the day, the category and "pending" do not fit in one line.
+
+## Where Finance is not what its specification asks for
+
+`docs/FINANCE_LAB_SPEC.md` asks for an "attachments placeholder" and a "split marker" on the page of a payment (screen 14). The app had both as
+lines, "Receipt: None attached" and "Split: Not split", and can neither attach nor split. The lines are gone, because they promised it. Both are **open**: whoever builds one brings its line
+back.
+
+## A gesture of Travel that waits, and what its tests do not prove
+
+It is written and is not in the app: a page "Change the order", on which the places of a list are dragged. The arrows on each row stay, for
+whoever cannot drag.
+
+**No application of this repository uses `zoomable_image`.** That is a gap and stays one: the photographs of Travel are 1,080 pixels wide, a
+phone has about as many, and a closer look would show nothing more.
+
+The tests hand the pan events to the handler themselves: began, moved 170 points, ended; then one write, and the place two rows further down.
+**It is a real caller of `ReorderableList`, and it closes only part of that gap.** The page works on a copy, so no place leaves it or comes back while
+a finger is down, and the faults that had to do with that still have no application that would meet them. They do not prove that a finger produces those events. `scion verify --all-screens` looks at screens as they stand; it drags nothing, and
+"Change the order" is not a route, so neither audit opens it. Its layout is checked by one headless test at phone size.
+
+It waits, and until then the lists have their arrows only. `docs/MOTION_PARITY.md` calls `ReorderableList` "for development only" until a second reading of motion says yes, and the one of 1 January said "not ready": one critical
+finding and seven major ones. These were open at `184411d2` when it was decided:
+
+| Finding | What a person sees | How it is known to be open there |
+|---|---|---|
+| 1, critical | A list flung within 0.7 seconds of a drop draws its rows up to 466 points from their place | the code is as the reader found it |
+| 4, major | On Android a row jumps when the first of two fingers lifts | the code is as the reader found it |
+| 5, major | A row is missing after a sync during a drag, in 180 of 400 random runs | the code is as the reader found it |
+| 6, major | After a change to dark with a row in the hand, the row stays larger, and on Android the rows fly at every scroll | reported, not checked again here |
+
+The gesture goes in the same batch as the corrections of these and the commit that takes the phrase away, and never before it. The other four
+major findings (2, 3, 7 and 8) are about rows that wrap, flicks, what is under a finger when a page is replaced, and cards that grow. They do
+not hang on this widget.
