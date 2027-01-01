@@ -34,9 +34,10 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   Release, Apple M1, median of three; before and now were measured in two sessions, which differed by up to 9 % for the plain list and 2 % for
   `cx.keyed`, and both differences at 8,000 rows are far larger than that. **These figures were measured before the last changes of this
   release, and two of the statements above are now known to be too kind.** On the released code, going dark with `cx.keyed` at 8,000 rows
-  takes about 162 ms rather than 134, and the cause is being looked for. And the commit the 134 was measured on, run again on a later
-  evening, gave 147 ms — so the 2 % session difference stated here is itself understated for `cx.keyed`, and the margin by which 134 beats
-  113 is smaller than it reads. The difference in kind stands; the size of it will be corrected here once it has been measured per commit.
+  takes about 162 ms. The commit the 134 was measured on took 147 on that same evening, so times from different sessions differ by more
+  than the 2 % stated here. Measured side by side, the released code is about 10 % slower than that commit, and that commit was about 19 %
+  slower than the one before the repair. The cause of the 10 % is being looked for. The difference in kind stands; the size of it will be
+  corrected here once it has been measured per commit.
   1,000 typed rows
   take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit where about 1,828 did.
 - **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
