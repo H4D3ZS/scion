@@ -3350,7 +3350,8 @@ impl<'a> UiContext<'a> {
     /// It covers the window and lies in front of everything in it, wherever it is called: its view is put into that of the root. Only
     /// from within a sheet of the system it covers that sheet, which lies in front of the root. In the tree it stays where it was
     /// called: it is private in what is private, it goes with its screen, and while its screen is hidden, as in a tab that is not
-    /// shown, so is the overlay. Of two that are open the one that was made later is in front.
+    /// shown, so is the overlay. A screen that is only transparent, or that moves away, takes nothing along: the overlay stays as it
+    /// is until the screen is hidden or its own signal says so. Of two that are open the one that was made later is in front.
     ///
     /// The overlay's visibility is driven reactively by the `visible` signal; when
     /// `dismiss_on_backdrop` is set, tapping the backdrop sets `visible` to `false`.
