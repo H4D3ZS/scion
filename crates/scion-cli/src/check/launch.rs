@@ -46,6 +46,11 @@ struct Function {
 }
 
 impl Function {
+    /// Without its head: that has its own name, which would lead back to all of it.
+    fn body(&self) -> &str {
+        self.code.split_once('{').map_or("", |(_, body)| body)
+    }
+
     fn is_main(&self) -> bool {
         self.name == "main" && self.file == format!("{}src/main.rs", self.dir)
     }
@@ -209,22 +214,23 @@ impl Launches {
 
     /// What runs in `function` before the app does: `run_app` does not come back. `true` with it when the app runs in there.
     fn before_the_app(&self, function: &Function, depth: usize) -> (String, bool) {
-        for (at, word, is_called) in words(&function.code) {
+        let body = function.body();
+        for (at, word, is_called) in words(body) {
             if !is_called {
                 continue;
             }
             if word == "run_app" {
-                return (function.code[..at].to_owned(), true);
+                return (body[..at].to_owned(), true);
             }
             let called = self.functions.iter().filter(|it| it.dir == function.dir && it.name == word && !it.is_screen);
             for other in called.filter(|_| depth < 8) {
                 let (before, runs) = self.before_the_app(other, depth + 1);
                 if runs {
-                    return (format!("{}\n{before}", &function.code[..at]), true);
+                    return (format!("{}\n{before}", &body[..at]), true);
                 }
             }
         }
-        (function.code.clone(), false)
+        (body.to_owned(), false)
     }
 
     /// Whether `function` runs while a screen is built, and at no other time: it is one, or whoever calls it in its crate is, over as
@@ -412,6 +418,9 @@ mod tests {
         assert_eq!(found(&[("src/lib.rs", LIB), ("src/main.rs", above)]), none, "`run_app` above `main`");
         let host = "const val SQL = \"sqlcipher\"\noverride fun onCreate() {\n    System.loadLibrary(SQL)\n    ScionHost.loadNativeLibrary(this, \"my_app\")\n}\n";
         assert_eq!(found(&[("src/lib.rs", LIB), ("src/main.rs", MAIN), ("host/App.kt", host)]), none, "another library");
+        // What stands after `run_app` in the function that has it is as late as after it in `main`.
+        let after = "fn open() {\n    scion::run_app(app::build_app);\n    app::on_launch();\n}\nfn main() {\n    open();\n}\n";
+        assert_eq!(found(&[("src/lib.rs", LIB), ("src/main.rs", after)]), ["src/main.rs"]);
         // The same turned round.
         let late = "fn open() {\n    scion::run_app(app::build_app);\n}\nfn main() {\n    open();\n    app::on_launch();\n}\n";
         assert_eq!(found(&[("src/lib.rs", LIB), ("src/main.rs", late)]), ["src/main.rs"]);
