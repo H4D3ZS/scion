@@ -210,6 +210,10 @@ impl HotRegistry {
 
     /// Drops the slots of `signals`, which are disposed.
     pub(crate) fn forget(&mut self, signals: &[SignalId]) {
+        // For every row that is kept there is nothing to forget, and a long list has many.
+        if signals.is_empty() {
+            return;
+        }
         self.slots.retain(|slot| !signals.contains(&slot.signal));
     }
 
