@@ -165,6 +165,29 @@ fn program(text: &str) -> Result<Running, String> {
     Running::start(command, 0)
 }
 
+/// The app an agent drives is the real one: a tap on "Pay" is a request to the real server.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_app_reaches_this_computer_and_no_other_until_the_developer_says_so() {
+    let here = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = here.local_addr().unwrap().port();
+    let dir = TempDirGuard::new("reach").unwrap();
+    let connect = |reach: Reach, to: &str| {
+        let mut app = std::process::Command::new("/bin/bash");
+        app.args(["-c", &format!("exec 3<>/dev/tcp/{to} && echo \"$KEPT in $PWD\"")]).env("KEPT", "kept").current_dir(dir.path());
+        let ran = reach.hold(app).output().unwrap();
+        (ran.status.success(), String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr))
+    };
+    let held = Reach::of(false);
+    assert_eq!((held, Reach::of(true)), (Reach::ThisComputer, Reach::Allowed));
+    // An address that belongs to nobody, so that nothing is sent to anybody when this fails.
+    let (reached, why) = connect(held, "192.0.2.1/443");
+    assert!(!reached && why.contains("Operation not permitted"), "{why}");
+    let (reached, said) = connect(held, &format!("127.0.0.1/{port}"));
+    assert!(reached && said.starts_with("kept in ") && said.contains("reach"), "{said}");
+
+}
+
 /// Whatever an app prints is not taken for an answer, and an app that ends says what it said last.
 #[cfg(unix)]
 #[test]
@@ -216,6 +239,13 @@ fn the_tools_are_those_of_the_project_and_a_read_only_server_has_none_that_run_i
     assert!(refused.contains("does not depend on `scion`"), "{refused}");
     // The list is in every request. It has three tools more than that of the reference app, and one less.
     assert!(bytes < 13_800, "{bytes} bytes");
+    // Whoever asks for nothing is held where something can hold, an open one says what can happen, and one that runs nothing says nothing.
+    let network = |read_only: bool, allowed: bool| {
+        McpServer::new_hello_lippie().with_workspace(Workspace::open(dir.path(), read_only).unwrap()).allow_network(allowed).network()
+    };
+    assert!(network(false, false).unwrap().starts_with(if cfg!(target_os = "macos") { "held" } else { "OPEN" }));
+    assert!(network(false, true).unwrap().starts_with("OPEN") && network(false, true).unwrap().contains("pay"));
+    assert_eq!((network(true, false), McpServer::new_hello_lippie().network()), (None, None));
     let (reading, refused, _) = names(true);
     assert!(refused.contains("read-only") && !reading.iter().any(|name| handles(name)), "{refused} {reading:?}");
 }

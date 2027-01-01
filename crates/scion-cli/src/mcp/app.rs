@@ -12,7 +12,7 @@ use std::fs;
 use std::hash::{Hash as _, Hasher as _};
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -64,7 +64,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": OPEN,
-            "description": "Build your app and run it headless, or open a `route` of it: an id from `routes` in the answer, or a link such as `shop://product/42`. After an edit it builds again and keeps the screen and what was entered; `fresh` starts as after an install. A compile error names file and line, and the app that ran goes on. The first build can take minutes.",
+            "description": "Build your app and run it headless, or open a `route` of it: an id from `routes` in the answer, or a link such as `shop://product/42`. After an edit it builds again and keeps the screen and what was entered; `fresh` starts as after an install. `network` says whether its requests can leave this computer. A compile error names file and line, and the app that ran goes on. The first build can take minutes.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "route": { "type": "string" }, "fresh": { "type": "boolean" } },
@@ -328,6 +328,65 @@ impl McpServer {
 
 // --- In the process of the server ---------------------------------------------------------------
 
+/// What macOS runs a program with fewer rights with.
+const SANDBOX: &str = "/usr/bin/sandbox-exec";
+/// No connection and no packet to another computer, whatever library asks for it. A server on this one is reached.
+const ONLY_THIS_COMPUTER: &str = r#"(version 1)(allow default)(deny network-outbound (remote ip))(allow network-outbound (remote ip "localhost:*"))"#;
+
+/// How far the requests of the user's app go while an agent drives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    ThisComputer,
+    /// The developer said so.
+    Allowed,
+    /// There is nothing here that would hold them.
+    NotHeld,
+}
+
+impl Reach {
+    fn of(allowed: bool) -> Self {
+        let holds = || Command::new(SANDBOX).args(["-p", ONLY_THIS_COMPUTER, "/usr/bin/true"]).output().is_ok_and(|ran| ran.status.success());
+        if allowed {
+            Self::Allowed
+        } else if holds() {
+            Self::ThisComputer
+        } else {
+            Self::NotHeld
+        }
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            Self::ThisComputer => "held: a request of the app reaches this computer and no other. The developer can let them out with `scion mcp --allow-network`",
+            Self::Allowed => "OPEN: the server runs with --allow-network, so a tap can order, pay or delete at a real server",
+            Self::NotHeld => "OPEN: this system holds no request back, so a tap can order, pay or delete at a real server. Point the app at a test server first",
+        }
+    }
+
+    /// `app`, started so that it reaches no further.
+    fn hold(self, app: Command) -> Command {
+        if self != Self::ThisComputer {
+            return app;
+        }
+        let mut held = Command::new(SANDBOX);
+        held.args(["-p", ONLY_THIS_COMPUTER]).arg(app.get_program()).args(app.get_args());
+        for (name, value) in app.get_envs() {
+            match value {
+                Some(value) => held.env(name, value),
+                None => held.env_remove(name),
+            };
+        }
+        // A proxy on this computer would carry them on.
+        for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+            held.env_remove(proxy);
+        }
+        if let Some(dir) = app.get_current_dir() {
+            held.current_dir(dir);
+        }
+        held
+    }
+}
+
 /// The app, running.
 pub(super) struct Running {
     child: Child,
@@ -370,7 +429,7 @@ fn each_line(pipe: impl Read + Send + 'static, mut with: impl FnMut(&str) + Send
 }
 
 impl Running {
-    fn start(mut command: std::process::Command, source: u64) -> Result<Self, String> {
+    fn start(mut command: Command, source: u64) -> Result<Self, String> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -478,6 +537,21 @@ impl McpServer {
         self.own.is_none() && self.workspace.as_ref().is_some_and(|ws| !verify::is_framework_checkout(ws.root()))
     }
 
+    /// Lets the requests of the user's app reach other computers while an agent drives it. Without this they are held on a Mac.
+    #[must_use]
+    pub fn allow_network(mut self, allowed: bool) -> Self {
+        self.network_allowed = allowed;
+        self
+    }
+
+    /// Whether the requests of the user's app can leave this computer, in words for the developer. `None` when this server runs no
+    /// app of theirs.
+    #[must_use]
+    pub fn network(&self) -> Option<&'static str> {
+        let runs_it = self.has_project() && self.workspace.as_ref().is_some_and(|ws| !ws.is_read_only());
+        runs_it.then(|| Reach::of(self.network_allowed).says())
+    }
+
     /// Answers a call about the user's app.
     pub(super) fn call_app(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let ws = self.workspace()?.clone();
@@ -490,10 +564,12 @@ impl McpServer {
         if name == OPEN {
             return self.open_app(&ws, args);
         }
-        if self.running.is_none() {
-            self.open_app(&ws, &json!({}))?;
-        }
+        // Said with the first answer, whichever tool it is that starts the app.
+        let network = if self.running.is_none() { self.open_app(&ws, &json!({}))?["network"].take() } else { Value::Null };
         let mut answer = self.ask_app(name, args)?;
+        if !network.is_null() && answer.is_object() {
+            answer["network"] = network;
+        }
         if name == "type_text" && answer["text"] == REDACTION_PLACEHOLDER {
             // The app may print what it was given.
             self.secrets.extend(args["text"].as_str().filter(|text| text.chars().count() >= SHORTEST_TYPED).map(str::to_owned));
@@ -548,13 +624,15 @@ impl McpServer {
             Some(data) => data,
             None => TempDirGuard::new("mcp_app")?,
         };
-        let command = built.serve(ws.root(), data.path());
+        let reach = Reach::of(self.network_allowed);
+        let command = reach.hold(built.serve(ws.root(), data.path()));
         self.app_data = Some(data);
         self.running = Some(Running::start(command, source)?);
         let kept = left["left"].is_object();
         let mut answer = self.ask_app(OPEN, &json!({ "route": route, "left": left["left"], "viewport": left["viewport"] }))?;
         answer["built_in_secs"] = json!(began.elapsed().as_secs());
         answer["state"] = json!(if kept { "kept" } else { "new" });
+        answer["network"] = json!(reach.says());
         Ok(answer)
     }
 }

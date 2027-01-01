@@ -81,6 +81,8 @@ pub struct McpServer {
     /// In the server: the process of the user's app, once a tool asked for it, and where it keeps its data.
     running: Option<app::Running>,
     app_data: Option<crate::temp_dir::TempDirGuard>,
+    /// Whether that app's requests may leave this computer.
+    network_allowed: bool,
 }
 
 impl Default for McpServer {
@@ -130,6 +132,7 @@ impl McpServer {
             own: None,
             running: None,
             app_data: None,
+            network_allowed: false,
         }
     }
 

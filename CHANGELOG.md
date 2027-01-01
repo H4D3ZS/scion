@@ -4,6 +4,14 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ## [Unreleased]
 
+### `scion mcp` drives your own app (`scion-cli`)
+- **An agent taps the real app now, so look at this if yours can order, pay or delete.** `open_app`, `tap_node`, `type_text` and the others
+  drove the hello-lippie demo. They build and run the app at `--root`. On a Mac it is held while they do: its requests reach this computer
+  and no other, and `--allow-network` lets them out. **On Linux and Windows nothing holds them**: point the app at a test server, or start
+  the server with `--read-only`, which runs nothing. `network` in the first answer says which it is.
+- `scion verify` and `native_picture` tap nothing and are not held: what a screen requests as it opens goes out, as before.
+- `scion verify --gate` runs the tests of the app, `scion check` and `scion verify`, and gives one short answer.
+
 ### What the user left is there again (`scion-core`, `scion-router`, `scion-platform`, `scion-ios`, `scion-android`)
 - After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices, open sheets and scroll
   offsets come back by themselves. iOS keeps them with the scene, Android in the activity's bundle, and both drop them when the user

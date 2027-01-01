@@ -1340,6 +1340,8 @@ fn mcp_drives_a_scaffolded_app_to_a_verified_change() {
     // It is built when it is first asked for.
     let tree = call("inspect_tree", json!({})).unwrap();
     assert!(tree.to_string().contains("Taps: 0"), "{tree}");
+    let network = if cfg!(target_os = "macos") { "held" } else { "OPEN" };
+    assert!(tree["network"].as_str().is_some_and(|said| said.starts_with(network)), "{tree}");
     let tapped = call("tap_node", json!({ "tag": "increment" })).unwrap();
     assert!(tapped["changed"].to_string().contains("Taps: 1") && tapped["stale"].is_null(), "{tapped}");
     let opened = call("open_app", json!({ "route": "explore" })).unwrap();

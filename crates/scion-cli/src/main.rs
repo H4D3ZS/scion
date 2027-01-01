@@ -293,13 +293,15 @@ COMMANDS:
                                         Build and package a debug app once, and install and launch it
                                         on the booted Simulator or attached Android device, if there is
                                         one (--screen deep-launches a single screen, iOS only)
-    mcp [--root <dir>] [--read-only] [--host <addr>] [--port <n>]
+    mcp [--root <dir>] [--read-only] [--allow-network] [--host <addr>] [--port <n>]
                                         Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
                                         printed SCION_MCP_TOKEN bearer token). Workspace tools
                                         (search, patch_apply, scion_check, scion_verify) are
-                                        confined to --root (default: cwd); --read-only disables
-                                        patch_apply
+                                        confined to --root (default: cwd); --read-only refuses
+                                        what writes and what runs the app. The app an agent drives
+                                        reaches this computer only, on a Mac; --allow-network lets
+                                        its requests out, and a tap can then order or pay
     build --release --platform <ios|android> [--package <name>] [--dir <path>] [--abi <list>]
                                         Release cross-compile with crash symbols exported to
                                         dist/symbols/ (iOS .dSYM, Android unstripped .so, manifest)
@@ -1077,7 +1079,10 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
         workspace.root().display(),
         if workspace.is_read_only() { " (read-only)" } else { "" }
     );
-    let mut server = McpServer::new_hello_lippie().with_workspace(workspace);
+    let mut server = McpServer::new_hello_lippie().with_workspace(workspace).allow_network(has_flag(args, "--allow-network"));
+    if let Some(network) = server.network() {
+        eprintln!("scion mcp: network {network}");
+    }
 
     // Default (no `--host`): line-delimited JSON-RPC over stdio for local coding agents.
     let Some(host) = flag_value(args, "--host") else {

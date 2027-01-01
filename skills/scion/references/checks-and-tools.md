@@ -23,8 +23,11 @@
   `type_text` take a `tag`: a tag, `test_id`, label or text. `advance_clock` moves time, `set_viewport` the size, the text size and the
   appearance, `audit_screen` says what `scion verify` would say of the screen as it is now and where in the source it is written, and
   `native_picture` shows a route in UIKit on a Mac. A compile error comes with file and line. `log` in an answer is what the app printed.
-  It is the real app, so a request to a server goes out; its saved data is its own and not what you have saved by hand. In a checkout of
-  Scion they drive the hello-lippie demo.
+  Its saved data is its own and not what you have saved by hand. In a checkout of Scion they drive the hello-lippie demo.
+- **It is the real app: a tap on "Pay" pays, if the request gets out.** So on a Mac it is held: it reaches a server on this computer and no
+  other, whatever library asks. `network` in the first answer says `held` or `OPEN`. Only the developer opens it, with
+  `scion mcp --allow-network`, and then points the app at a test server first. On Linux and Windows nothing holds it: `network` says `OPEN`.
+  `native_picture` and `scion verify` are not held either. They tap nothing, but what a screen requests as it opens goes out.
 - Picking a look: `references/themes/` has six material recipes (liquid glass, material crisp,
   editorial paper, dark forge, high-contrast utility, warm commerce) built from real tokens.
 - Before using a name no recipe shows, run `scion api search <words>` and `scion api show <name>`
