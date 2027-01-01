@@ -286,6 +286,10 @@ pub fn build_app(rt: &mut Runtime) {
         });
     });
 }
+
+fn main() {
+    run_app(build_app);
+}
 ```
 
 In a test, `set_region(Region { decimal: ',', grouping: Some('.'), ..Region::default() })` and
