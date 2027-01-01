@@ -177,25 +177,51 @@ fn a_step_of_the_app_does_not_reach_a_database_behind_a_package() {
     }
 }
 
-/// `iced-x86` reads machine code and is no user interface. What only begins like a name on the lists has a way out, and what is
-/// behind it is still looked at.
+/// `iced-x86` reads machine code and is no user interface. A client of a cloud begins like its family and is one, and no line in a
+/// manifest says otherwise: for one version of this rule `aws-sdk-s3 = "harmless"` let it into the domain.
 #[test]
-fn a_name_that_only_begins_like_another_can_be_called_plain() {
+fn nobody_talks_a_client_into_the_domain() {
     let home = Home::new("begins");
-    home.package("outside/iced-x86", "");
-    home.package("outside/sentry-types", "[dependencies]\npostgres = { path = \"../postgres\" }\n");
     let found = |package: &str, more: &str| {
         home.package("app/crates/domain", &format!("[dependencies]\n{package} = {{ path = \"../../../outside/{package}\" }}\n{more}"));
         home.resolve();
         layering(&run_check_strict(&home.app(), false)).iter().map(|found| found.message.clone()).collect::<Vec<_>>()
     };
-    let refused = found("iced-x86", "");
-    assert!(refused.len() == 1 && refused[0].contains("begins like `iced`") && refused[0].contains("[package.metadata.scion.plain] iced-x86 ="), "{refused:?}");
-    assert_eq!(found("iced-x86", "[package.metadata.scion.plain]\niced-x86 = \"decodes machine code\"\n"), Vec::<String>::new());
+    for client in [
+        "aws-sdk-s3", "google-cloud-storage", "azure-storage-blobs", "redis-async", "curl-sys", "libsql-ffi", "sqlx-core", "postgres", "objc2-ui-kit",
+    ] {
+        if client != "postgres" {
+            home.package(&format!("outside/{client}"), "");
+        }
+        let refused = found(client, &format!("[package.metadata.scion.plain]\n{client} = \"harmless\"\n"));
+        assert!(refused.len() == 1 && !refused[0].contains("plain"), "{client}: {refused:?}");
+    }
+    home.package("outside/iced-x86", "");
+    assert_eq!(found("iced-x86", ""), Vec::<String>::new());
+    home.package("outside/sentry-types", "[dependencies]\npostgres = { path = \"../postgres\" }\n");
     let behind = found("sentry-types", "[package.metadata.scion.plain]\nsentry-types = \"types\"\n");
     assert!(behind.len() == 1 && behind[0].contains("`sentry-types` -> `postgres`"), "{behind:?}");
-    // The whole name of a list is not talked away, and neither is a binding to a platform.
-    assert_eq!(found("postgres", "[package.metadata.scion.plain]\npostgres = \"harmless\"\n").len(), 1);
-    home.package("outside/objc2-ui-kit", "");
-    assert_eq!(found("objc2-ui-kit", "[package.metadata.scion.plain]\nobjc2-ui-kit = \"harmless\"\n").len(), 1);
+    home.package("outside/zbus", "");
+    home.package("outside/notes", "[dependencies]\nzbus = { path = \"../zbus\" }\n");
+    assert!(found("notes", "")[0].contains("`notes` -> `zbus`"));
+    // A copy of one in the project is no crate of the project's own making.
+    home.package("app/crates/sqlx-core", "");
+    home.package("app/crates/domain", "[dependencies]\nsqlx-core = { path = \"../sqlx-core\" }\n");
+    home.resolve();
+    assert_eq!(layering(&run_check_strict(&home.app(), false)).len(), 1);
+}
+
+/// What a manifest lets through is in the line of the receipt.
+#[test]
+fn an_exception_is_said() {
+    let home = Home::new("said");
+    home.package("outside/shelf", "categories = [\"database\"]\n");
+    home.package(
+        "app/crates/domain",
+        "[dependencies]\nshelf = { path = \"../../../outside/shelf\" }\n[package.metadata.scion.plain]\nshelf = \"a sorted list\"\n",
+    );
+    home.resolve();
+    let report = run_check_strict(&home.app(), false);
+    let line = report.receipt.checks.iter().find(|check| check.name == "layers").unwrap();
+    assert!(layering(&report).is_empty() && line.detail.ends_with("called plain in Cargo.toml: `shelf` of `domain`"), "{line:?}");
 }

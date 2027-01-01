@@ -172,15 +172,13 @@ pub(super) fn check_layers(
             ));
             continue;
         }
-        // A crate of the project is what its layer says, unless it has the whole name of something else.
-        let is_own = graph.contains_key(to);
-        if let Some(what) = outside(layer, apart, to).filter(|_| is_own && packages::is_listed(to)) {
+        if let Some(what) = outside(layer, apart, to) {
             add(Severity::Error, "SCION026", from, format!(
                 "{} crate `{from}` depends on `{to}`{through}, {what}; {}", layer.name(), why_outside(layer)
             ));
             continue;
         }
-        if is_own || !is_barred(layer, apart, packages::NETWORK) {
+        if graph.contains_key(to) || !is_barred(layer, apart, packages::NETWORK) {
             continue;
         }
         let asked = may_ask.then(|| categories.get_or_insert_with(|| said(root)).as_ref()).flatten();
@@ -189,24 +187,24 @@ pub(super) fn check_layers(
         if reach.ends_at(to) {
             continue;
         }
-        if let Some(Barred { what, guess }) = reach.barred(to) {
-            add(Severity::Error, "SCION026", from, format!(
-                "{} crate `{from}` depends on `{to}`{through}, {what}; {}{}",
-                layer.name(), why_outside(layer), guess.map(|guess| if_plain(to, &guess)).unwrap_or_default()
-            ));
-            continue;
-        }
         if !resolved.contains_key(to) || (may_ask && asked.is_none()) {
             unseen.insert(format!("`{to}` of `{from}`"));
+        }
+        if let Some(Barred { what, category: Some(category) }) = reach.barred(to) {
+            add(Severity::Error, "SCION026", from, format!(
+                "{} crate `{from}` depends on `{to}`{through}, {what}; {}{}",
+                layer.name(), why_outside(layer), by_category(to, category)
+            ));
+            continue;
         }
         let Some((way, Barred { what, .. })) = reach.hidden_in(&resolved, to) else { continue };
         let known = own.entry(from).or_insert_with(|| if may_ask { built_for(root, from, &resolved) } else { None });
         let behind = |way: &[String]| format!("`{}`", way.join("` -> `"));
         if let Some(built) = known {
-            let Some((way, Barred { what, guess })) = reach.hidden_in(built, to) else { continue };
+            let Some((way, Barred { what, category })) = reach.hidden_in(built, to) else { continue };
             let last = &way[way.len() - 1];
-            let or = match guess {
-                Some(guess) => if_plain(last, &guess),
+            let or = match category {
+                Some(category) => by_category(last, category),
                 None if what == CONNECTIONS => format!("; or ask for `{to}` without the feature that brings `{last}`"),
                 None => String::new(),
             };
@@ -266,7 +264,11 @@ pub(super) fn check_layers(
     let judged = if ok && checked == 0 {
         GateCheck::skipped("layers", Skip::NothingToCheck, "no crate has a layer (SCION026, SCION027)")
     } else {
-        let detail = format!("the dependencies of {checked} crates with a layer (SCION026, SCION027)");
+        // An exception that nobody is told of is a rule that is not there.
+        let plain = |name: &&str| plain_packages(&graph[*name]).into_iter().map(|package| format!("`{package}` of `{name}`")).collect::<Vec<_>>();
+        let plain: Vec<String> = layers.keys().flat_map(plain).collect();
+        let plain = if plain.is_empty() { String::new() } else { format!("; called plain in Cargo.toml: {}", plain.join(", ")) };
+        let detail = format!("the dependencies of {checked} crates with a layer (SCION026, SCION027){plain}");
         GateCheck::ran("layers", ok, detail)
     };
     let judged = judged.unless_unread(&crates.unread, diagnostics);
@@ -286,10 +288,10 @@ fn plain_packages(node: &CrateNode) -> BTreeSet<String> {
 }
 
 /// Why a package nobody knows by name was taken for something, and what to do if it is not that.
-fn if_plain(package: &str, guess: &str) -> String {
+fn by_category(package: &str, category: &str) -> String {
     let table = PLAIN_KEY.trim_end_matches('.');
     format!(
-        ". `{package}` {guess}; if it does no such work, say so in this Cargo.toml: \
+        ". `{package}` puts itself in the category `{category}`; if it does no such work, say so in this Cargo.toml: \
          [{table}] {package} = \"why it is harmless\""
     )
 }
