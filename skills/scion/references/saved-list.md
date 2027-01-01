@@ -4,8 +4,10 @@
 needs `serde = { version = "1", features = ["derive"] }` in its own `Cargo.toml`.
 
 **Never read it with `.ok()`.** An error means that something is there and cannot be read, for example because `Trip` has another required
-field since the last version of the app. Taken for an empty list, the next save writes that over the real one. A list
-nobody may lose belongs in `storage::SaveFile`, which keeps a copy and brings an older version along.
+field since the last version of the app. Taken for an empty list, it is gone from the screen, and the next save puts the real one
+aside: `storage::kv().put_aside::<Vec<OldTrip>>(KEY)` gives it back, as the type it was written as. There is one for each key, and the
+next one that cannot be read takes its place. A list nobody may lose belongs in `storage::SaveFile`, which keeps every copy and
+brings an older version along.
 
 ```rust,no_run
 use scion::prelude::*;

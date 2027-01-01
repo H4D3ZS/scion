@@ -121,6 +121,14 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   an empty one, and the next "Add" writes that over the real list. If you copied it, let `get` answer its error and save nothing while it does,
   as the recipe does now, or use `SaveFile`, which keeps a copy of what it cannot read.
 
+### Storage says when it does not know (`scion-platform`)
+- **A value that could not be read is not written over.** When `storage::kv().get` fails for a key, the next `set` of it puts what is there aside, in the same
+  write, and `put_aside` gives it back. So an app that copied the old recipe above keeps the list once it has updated Scion. There is at most one for each
+  key, `remove` deletes it with the value, and where it cannot be put aside, `set` fails and changes nothing.
+- On Android, `get`, `contains`, `remove` and `SaveFile` answer an error for as long as the app's folder is not known, and not "nothing there". A store that
+  was made before that finds the folder once it is known.
+- **Breaking**: `KvStore::contains` returns `Result<bool, StorageError>`, and `StorageError` has `NoFolder`.
+
 ### UIKit's own controls (`scion-ios`, `scion-ui`)
 - The `native_*` components are UIKit's alerts, action sheets, menus, context menus, pickers, steppers, toolbars and sheets, and so are a
   segmented control and a search field, on iOS. A native tab bar has badges and a search tab (`tab_badges`, `search_tab`), a native title

@@ -2,6 +2,7 @@
 //! browser asks the page it runs in ([`HostDisk`]). Everything above this line is the same code on all
 //! of them, so a damaged save is treated the same way everywhere.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
@@ -51,18 +52,58 @@ pub trait Disk: Send + Sync {
     fn list(&self, dir: &Path) -> io::Result<Vec<String>>;
 }
 
+/// Where the app's folder is as long as nobody has said it. Nothing can be made under a device file, so a call that does
+/// not come by here fails as well, and none says that there is nothing.
+pub(super) const NO_FOLDER_YET: &str = "/dev/null/the folder of the app is not known yet";
+
+/// Why there is no answer: on Android the runner says where the app's folder is before it loads the app, and it has not.
+#[derive(Debug)]
+pub(super) struct NoFolder;
+
+impl std::fmt::Display for NoFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the folder of the app is not known yet: the runner sets SCION_APP_DATA_DIR before it loads the app")
+    }
+}
+
+impl std::error::Error for NoFolder {}
+
+/// `path` in the app's folder as it is known by now, for one that was made before it was. `folder` is what is known.
+fn found(path: &Path, folder: impl FnOnce() -> Option<PathBuf>) -> io::Result<Cow<'_, Path>> {
+    let Ok(rest) = path.strip_prefix(NO_FOLDER_YET) else { return Ok(Cow::Borrowed(path)) };
+    folder().map(|folder| Cow::Owned(folder.join(rest))).ok_or_else(|| io::Error::other(NoFolder))
+}
+
+/// [`found`] on this device. It is asked at each call, and costs nothing where the folder was known from the start.
+pub(super) fn now(path: &Path) -> io::Result<Cow<'_, Path>> {
+    found(path, || std::env::var_os("SCION_APP_DATA_DIR").map(PathBuf::from))
+}
+
+/// One name for `path`, whether the app's folder was known when it was made or not.
+pub(super) fn whatever_is_known(path: &Path) -> Cow<'_, Path> {
+    unfound(path, std::env::var_os("SCION_APP_DATA_DIR").map(PathBuf::from))
+}
+
+fn unfound(path: &Path, folder: Option<PathBuf>) -> Cow<'_, Path> {
+    match folder.as_ref().and_then(|folder| path.strip_prefix(folder).ok()) {
+        Some(rest) => Cow::Owned(Path::new(NO_FOLDER_YET).join(rest)),
+        None => Cow::Borrowed(path),
+    }
+}
+
 /// The files of this device.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Files;
 
 impl Disk for Files {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        fs::read(path)
+        fs::read(now(path)?)
     }
 
     /// By way of a sibling `.part` file. Its bytes are on the disk before it gets the name: otherwise a
     /// power cut could leave the name on a file that is cut short, with the old one gone.
     fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let path = &*now(path)?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
@@ -83,6 +124,7 @@ impl Disk for Files {
     }
 
     fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let path = &*now(path)?;
         let mut file = fs::File::create_new(path)?;
         if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
             let _ = fs::remove_file(path);
@@ -96,16 +138,17 @@ impl Disk for Files {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        fs::rename(from, to)
+        fs::rename(now(from)?, now(to)?)
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
+        let path = now(path)?;
         if path.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path) }
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
         let mut names = Vec::new();
-        for entry in fs::read_dir(dir)? {
+        for entry in fs::read_dir(now(dir)?)? {
             names.extend(entry?.file_name().into_string());
         }
         Ok(names)
@@ -248,4 +291,32 @@ pub fn install_disk(disk: Arc<dyn Disk>) {
 /// which is the truth.
 pub(super) fn installed() -> Arc<dyn Disk> {
     INSTALLED.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| Arc::new(Files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_from_before_the_folder_was_known_is_in_it_afterwards() {
+        let early = Path::new(NO_FOLDER_YET).join("people/7/scion-kv.json");
+        let why = found(&early, || None).unwrap_err();
+        assert!(why.kind() != ErrorKind::NotFound && why.get_ref().is_some_and(|why| why.is::<NoFolder>()), "{why:?}");
+        let folder = PathBuf::from("/data/files");
+        let late = folder.join("people/7/scion-kv.json");
+        assert_eq!(&*found(&early, || Some(folder.clone())).unwrap(), late);
+        assert_eq!(&*found(&late, || panic!("it has a place of its own")).unwrap(), late);
+        // Both are one name for what is remembered about the file.
+        assert_eq!(unfound(&early, None), unfound(&late, Some(folder.clone())));
+        assert_eq!(&*unfound(Path::new("/elsewhere"), Some(folder)), Path::new("/elsewhere"));
+    }
+
+    /// A call that goes past [`Files`] must not say that there is nothing either.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_says_that_there_is_nothing() {
+        let early = Path::new(NO_FOLDER_YET).join("parcel.png");
+        assert_ne!(fs::read(&early).unwrap_err().kind(), ErrorKind::NotFound);
+        assert!(fs::create_dir_all(early.parent().unwrap()).is_err());
+    }
 }

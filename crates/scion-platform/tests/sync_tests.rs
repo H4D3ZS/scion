@@ -343,7 +343,7 @@ fn the_queue_is_in_the_document_it_belongs_to() {
 
     let Loaded::Found(ledger) = open().load::<Ledger>() else { panic!("the ledger is gone") };
     assert_eq!((ledger.owner.as_str(), ledger.rows.waiting(), ledger.rows.view()[&1].amount), ("Ada", 1, 42));
-    assert!(kv_at(&dir).contains("ledger"));
+    assert!(kv_at(&dir).contains("ledger").unwrap());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

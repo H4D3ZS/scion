@@ -6,11 +6,9 @@
 //! the app data directory. It is 100% Safe Rust and host-testable via [`kv_at`]. In a browser the page
 //! keeps the file ([`disk`]).
 
-#[cfg(any(feature = "sqlite", feature = "sdk-sqlite"))]
-use std::collections::BTreeSet;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -37,6 +35,9 @@ pub enum StorageError {
     /// SQLite error (only with the `sqlite` feature).
     #[cfg(feature = "sqlite")]
     Sqlite(rusqlite::Error),
+    /// The app's folder is not known yet, so nobody can say what is in it: on Android, in a process that did not come up
+    /// through the runner. It is no "nothing there".
+    NoFolder,
 }
 
 impl std::fmt::Display for StorageError {
@@ -46,6 +47,7 @@ impl std::fmt::Display for StorageError {
             StorageError::Serde(e) => write!(f, "storage serde error: {e}"),
             #[cfg(feature = "sqlite")]
             StorageError::Sqlite(e) => write!(f, "storage sqlite error: {e}"),
+            StorageError::NoFolder => write!(f, "{}", disk::NoFolder),
         }
     }
 }
@@ -54,7 +56,7 @@ impl std::error::Error for StorageError {}
 
 impl From<std::io::Error> for StorageError {
     fn from(e: std::io::Error) -> Self {
-        StorageError::Io(e)
+        if e.get_ref().is_some_and(|why| why.is::<disk::NoFolder>()) { StorageError::NoFolder } else { StorageError::Io(e) }
     }
 }
 
@@ -73,6 +75,10 @@ fn default_app_data_dir() -> PathBuf {
     }
     if let Some(dir) = std::env::var_os("SCION_APP_DATA_DIR") {
         return PathBuf::from(dir);
+    }
+    // There is no home directory to fall back on, and what is read there would be nothing.
+    if cfg!(target_os = "android") {
+        return PathBuf::from(disk::NO_FOLDER_YET);
     }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -108,7 +114,7 @@ impl KvStore {
         match self.disk.read(&self.map_path()) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
-            Err(e) => Err(StorageError::Io(e)),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -118,6 +124,8 @@ impl KvStore {
     fn lock(&self) -> Arc<Mutex<()>> {
         static FILES: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
         let path = self.map_path();
+        // One file has one lock, whether it was named before the app's folder was known or after.
+        let path = disk::now(&path).map_or_else(|_| path.clone(), |now| now.into_owned());
         let path = std::path::absolute(&path).unwrap_or(path);
         let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
         // Only the ones somebody holds.
@@ -129,41 +137,98 @@ impl KvStore {
         Ok(self.disk.replace(&self.map_path(), &serde_json::to_vec(map)?)?)
     }
 
+    /// The values that [`Self::get`] could not read in this process, by their file and key.
+    fn unread() -> MutexGuard<'static, BTreeSet<(PathBuf, String)>> {
+        static UNREAD: Mutex<BTreeSet<(PathBuf, String)>> = Mutex::new(BTreeSet::new());
+        UNREAD.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mark(&self, key: &str) -> (PathBuf, String) {
+        (disk::whatever_is_known(&self.map_path()).into_owned(), key.to_owned())
+    }
+
     /// Stores `value` under `key`, serialized as JSON.
+    ///
+    /// Where [`Self::get`] could not read what is there, such as a list from before its type got another required field, that
+    /// is put aside first, in the same write: see [`Self::put_aside`]. An app that takes the error for an empty list
+    /// does not lose the real one by it.
+    ///
+    /// # Errors
+    /// When nothing was written. What was there before is still there then.
     pub fn set<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StorageError> {
         // The value first: what serializes it may use this store.
         let value = serde_json::to_value(value)?;
         let file = self.lock();
         let _turn = file.lock().unwrap_or_else(PoisonError::into_inner);
         let mut map = self.load()?;
+        let mark = self.mark(key);
+        if Self::unread().contains(&mark)
+            && let Some(before) = map.remove(key)
+        {
+            map.insert(aside(key), before);
+        }
         map.insert(key.to_string(), value);
-        self.save(&map)
+        self.save(&map)?;
+        Self::unread().remove(&mark);
+        Ok(())
     }
 
     /// Reads and deserializes the value stored under `key`, if present.
+    ///
+    /// # Errors
+    /// When there is a value and it cannot be read as a `T`, or when nobody can say whether there is one. Do not take that
+    /// for an empty one.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
-        let map = self.load()?;
-        match map.get(key) {
-            Some(value) => Ok(Some(serde_json::from_value(value.clone())?)),
+        let read = self.read(key);
+        let mut unread = Self::unread();
+        if read.is_ok() { unread.remove(&self.mark(key)) } else { unread.insert(self.mark(key)) };
+        read
+    }
+
+    fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
+        match self.load()?.remove(key) {
+            Some(value) => Ok(Some(serde_json::from_value(value)?)),
             None => Ok(None),
         }
     }
 
-    /// Removes `key` if present.
+    /// What [`Self::set`] put aside under `key` because [`Self::get`] could not read it, as the type it was written as.
+    /// There is at most one for each key, and the next one takes its place. [`Self::remove`] deletes it with the value.
+    ///
+    /// # Errors
+    /// As [`Self::get`].
+    pub fn put_aside<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
+        self.read(&aside(key))
+    }
+
+    /// Removes `key` if present, and what was put aside for it.
+    ///
+    /// # Errors
+    /// When it may still be there.
     pub fn remove(&self, key: &str) -> Result<(), StorageError> {
         let file = self.lock();
         let _turn = file.lock().unwrap_or_else(PoisonError::into_inner);
         let mut map = self.load()?;
-        if map.remove(key).is_some() {
+        let (value, before) = (map.remove(key), map.remove(&aside(key)));
+        if value.is_some() || before.is_some() {
             self.save(&map)?;
         }
+        Self::unread().remove(&self.mark(key));
         Ok(())
     }
 
-    /// Returns `true` when `key` is present.
-    pub fn contains(&self, key: &str) -> bool {
-        self.load().map(|m| m.contains_key(key)).unwrap_or(false)
+    /// Whether `key` is present.
+    ///
+    /// # Errors
+    /// When nobody can say: the file cannot be read, or the app's folder is not known yet.
+    pub fn contains(&self, key: &str) -> Result<bool, StorageError> {
+        Ok(self.load()?.contains_key(key))
     }
+}
+
+/// The key of what was put aside for `key`.
+fn aside(key: &str) -> String {
+    format!("scion:aside:{key}")
 }
 
 /// Returns the app-wide typed key-value store rooted at the default app data directory.
@@ -184,6 +249,7 @@ pub fn kv_at(root: impl Into<PathBuf>) -> KvStore {
 #[cfg(feature = "sqlite")]
 pub fn open_db(name: &str, migrations: &[&str]) -> Result<rusqlite::Connection, StorageError> {
     let dir = default_app_data_dir();
+    let dir = disk::now(&dir)?;
     std::fs::create_dir_all(&dir)?;
     let conn = rusqlite::Connection::open(dir.join(format!("{name}.db")))
         .map_err(StorageError::Sqlite)?;

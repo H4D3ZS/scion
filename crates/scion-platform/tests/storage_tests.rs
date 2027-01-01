@@ -19,14 +19,14 @@ fn kv_roundtrips_typed_values_and_removes() {
     let dir = temp_dir("roundtrip");
     let kv = storage::kv_at(&dir);
 
-    assert!(!kv.contains("token"));
+    assert!(!kv.contains("token").unwrap());
     assert_eq!(kv.get::<String>("token").unwrap(), None);
 
     kv.set("token", &"abc123".to_string()).unwrap();
     kv.set("count", &42i32).unwrap();
     kv.set("tags", &vec!["a".to_string(), "b".to_string()]).unwrap();
 
-    assert!(kv.contains("token"));
+    assert!(kv.contains("token").unwrap());
     assert_eq!(kv.get::<String>("token").unwrap(), Some("abc123".to_string()));
     assert_eq!(kv.get::<i32>("count").unwrap(), Some(42));
     assert_eq!(
@@ -39,7 +39,7 @@ fn kv_roundtrips_typed_values_and_removes() {
     assert_eq!(reopened.get::<i32>("count").unwrap(), Some(42));
 
     kv.remove("token").unwrap();
-    assert!(!kv.contains("token"));
+    assert!(!kv.contains("token").unwrap());
     assert_eq!(kv.get::<String>("token").unwrap(), None);
     // Removing a missing key is a no-op.
     kv.remove("nope").unwrap();

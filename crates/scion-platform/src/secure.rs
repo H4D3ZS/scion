@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use scion_core::Redacted;
 
-use crate::storage::{KvStore, app_data_path, kv_at};
+use crate::storage::{KvStore, StorageError, app_data_path, kv_at};
 use crate::{PlatformError, SecureStorage};
 
 /// A backend handle: the trait object every caller gets from [`open`].
@@ -145,14 +145,21 @@ impl Vault {
     ///
     /// # Errors
     /// When the platform cannot tell now. [`PlatformError::Unavailable`] means that it can later: after a restart
-    /// an iPhone opens nothing until it was unlocked once.
+    /// an iPhone opens nothing until it was unlocked once. **An error is no reason to ask somebody to sign in again**: the secret
+    /// may be there, and a new sign-in would write over it. [`Recalled::Missing`] and [`Recalled::LeftBehind`] are.
     pub fn recall(&self, name: &str) -> Result<Recalled, PlatformError> {
         if let Some(value) = self.store.get(name)? {
             // Also for what was stored before there were names.
             self.note(name, true);
             return Ok(Recalled::Value(Redacted::new(value)));
         }
-        let left_behind = self.store.left_behind(name)? || self.names.contains(name);
+        let was_here = match self.names.contains(name) {
+            // Nobody can say whether it was ever here, so this is no "sign in".
+            Err(e @ StorageError::NoFolder) => return Err(PlatformError::Unavailable(e.to_string())),
+            // The names are a hint, and a damaged one must not keep anybody out.
+            other => other.unwrap_or(false),
+        };
+        let left_behind = self.store.left_behind(name)? || was_here;
         Ok(if left_behind { Recalled::LeftBehind } else { Recalled::Missing })
     }
 
@@ -169,7 +176,7 @@ impl Vault {
 
     /// The names are a hint for the next installation, so one that cannot be written fails nothing here.
     fn note(&self, name: &str, is_there: bool) {
-        let _ = match (is_there, self.names.contains(name)) {
+        let _ = match (is_there, self.names.contains(name).unwrap_or(false)) {
             (true, false) => self.names.set(name, &true),
             (false, true) => self.names.remove(name),
             _ => Ok(()),
