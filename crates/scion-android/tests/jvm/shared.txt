@@ -405,6 +405,10 @@ public final class Harness {
             check("begun", ScionShared.receive(app, share(null, foreign("y".repeat(30_000)))));
             rest(1);
             check("before that it keeps what it has", HEARD.isEmpty());
+            // Open as its thread has it: a file that is deleted keeps its room on the disk until everybody has closed it.
+            File held = INBOX.listFiles((in, name) -> name.startsWith("."))[0].listFiles()[0];
+            FileInputStream open = new FileInputStream(held);
+            check("it has its bytes: " + open.getChannel().size(), open.getChannel().size() >= 80_000);
             ScionShared.patienceMs = 400;
             Thread.sleep(500);
             for (int i = 0; i < 20; i++) {
@@ -412,6 +416,8 @@ public final class Harness {
                 same("photo " + i + " arrives, drips " + drips, "received", HEARD.poll(LONG, TimeUnit.SECONDS));
                 for (File item : INBOX.listFiles()) if (!item.getName().startsWith(".")) { for (File part : item.listFiles()) part.delete(); item.delete(); }
             }
+            check("its room on the disk is free while it still holds the file: " + open.getChannel().size(), !held.exists() && open.getChannel().size() == 0);
+            open.close();
             letsGo.countDown();
             rest();
             same("and the one that held the room leaves nothing", 0, INBOX.list().length);

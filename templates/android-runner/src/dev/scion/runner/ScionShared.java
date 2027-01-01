@@ -177,6 +177,15 @@ final class ScionShared {
 
     /** What it has brought goes in the same moment in which it is no longer counted, or the phone would have less room than is said. */
     private static void makeRoom(Coming one) {
+        File[] parts = one.fresh == null ? null : one.fresh.listFiles();
+        for (File part : parts == null ? new File[0] : parts) {
+            // Its thread may have it open until the other app lets go, and a deleted file keeps its room as long as that.
+            try {
+                new FileOutputStream(part).close();
+            } catch (IOException e) {
+                Log.w("Scion", "a share keeps its room: " + e);
+            }
+        }
         if (one.fresh != null) {
             delete(one.fresh);
         }
