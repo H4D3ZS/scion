@@ -118,7 +118,7 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 | A guest of `scion dev`'s hot reload gets the plain keyboard, as it gets no native component | |
 | A progress bar of unknown length keeps the height of the theme's drawing | |
 | A sign-out does not stop a microphone recording while its activity is open | a rule in `scion-platform`, which calls the recorder's own stop. Not on this branch yet |
-| A sound that plays as its activity closes belongs to that host, as the recorder did: nothing can stop it afterwards | to be decided: an app for music may want it to go on |
+| A sound that plays as its activity closes belongs to that host, as the recorder did: nothing can stop it afterwards | two decisions. Whether it goes on after the activity: an app for music may want that. Whether it can be stopped at a sign-out: today nothing reaches it, also in such an app |
 
 ## 7. To run on the emulator
 
