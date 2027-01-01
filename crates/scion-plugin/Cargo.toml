@@ -21,3 +21,7 @@ rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"], optional
 default = []
 # Offline SQLite event queue (`OfflineQueue`) used by the telemetry plugins.
 sqlite = ["dep:rusqlite", "scion-platform/sqlite"]
+
+# Its own tests need the queue. Without this nothing in the workspace would turn it on, and they would be skipped without a word.
+[dev-dependencies]
+scion-plugin = { path = ".", features = ["sqlite"] }

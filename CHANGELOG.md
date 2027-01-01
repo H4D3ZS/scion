@@ -202,6 +202,11 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   cache on Android and in the temporary directory on iOS. They go now, but the adapter is a file in your app, and **an update of Scion does
   not change it**. Pictures that are there already have random names, cannot be told from your files, and stay. A plugin of your own is covered
   when it writes into the folder that [NATIVE_PLUGINS.md](docs/NATIVE_PLUGINS.md) names, and not otherwise.
+- The offline queue of the analytics plugins (`posthog`, `sentry`, `mixpanel`, `amplitude`, `segment`, `rudderstack`, `opentelemetry`) has
+  `clear`. **The events of the last person waited in it after a sign-out, and were sent when the phone had a network again.** A sign-out
+  deletes them now, once the client of the plugin is made. To keep them, open it with `OfflineQueue::open(SLUG)`; to send them, call `flush`
+  before the sign-out. **The plugin is code in your app: run `scion plugin add <name> --force` to get this.** The queue's text promised each
+  event at least once. It says now that an event is dropped after twenty errors of the service, or when ten thousand newer ones wait.
 - On iOS, two picked files of one name are two files. The second took the place of the first. A document that could not be copied with
   `copy_to_cache` is an error; the app was given the path in the system's inbox instead.
 - **If you store the `uri` of a document that was picked with `copy_to_cache` on iOS, look at this.** The document is moved out of the system's

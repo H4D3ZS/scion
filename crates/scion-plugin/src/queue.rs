@@ -1,14 +1,12 @@
 //! Offline event queue for telemetry plugins, backed by `scion_platform::storage::open_db`.
 //!
-//! Delivery is at-least-once: a crash between sending an event and deleting it sends it again.
-//!
 //! The database lives in the app data directory, `$SCION_APP_DATA_DIR`. On a device the platform
 //! host must point that at writable app storage before the queue is opened.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use scion_platform::http::HttpMethod;
 use scion_platform::storage;
 
@@ -22,6 +20,10 @@ const MAX_QUEUED: i64 = 10_000;
 /// block the events behind it forever. Being offline does not count.
 const MAX_ATTEMPTS: i64 = 20;
 
+/// Whose the events are, as the file of the queue has it. A file has 0 until somebody says something else.
+const OF_THE_APP: i64 = 0;
+const OF_A_PERSON: i64 = 0x5363_6f31;
+
 // `IF NOT EXISTS` because two tasks may open the queue for the first time at once.
 const MIGRATIONS: &[&str] = &["CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,6 +34,14 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE IF NOT EXISTS outbox (
 );"];
 
 /// Persistent first-in, first-out queue of unsent requests.
+///
+/// **An event is sent at least once, with two exceptions, in which it is dropped**: the service has answered it with an error twenty times,
+/// or ten thousand newer ones wait behind it. A phone without a network counts for neither. An event can arrive twice: a process that
+/// ends between sending it and deleting it sends it again.
+///
+/// **The queue belongs to the person who used the app**, and outlives a sign-out with their events in it. Opened with
+/// [`open_for_a_person`](Self::open_for_a_person), as `open_queue` of a generated plugin does, they are deleted by one. To keep them, because that
+/// is what was agreed with whoever it is about, open it with [`open`](Self::open). To send them, [`flush`](RestClient::flush) before the sign-out.
 pub struct OfflineQueue {
     db: Connection,
     flushing: Arc<Mutex<()>>,
@@ -86,8 +96,49 @@ fn db_error(error: impl std::fmt::Display) -> PluginError {
 }
 
 impl OfflineQueue {
-    /// Opens (creating if needed) the queue called `name` in the app data directory.
+    /// Has every sign-out from now on in this process [clear](Self::clear) the queue called `name`, if it was opened with
+    /// [`open_for_a_person`](Self::open_for_a_person), in this process or in an earlier one. `part` is what
+    /// [`SignedOut::left`](scion_core::SignedOut) calls it if that does not work, such as "the events of PostHog that wait". The client of a
+    /// generated plugin does this, so the events go also when nobody has opened the queue since the app was started.
+    /// **A process that never makes the client knows nothing of the queue**, such as one that a push has started: a sign-out there leaves it.
+    pub fn clear_at_sign_out(name: &'static str, part: &'static str) {
+        scion_core::forgets(part, move || {
+            if !storage::app_data_path(format!("scion-plugin-{name}.db")).exists() {
+                return Ok(());
+            }
+            let queue = Self::at(name)?;
+            if queue.is_of_a_person()? { Ok(queue.clear()?) } else { Ok(()) }
+        });
+    }
+
+    /// Opens (creating if needed) the queue called `name` in the app data directory, and has it remember that its events belong to the
+    /// person who uses the app: see [`clear_at_sign_out`](Self::clear_at_sign_out).
+    pub fn open_for_a_person(name: &str) -> Result<Self, PluginError> {
+        Self::at(name)?.belonging(OF_A_PERSON)
+    }
+
+    /// Opens (creating if needed) the queue called `name` in the app data directory. A sign-out leaves it as it is.
     pub fn open(name: &str) -> Result<Self, PluginError> {
+        Self::at(name)?.belonging(OF_THE_APP)
+    }
+
+    /// Writes down whose the events are, where it is not written already.
+    fn belonging(self, to: i64) -> Result<Self, PluginError> {
+        if self.belongs_to()? != to {
+            self.db.pragma_update(None, "application_id", to).map_err(db_error)?;
+        }
+        Ok(self)
+    }
+
+    fn belongs_to(&self) -> Result<i64, PluginError> {
+        self.db.query_row("PRAGMA application_id", [], |row| row.get(0)).map_err(db_error)
+    }
+
+    fn is_of_a_person(&self) -> Result<bool, PluginError> {
+        Ok(self.belongs_to()? == OF_A_PERSON)
+    }
+
+    fn at(name: &str) -> Result<Self, PluginError> {
         let valid = !name.is_empty()
             && name
                 .bytes()
@@ -162,7 +213,12 @@ impl OfflineQueue {
         rows.collect::<Result<_, _>>().map_err(db_error)
     }
 
-    /// Counts a failed attempt, returning `true` once the request has used them all up.
+    /// Whether the request is still queued.
+    fn holds(&self, id: i64) -> Result<bool, PluginError> {
+        self.db.query_row("SELECT EXISTS (SELECT 1 FROM outbox WHERE id = ?1)", [id], |row| row.get(0)).map_err(db_error)
+    }
+
+    /// Counts a failed attempt, returning `true` once the request has used them all up. One that is gone meanwhile has not.
     fn exhausted(&self, id: i64) -> Result<bool, PluginError> {
         self.db
             .query_row(
@@ -170,7 +226,8 @@ impl OfflineQueue {
                 [id],
                 |row| row.get::<_, i64>(0),
             )
-            .map(|attempts| attempts >= MAX_ATTEMPTS)
+            .optional()
+            .map(|attempts| attempts.is_some_and(|attempts| attempts >= MAX_ATTEMPTS))
             .map_err(db_error)
     }
 
@@ -180,6 +237,18 @@ impl OfflineQueue {
             .execute("DELETE FROM outbox WHERE id = ?1", [id])
             .map_err(db_error)?;
         Ok(())
+    }
+
+    /// Deletes every event that waits, for a sign-out. It does not wait for a [`RestClient::flush`] that runs: that one sends no further
+    /// event, but the one that is on its way may arrive. An event that is posted after this, by work that was not ended, is queued again.
+    ///
+    /// # Errors
+    /// When an event may still be there.
+    pub fn clear(&self) -> Result<(), PluginError> {
+        // What is deleted is overwritten, or the text of it would stay in the file.
+        self.db
+            .execute_batch("PRAGMA secure_delete = ON; DELETE FROM outbox; PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(db_error)
     }
 }
 
@@ -203,7 +272,7 @@ impl RestClient {
 
     /// Sends up to `limit` queued events, oldest first. Stops early when the service is
     /// unreachable or refuses the client's credentials, and drops events it rejects for good.
-    /// Waits for any other flush of the same queue to finish first.
+    /// Waits for any other flush of the same queue to finish first. An event that [`OfflineQueue::clear`] deletes meanwhile is not sent.
     pub fn flush(&self, queue: &OfflineQueue, limit: usize) -> Result<FlushReport, PluginError> {
         let _guard = queue
             .flushing
@@ -211,6 +280,10 @@ impl RestClient {
             .unwrap_or_else(PoisonError::into_inner);
         let mut report = FlushReport::default();
         for request in queue.peek(limit)? {
+            // Deleted since the list was read, as by a sign-out.
+            if !queue.holds(request.id)? {
+                continue;
+            }
             let sent = if request.is_json {
                 let value = serde_json::from_str(&request.body)
                     .map_err(|e| PluginError::Decode(e.to_string()))?;

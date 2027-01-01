@@ -346,7 +346,7 @@ fn tier_a_rs(entry: &PluginEntry) -> String {
     let mut operations: String = entry.operations.iter().map(http_method).collect();
     if uses_queue(entry) {
         operations.push_str(
-            "\n    /// Opens this plugin's offline event queue.\n    pub fn open_queue() -> Result<OfflineQueue, PluginError> {\n        OfflineQueue::open(SLUG)\n    }\n\
+            "\n    /// Opens this plugin's offline event queue. A sign-out deletes the events that wait in it.\n    /// To keep them open it with `OfflineQueue::open(SLUG)`, and to send them call [`flush`](Self::flush) before.\n    pub fn open_queue() -> Result<OfflineQueue, PluginError> {\n        OfflineQueue::open_for_a_person(SLUG)\n    }\n\
              \n    /// Sends up to `limit` queued events, oldest first.\n    pub fn flush(&self, queue: &OfflineQueue, limit: usize) -> Result<FlushReport, PluginError> {\n        self.rest.flush(queue, limit)\n    }\n",
         );
     }
@@ -372,6 +372,15 @@ fn tier_a_rs(entry: &PluginEntry) -> String {
                     "pub use scion_plugin::{Delivery, FlushReport, OfflineQueue};\n"
                 } else {
                     ""
+                },
+            ),
+            (
+                "QUEUE_AT_SIGN_OUT",
+                &if uses_queue(entry) {
+                    let events = quote(&format!("the events of {} that wait", entry.name));
+                    format!("        // A sign-out deletes them, also when nobody has opened the queue since the app was started.\n        OfflineQueue::clear_at_sign_out(SLUG, {events});\n")
+                } else {
+                    String::new()
                 },
             ),
             ("AUTH", &auth),

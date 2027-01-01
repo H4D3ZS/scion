@@ -3060,6 +3060,7 @@ dependencies = [
  "rusqlite",
  "scion-core",
  "scion-platform",
+ "scion-plugin",
  "serde",
  "serde_json",
 ]

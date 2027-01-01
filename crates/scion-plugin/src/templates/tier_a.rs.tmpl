@@ -35,7 +35,7 @@ pub struct {{TYPE}} {
 impl {{TYPE}} {
     /// Creates a client. A request that needs an empty credential is sent without it.
     pub fn new(http: Arc<dyn Api>, credentials: Credentials) -> Self {
-        let secrets = vec![{{SECRETS}}];
+{{QUEUE_AT_SIGN_OUT}}        let secrets = vec![{{SECRETS}}];
         Self {
             rest: RestClient::new(http, DEFAULT_BASE_URL, AUTH, secrets),
         }

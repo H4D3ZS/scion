@@ -334,6 +334,21 @@ fn run_cargo(fixture: &Path, args: &[&str]) -> Result<(), String> {
     ))
 }
 
+/// Who adds an analytics plugin did not write it, and would not know that the events of the last person wait in it.
+#[test]
+fn a_plugin_with_a_queue_has_a_sign_out_empty_it() {
+    let mut with_a_queue = 0;
+    for entry in entries() {
+        let lib = &generate(entry, &source())["src/lib.rs"];
+        if lib.contains("pub fn open_queue()") {
+            with_a_queue += 1;
+            let clears = format!("OfflineQueue::clear_at_sign_out(SLUG, \"the events of {} that wait\");", entry.name);
+            assert!(lib.contains("OfflineQueue::open_for_a_person(SLUG)") && lib.contains(&clears), "{}", entry.slug);
+        }
+    }
+    assert_eq!(with_a_queue, 7, "the changelog names them");
+}
+
 #[test]
 fn all_plugins_compile_and_representatives_round_trip() {
     // One fixture per checkout: worktrees share a target directory and may test concurrently.
