@@ -1850,9 +1850,14 @@ fn contrast_of(rt: &Runtime, id: NodeId, node: &UiNode, vp: &Viewport) -> Option
 /// The colours behind `id`: the fill of the nearest ancestor (or the node itself) with an opaque
 /// background, or what a gradient shows where the node lies. Empty when that is not known, as over
 /// a translucent gradient, which is a scrim for a picture this cannot see.
+///
+/// Nor can it see the picture under a translucent fill. But that fill leaves only so much of it, so it is judged by the
+/// worst there is: once as if the picture were white there, and once as if it were black.
 fn opaque_backgrounds(rt: &Runtime, id: NodeId) -> Vec<u32> {
     let mut cursor = Some(id);
     let (mut x, mut y) = (0.0, 0.0);
+    // The translucent fills between the words and where the search is, the innermost first.
+    let mut veils: Vec<u32> = Vec::new();
     let size = rt.get_node(id).and_then(|node| node.frame).unwrap_or_default();
     while let Some(node) = cursor.and_then(|current| rt.get_node(current)) {
         let frame = node.frame.unwrap_or_default();
@@ -1869,11 +1874,27 @@ fn opaque_backgrounds(rt: &Runtime, id: NodeId) -> Vec<u32> {
         if node.background.color_rgba & 0xFF == 0xFF {
             return vec![node.background.color_rgba];
         }
+        if node.background.color_rgba & 0xFF != 0 {
+            veils.push(node.background.color_rgba);
+        }
         x += frame.x;
         y += frame.y;
+        let words = Frame { x, y, width: size.width, height: size.height };
+        if !veils.is_empty() && lies_over_a_picture(rt, node.parent, cursor, words) {
+            let through = |picture: u32| veils.iter().rev().fold(picture, |under, veil| scion_ui::theme::Theme::blend_over(*veil, under));
+            return vec![through(0xFFFF_FFFF), through(0x0000_00FF)];
+        }
         cursor = node.parent;
     }
     Vec::new()
+}
+
+/// Whether a picture that `parent` drew before its child `id` lies under `words`, which are in the coordinates of `parent`.
+fn lies_over_a_picture(rt: &Runtime, parent: Option<NodeId>, id: Option<NodeId>, words: Frame) -> bool {
+    let Some(parent) = parent.and_then(|parent| rt.get_node(parent)) else { return false };
+    parent.children.iter().take_while(|child| Some(**child) != id).filter_map(|child| rt.get_node(*child)).any(|child| {
+        child.kind == WidgetKind::Image && child.frame.is_some_and(|picture| frames_overlap(picture, words))
+    })
 }
 
 /// Phrases that mark copy nobody wrote for this screen.
@@ -2842,5 +2863,40 @@ mod contrast_tests {
         assert_eq!(behind(0xFFFF_FFFF, 0.0), Some(0xFFFF_FFFF));
         assert_eq!(behind(0xFFFF_FFFF, 90.0), Some(0x1A1A_1AFF));
         assert_eq!(behind(0xFFFF_FF00, 0.0), None, "a scrim lies over something unseen");
+    }
+
+    /// White words on a page of a light colour, in a box that is filled with `fill` and lies over a picture or beside it.
+    fn words_in_a_box(fill: u32, picture_ends: f32) -> f32 {
+        let mut rt = Runtime::new();
+        let (mut page, mut picture, mut caption, mut label) = Default::default();
+        rt.build(|cx| {
+            page = cx
+                .zstack(|cx| {
+                    picture = cx.image(scion_core::ImageSource::Asset("photo".into())).id();
+                    caption = cx.vstack(|cx| label = cx.text("Kyoto").text_color(0xFFFF_FFFF).id()).background(fill).id();
+                })
+                .background(0xF9F6_F2FF)
+                .id();
+        });
+        rt.set_frame(page, Frame { x: 0.0, y: 0.0, width: 300.0, height: 200.0 });
+        rt.set_frame(picture, Frame { x: 0.0, y: 0.0, width: 300.0, height: picture_ends });
+        rt.set_frame(caption, Frame { x: 0.0, y: 120.0, width: 300.0, height: 80.0 });
+        rt.set_frame(label, Frame { x: 16.0, y: 10.0, width: 200.0, height: 24.0 });
+        let node = rt.get_node(label).expect("the words");
+        contrast_of(&rt, label, node, &Viewport::default()).flatten().expect("a judgement").ratio
+    }
+
+    #[test]
+    fn a_veil_over_a_picture_is_judged_by_the_worst_the_picture_can_show() {
+        let (strong, weak) = (words_in_a_box(0x0000_00B3, 200.0), words_in_a_box(0x0000_0040, 200.0));
+        assert!(strong > 4.5, "70% black is enough on white too: {strong}");
+        assert!(weak < 2.0, "25% black is not, and this has to be said: {weak}");
+    }
+
+    #[test]
+    fn a_veil_with_no_picture_under_it_is_judged_by_what_is_opaque_behind_it() {
+        // Its own tint does not count there. That is stricter than what is seen for this one, and it can be milder for another.
+        let beside = words_in_a_box(0x0000_00B3, 100.0);
+        assert!(beside < 1.2, "the picture ends above the words: {beside}");
     }
 }
