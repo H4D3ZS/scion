@@ -118,6 +118,16 @@ place where it does not work.
 **The ids have changed**, from `com.scion.scion-finance` and `dev.scion.scion-travel` to `dev.scion.finance` and `dev.scion.travel`. On an iPhone
 each is a new app: a ledger or a journey in a development build that is installed stays with the old one.
 
+Both can be packed for Android since (`916e1c39`, packed as `dbfedc95` on `ff3cee08`): each from its own folder, Finance as `dev.scion.finance` and
+Travel as `dev.scion.travel` with its 96 pictures. Without the commit both are refused by name. These are development packages; installing and
+starting them, and a phone, are *not executed*.
+
+**Packing also removes.** `scion dev` took 25 old build units, 1,001 MiB, out of the shared build folder while it packed Finance, and left 14.5 GiB
+there. This is the cleanup that every `scion` command that builds does, at most once an hour (`docs/BUILD_TOOLCHAIN.md`). Below 20 GiB it takes
+only units that a newer build of the same checkout replaced and that nothing has used for an hour; above 20 GiB it also takes those used longest
+ago, whoever built them. So a folder that shrinks during a packing is not by itself a fault, and whoever measures the disk has to count it. Which
+25 units they were was not recorded.
+
 The sheet and the line under a field are the framework's. No application of this repository but these two opens a `BottomSheet` with `mount_native`, so
 no other would have shown it.
 
