@@ -119,7 +119,9 @@ def reclaimed():
             os.utime(h / ".cargo/targets" / where, (when, when))
         done = subprocess.run([str(h / "checkout/scripts/gate/reclaim.sh"), "--locked", "60"], cwd=h, env=env(h),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
-        return {where for where in made if (h / ".cargo/targets" / where).exists()}, done.stdout
+        names = h / ".scion-gate/logs/reclaimed-units.txt"
+        return ({where for where in made if (h / ".cargo/targets" / where).exists()}, done.stdout,
+                names.read_text() if names.exists() else "")
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -342,13 +344,18 @@ def main():
         (got, much), (_, enough) = full_disk(suite, when, "1000000"), full_disk(suite, when)
         judge(got == want and "reclaim --locked 60" in much and "reclaim --" not in enough, f"too little room after exit {want}: it makes room for the next one, and exits {got}",
               f"too little room after exit {want}: exit {got}\n{much[-800:]}")
-    left, said = reclaimed()
+    left, said, names = reclaimed()
     spared = {"scion-test/debug/build/pkg-fresh/out", "shared-deps", "scion-verify-harness-fresh", "adder-stale", "scion-perf-stale"}
     judge(left == spared, "the cleanup takes the stale units and the stale harness, and spares the fresh ones, shared-deps and every other project's folder",
           f"the cleanup left {sorted(left)}, expected {sorted(spared)}\n{said[-600:]}")
     judge("scion-verify-harness-stale" in said and "scion-test" in said and "every workstream builds in" in said,
           "it names what it removed outside the folder, and whose folder it is",
           f"the cleanup does not say what it took or whose folder it is:\n{said[-600:]}")
+    # The count in the line is of no use to a job that has to compile a crate again; the names are.
+    wrote = [line.split("\t") for line in names.splitlines() if line]
+    judge(len(wrote) == 1 and wrote[0][1] == "scion-test/debug/build/pkg-stale/out" and "T" in wrote[0][0]
+          and "pkg-fresh" not in names, "it writes each build unit it took, with the time, to a file a later job can read",
+          f"the file of removed units says {names!r}, expected one line for pkg-stale and none for pkg-fresh")
 
     print(f"selftest: FAILED, {len(faults)}" if faults else "selftest: passed")
     return 1 if faults else 0
