@@ -94,6 +94,15 @@ A red result can lie as well: a check wrote its own log lines into the file that
 test of the same text was green in the same run. And a test can be red because its expectation is wrong: ask which of the
 two is right before you change either.
 
+A failing test can also destroy the account of its own failure, which is worse than either, because nobody goes looking. What
+was seen: a job was red, the file had failed, and **no test was named**. What was then shown, by changing one thing so that a
+value dropped on the way out no longer writes while the test asserts: with the same fault planted the test **is** named. So the
+second panic was what took the name — a panic while a test cleans up ends the process, and the name goes with it. That the
+other results in the same file go too follows from the process ending, and was not counted. The same class, each with the
+failure real and the report of it gone: a job script whose last line exits 0 while two of its steps exited 101, and a lint that
+judged nothing after the first crate with a remark. So: let nothing run in a cleanup path that can fail, and let a script carry
+the worst exit of its steps rather than the last one.
+
 To know that a test finds its fault, put the fault back. Where the fault is a loop without an end, the proof is that the test has
 *not* ended after a time you choose.
 
