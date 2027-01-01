@@ -5,6 +5,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 ## [Unreleased]
 
 ### An app is packaged as itself (`scion-cli`)
+- **This heading is wider than the code, and a reading of the branch said so.** It holds for the commands named below. **The default
+  `scion dev` is not among them: it still packages an app under the identity of the workspace.** Use `scion dev --once`, `scion ship`
+  or `scion build --release` where the identity matters, until that one is repaired.
 - **If you packaged an app by name from the root of a workspace, look at what you have.** `--package <app>` took the identifier, the name,
   the assets and the plugin settings of the directory it was typed in, and not those in the `scion.toml` of the app.
 - `scion dev --once` now uses the directory of the package. `scion ship` and `scion build --release` refuse, and name the directory to
@@ -13,11 +16,17 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ### `scion mcp` drives your own app (`scion-cli`)
 - **An agent taps the real app now, so look at this if yours can order, pay or delete.** `open_app`, `tap_node`, `type_text` and the others
-  drove the hello-lippie demo. They build and run the app at `--root`. On a Mac it is held while they do: its requests reach this computer
-  and no other, and `--allow-network` lets them out. **On Linux and Windows nothing holds them**: point the app at a test server, or start
+  drove the hello-lippie demo. They build and run the app at `--root`. On a Mac it is held while they do: its **connections** reach this
+  computer and no other, and `--allow-network` lets them out. **A reading of the branch found one thing that still leaves the machine:
+  the lookup of a name.** The connection that would follow it is held, so nothing is fetched, but a name the app asks for is seen outside.
+  An app whose hostnames are themselves private should not be driven this way until that is closed. **On Linux and Windows nothing holds them**: point the app at a test server, or start
   the server with `--read-only`, which runs nothing. `network` in the first answer says which it is.
 - `scion verify` and `native_picture` tap nothing and are not held: what a screen requests as it opens goes out, as before.
-- `scion verify --gate` runs the tests of the app, `scion check` and `scion verify`, and gives one short answer.
+- `scion verify --gate` runs the tests of the app, `scion check` and `scion verify`, and gives one short answer. **Two things about
+  it are not as this entry first said, found by a reading of the branch.** The check it runs is the ordinary one, not the
+  `scion check --strict` that the guide beside it names; and **a check that comes back DEGRADED is reported as `passed`**, so
+  `--gate` can pass what it did not check. Both are open, and until they are repaired a green `--gate` is not a substitute for
+  running `scion check --strict` yourself.
 
 ### What the user left is there again (`scion-core`, `scion-router`, `scion-platform`, `scion-ios`, `scion-android`)
 - After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices, open sheets and scroll
@@ -89,9 +98,12 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   kept, and what is said before the app is up never takes its place. `push::person()` says who it is.
 - **Breaking**: `ScionHost.loadNativeLibrary` takes a context. A host app writes `ScionHost.loadNativeLibrary(this, "my_app")` in
   `Application.onCreate`, in the place of its own `System.loadLibrary("my_app")`, which still compiles and is wrong. On Android, an app's files are known before anything of it runs, `on_launch`
-  included. A `POST` is sent once, a transfer has an end, 64
+  included. A `POST` is sent once — though a reading of the branch found that one which never reached the server at all can end as
+  "may have arrived" and be dropped instead of tried again, which is being repaired — a transfer has an end, 64
   notifications wait at most, and an exception on a thread of the runner no longer ends the app.
 - Each module of the system finds the others in an app that was started without a screen. A sign-out stops what `carry_on` runs.
+  **This is true of the system's own modules and not of plugins on Android**, where a handler of a push, a task or a transfer that calls a
+  plugin is answered `blocked`; on iOS a plugin works there. Found by a reading of the branch, and open.
 - On Android an answer that is given again has the time of its handler, also when something else woke the app. The app was frozen in the
   middle of a longer one.
 - On Android a share that hangs no longer holds up the ones after it, a download that is nearly there is not given up, an upload whose file is
