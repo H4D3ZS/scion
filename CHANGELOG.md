@@ -180,10 +180,13 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - On Android a flick has the speed of its finger, and a drag ends with the finger that began it. The speed was measured
   in the space of the view, which moves with the finger, so a flick of 1,500 pixels a second was reported as nearly
   none: a sheet closed only when it was dragged far, and a flicked card stopped dead. It is measured on the screen now.
-  **What that made common, and it is open in this release: a sheet closed by a flick cannot be opened again.** In the
-  Finance lab's "New goal", a flick closes the sheet, and tapping the button that opens it then leaves only a grey
-  rectangle — the sheet counts as open and is out of sight, and restarting the app is the way out. Seen twice on an
-  emulator, the second time from a fresh start. **The fault is older than the fix, which made it common rather than
+  **What that made common, and is repaired in this release: a sheet closed by a flick could not be opened again.** In
+  the Finance lab's "New goal", a flick closed the sheet, and tapping the button that opens it then left only a grey
+  rectangle — the sheet counted as open and was out of sight, and restarting the app was the way out. Seen twice on an
+  emulator, the second time from a fresh start. A sheet now opens where it opened first, also after a flick has closed
+  it, and one resting at its lower height counts a drag from there. **Still open, and it comes with the sheet's
+  layering: a slow drag can leave a sheet out of sight and open.** The repair's evidence is headless — on a device it
+  is *not executed*. **The fault is older than the fix, which made it common rather than
   possible**: a slow drag of more than 382 points closed that sheet before as well, and left it in the same state. The
   cause is that letting go of a sheet both closes it and lets the engine carry it to the nearest height, while nothing
   puts it back when it opens again — so it opens where the engine left it. That also tells the two labs apart: with a
