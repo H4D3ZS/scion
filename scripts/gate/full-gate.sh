@@ -150,6 +150,27 @@ step $S verify --dir examples/store-paywall --all-screens --summary
 step $S verify --dir examples/scion-gallery --summary
 # Added 2026-12-31, when both came to nothing for the first time: each screen in UIKit on this Mac, in eleven looks.
 for app in finance travel; do step $S verify --native --dir examples/scion-$app --out "${TMPDIR:-/tmp}/scion-gate-$app" --summary; done
+# Added 2027-01-01. The four audits above are named by hand, and a hand-written list drifts from what exists: an
+# independent reading found that ten of eighteen packages were audited by nothing and that the gate said so nowhere,
+# so "everything passed" meant "the ones we listed passed". Deriving the list of what to AUDIT needs dependency facts
+# this script cannot get right -- two greps had `scion-gallery` and `store-paywall` as not depending on scion, which the
+# four audits above disprove. So it derives the cheaper and reliable half instead: every package under examples/ and
+# apps/ that the audits above do not name is printed here, by name. A new app is then audited or named, never silently
+# neither. This prints and does not fail: a package may legitimately be a fixture, a probe or a wasm guest, and only a
+# person can say which. The three kinds one falls into -- a fixture with nothing to audit, an app the audit cannot reach,
+# and an app audited under another name -- are worked out by hand, not here.
+# `audited=` below is itself a second hand-written list. Somebody who adds an audit above and forgets it makes this step
+# say NOT AUDITED of something that was audited, which is the harmless direction: it over-reports rather than under-.
+step bash -c '
+  # hello-lippie is the reference app and is audited by the bare `verify --summary` above, without --dir.
+  audited="scion-finance scion-travel store-paywall scion-gallery hello-lippie"
+  echo "audited by this gate: $audited"
+  for d in examples/*/ apps/*/; do
+    [ -f "$d/Cargo.toml" ] || continue
+    n=$(basename "$d")
+    case " $audited " in *" $n "*) continue;; esac
+    echo "NOT AUDITED: $n"
+  done'
 step $S sdk verify
 step $S knowledge validate
 step $S docs --write
