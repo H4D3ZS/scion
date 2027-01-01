@@ -154,6 +154,7 @@ fn what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost() {
             let out = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost", "--nocapture"])
                 .env("WHOSE_DRAFT", case)
+                .env("SCION_APP_DATA_DIR", std::env::temp_dir().join(format!("scion-whose-draft-data-{}", std::process::id())))
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&out.stderr);
@@ -161,6 +162,7 @@ fn what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost() {
             assert!(log.contains("NOT EVERYTHING OF THEIRS IS CLEARED") && !log.contains("mia"), "{log}");
             assert!(log.contains("push::person() was asked before the app was up"), "{log}");
         }
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("scion-whose-draft-data-{}", std::process::id())));
         return;
     };
     let folder = std::env::temp_dir().join(format!("scion-whose-draft-{}", std::process::id()));
@@ -175,12 +177,16 @@ fn what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost() {
     push::keep_in(folder.join("push"));
     push::install(Phone);
     let mut app = scion_core::Runtime::new();
+    scion_platform::storage::owed::app_is_about_to_be_built();
     let file = saved.clone();
     app.build(move |cx| {
         let file = file.clone();
         cx.forgets("the session", move || Ok(std::fs::remove_file(&file)?));
     });
-    assert!(saved.exists(), "there was no screen to ask");
+    // The first frame. What this start signed out is not made up for: the file may be of the one who was named in `on_launch`.
+    scion_platform::storage::owed::finish();
+    assert!(saved.exists() && !scion_core::take_rebuild_request(), "there was no screen to ask");
+    assert!(scion_platform::may_hold_former_data());
     let names_it = |answer: &Option<scion_core::SignedOut>| {
         answer.as_ref().is_some_and(|it| it.left.iter().any(|part| part.what.contains("cx.forgets")))
     };
@@ -210,4 +216,51 @@ fn what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost() {
     assert_eq!(std::fs::read_to_string(&saved).unwrap(), "Ben's", "{case}: what he saved is his");
     assert!(!push::is_misdirected("{\"scion_for\":\"ben\"}"), "and his pushes come");
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A push has signed Mia out, and the note says that her screens are still to be cleared. Each case is a start of the app after it.
+#[test]
+fn what_is_owed_is_not_cleared_for_somebody_who_is_signed_in_and_a_name_of_the_builder_is_not_one() {
+    let Ok(case) = std::env::var("WHOSE_SESSION") else {
+        for case in ["a task signed ben in", "the builder finds her session"] {
+            let folder = std::env::temp_dir().join(format!("scion-whose-session-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(folder.join("push")).unwrap();
+            for (file, text) in [("push/who", ""), ("scion-sign-out-owed", "told of the rest"), ("session", "a session")] {
+                std::fs::write(folder.join(file), text).unwrap();
+            }
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "what_is_owed_is_not_cleared_for_somebody_who_is_signed_in_and_a_name_of_the_builder_is_not_one", "--nocapture"])
+                .env("WHOSE_SESSION", case)
+                .env("SCION_APP_DATA_DIR", &folder)
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{case}: {}{log}", String::from_utf8_lossy(&out.stdout));
+            assert!(!log.contains("ben") && !log.contains("mia"), "no name in the log: {log}");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+        return;
+    };
+    let session = scion_platform::storage::app_data_path("session");
+    push::keep_in(scion_platform::storage::app_data_path("push"));
+    push::install(Phone);
+    let is_bens = case == "a task signed ben in";
+    if is_bens {
+        push::signed_in("ben").unwrap();
+    }
+    scion_platform::storage::owed::app_is_about_to_be_built();
+    let mut app = scion_core::Runtime::new();
+    let file = session.clone();
+    app.build(move |cx| {
+        if !is_bens && file.exists() {
+            push::signed_in("mia").unwrap();
+        }
+        let file = file.clone();
+        cx.forgets("the session", move || Ok(std::fs::remove_file(&file)?));
+    });
+    scion_platform::storage::owed::finish();
+    let now = (session.exists(), push::person(), scion_platform::may_hold_former_data(), scion_core::take_rebuild_request());
+    let want = if is_bens { (true, Some("ben".to_owned()), true, false) } else { (false, Some(String::new()), false, true) };
+    assert_eq!(now, want, "{case}");
 }

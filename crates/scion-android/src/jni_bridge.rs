@@ -957,6 +957,8 @@ fn flush_state_inner<'local>(env: &mut Env<'local>, state: &mut AndroidAppState)
             ops.extend(guest.pump_net().unwrap_or_default());
             return mount_guest_frame(env, &mounter_local, &mut state.packer, &ops);
         }
+        // First of all: what an earlier sign-out owes is cleared before anybody can have typed.
+        scion_platform::storage::owed::finish();
         // Events go to the tree they came from, before a rebuild replaces it. One of them may be what
         // asks for the rebuild, and then the new tree shows in this flush.
         state.events.flush_into(&mut state.runtime);
@@ -1318,6 +1320,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         #[cfg(feature = "ota")]
         let use_native = guest.is_none();
         if use_native {
+            scion_platform::storage::owed::app_is_about_to_be_built();
             // A registered screen (brownfield `ScionFragment`), else the app's root builder.
             match builder_of(&entry) {
                 Some(builder) => builder(&mut runtime),

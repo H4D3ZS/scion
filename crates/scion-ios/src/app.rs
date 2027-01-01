@@ -212,6 +212,8 @@ impl IosAppState {
         }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         let state_timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::RustState);
+        // First of all: what an earlier sign-out owes is cleared before anybody can have typed.
+        scion_platform::storage::owed::finish();
         // Events go to the tree they came from, before a rebuild replaces it. One of them may be what
         // asks for the rebuild, and then the new tree shows in this flush.
         self.events.flush_into(&mut self.runtime);
@@ -1689,6 +1691,7 @@ fn boot_state(
     #[cfg(feature = "ota")]
     let use_native = guest.is_none();
     if use_native && let Some(builder) = &builder {
+        scion_platform::storage::owed::app_is_about_to_be_built();
         builder(&mut runtime);
     }
     crate::pacing::refresh_caps(&window, mtm);

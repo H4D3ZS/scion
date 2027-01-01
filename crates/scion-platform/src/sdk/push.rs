@@ -74,6 +74,7 @@ pub use response::{
     Action, BACKGROUND_PUSH_MS, BackgroundPush, Fetched, HANDLER_MS, Present, Response, run_again, run_background, run_response,
 };
 
+pub(crate) use whom::{is_anybody, nobody};
 pub use whom::{WHOM_KEY, drop_misdirected, is_misdirected, on_misdirected, person, signed_in};
 
 use response::Inbox;

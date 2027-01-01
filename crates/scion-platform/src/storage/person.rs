@@ -66,7 +66,9 @@ impl Notes {
 ///
 /// It is good in every process, also in one that a push or a background task has started and that never builds a screen:
 /// what iOS and Android still hold of the last person's screens is nobody's from here on. `left` names "the screens" there,
-/// because there is no app on that thread to start over.
+/// because there is no app on that thread to start over: what the app names with `cx.forgets` is cleared when it is next built,
+/// before anybody can type. [`may_hold_former_data`](crate::may_hold_former_data) says whether that is still to come, or did not
+/// work.
 ///
 /// ```
 /// for left in scion_platform::signed_out().left {
@@ -74,9 +76,13 @@ impl Notes {
 /// }
 /// ```
 pub fn signed_out() -> scion_core::SignedOut {
-    // Here and not where a host starts: there are several ways to start a process, and there will be more.
+    install_of_this_app();
+    super::owed::sign_out()
+}
+
+/// Here and not where a host starts: there are several ways to start a process, and there will be more.
+pub(super) fn install_of_this_app() {
     Person::of_this_app().install();
-    scion_core::signed_out()
 }
 
 /// The mark of the person who uses the app now, in a file of its own.

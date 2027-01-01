@@ -107,6 +107,13 @@ pub fn signed_out() -> SignedOut {
 /// ([`UiContext::forgets`]) was not cleared then, and is owed.
 pub const SCREENS: &str = "the screens";
 
+/// Whether there is an app on this thread, for a platform host: without one a sign-out here cannot clear [`SCREENS`].
+#[doc(hidden)]
+#[must_use]
+pub fn has_app() -> bool {
+    crate::signal::is_active()
+}
+
 /// Clears what the app's builder has named, and starts the app over, for a sign-out in a process that had built no screen. For a
 /// platform host: it noted then that a sign-out is owed, and calls this once the builder has run and before anybody can type.
 ///

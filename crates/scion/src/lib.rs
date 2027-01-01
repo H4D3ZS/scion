@@ -50,7 +50,7 @@ pub use scion_platform;
 pub use scion_platform::storage;
 
 /// One person signs out, and the next one finds nothing of theirs.
-pub use scion_platform::signed_out;
+pub use scion_platform::{may_hold_former_data, signed_out};
 
 /// Native OS SDK surfaces (`scion::sdk::permissions`, `::push`, `::haptics`), each behind its
 /// `sdk-*` feature. The platform host installs the real backend at boot; a desktop/test host gets

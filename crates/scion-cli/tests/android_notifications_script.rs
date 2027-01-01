@@ -31,7 +31,7 @@ fn nothing_passes_when_nothing_can_be_read() {
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
     };
     // Without the two parts that start a server.
-    let parts = ["whose", "many", "answers", "strangers", "shared", "accounts", "reminders", "clock", "stop", "taps", "leave", "restart", "late"];
+    let parts = ["whose", "many", "answers", "owed", "strangers", "shared", "accounts", "reminders", "clock", "stop", "taps", "leave", "restart", "late"];
     std::thread::scope(|scope| {
         for ui in ["", "false"] {
             let run = &run;

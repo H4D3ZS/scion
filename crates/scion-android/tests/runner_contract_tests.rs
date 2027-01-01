@@ -815,6 +815,24 @@ fn push_is_the_last_to_be_installed() {
     }
 }
 
+/// What an earlier sign-out owes is cleared in the first frame, before anybody can have typed, on both phones: and who was signed in
+/// is asked before the builder runs.
+#[test]
+fn what_a_sign_out_owes_is_cleared_before_the_events_of_the_first_frame() {
+    for (file, boots, frame, builds) in [
+        ("crates/scion-android/src/jni_bridge.rs", "guard_mut(\"nativeInit\"", "fn flush_state_inner", "builder(&mut runtime)"),
+        ("crates/scion-ios/src/app.rs", "\nfn boot_state(", "fn flush_all_inner", "builder(&mut runtime);"),
+    ] {
+        let source = repo_file(file);
+        let frame = source.split_once(frame).unwrap().1;
+        let at = |what: &str| frame.find(what).unwrap_or_else(|| panic!("{file}: {what}"));
+        assert!(at("storage::owed::finish();") < at("events.flush_into(&mut"), "{file}");
+        assert!(at("events.flush_into(&mut") < at("take_rebuild_request()"), "{file}");
+        let boots = source.split_once(boots).unwrap().1;
+        assert!(boots.find("owed::app_is_about_to_be_built();").unwrap() < boots.find(builds).unwrap(), "{file}");
+    }
+}
+
 /// Two taps at one moment are one. The runner has written both down by then, and the file of the second would be given to the
 /// app at the next start, as an answer of its own.
 #[test]

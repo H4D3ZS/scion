@@ -4,10 +4,10 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use scion_core::{Failure, SignedOut, StillThere};
+use scion_core::{Failure, SCREENS, SignedOut, StillThere};
 
 use super::kept;
-use crate::signed_out;
+use crate::storage::owed::sign_out_for_another;
 
 /// The key of a payload that names the person it is for.
 pub const WHOM_KEY: &str = "scion_for";
@@ -26,9 +26,6 @@ struct State {
 }
 
 const UNSETTLED: State = State { said: None, is_settled: false, is_left: false, hear: None };
-
-/// The part that [`signed_out`] names where there is no app on the thread to start over.
-const SCREENS: &str = "the screens";
 
 static STATE: Mutex<State> = Mutex::new(UNSETTLED);
 
@@ -63,10 +60,10 @@ pub fn person() -> Option<String> {
 /// Apple, Google and the phone's log can see it. **Call it once, after a sign-in**: the name is kept.
 ///
 /// From then on a push that names somebody else is dropped, and one that names nobody goes through. An app that never
-/// calls this gets every push. [`signed_out`] forgets the name, and then every named push is for somebody else.
+/// calls this gets every push. [`signed_out`](crate::signed_out) forgets the name, and then every named push is for somebody else.
 ///
 /// The answer is `None` as it should be. `Some` is that **somebody else was still signed in**: the app has forgotten
-/// [`signed_out`] on the way, so it was done here, the app starts over, and this is what it could not clear. **So call this
+/// [`signed_out`](crate::signed_out) on the way, so it was done here, the app starts over, and this is what it could not clear. **So call this
 /// before you save anything of the new person's**: a sign-out clears what the app has named, whoever it belongs to.
 ///
 /// Or the last one was signed out before there was a screen, see below: then nothing is done here, the app goes on, and this names
@@ -87,7 +84,7 @@ pub fn person() -> Option<String> {
 ///
 /// **Not in `on_launch`.** What runs there runs before the app knows who uses it, so a call there never takes the place of a
 /// name that is kept. If it says another one, **the kept one is signed out, at each such start**. What a screen names with
-/// `cx.forgets` cannot be cleared there, because there is no screen. It stays on the phone until [`signed_out`] is called while
+/// `cx.forgets` cannot be cleared there, because there is no screen. It stays on the phone until [`signed_out`](crate::signed_out) is called while
 /// the app runs, and the next call of this one says so, once. Nobody is signed in meanwhile. A sign-out is not undone there
 /// either.
 ///
@@ -104,7 +101,7 @@ pub fn signed_in(name: &str) -> Result<Option<SignedOut>, Failure> {
     }
     let before = who();
     let is_other = before.as_ref().is_some_and(|before| !before.is_empty() && before != name);
-    let cleared = is_other.then(signed_out);
+    let cleared = is_other.then(sign_out_for_another);
     if before.as_deref() != Some(name) {
         say(name)?;
     }
@@ -151,7 +148,8 @@ pub(super) fn settle() {
              count. Call it after a sign-in"
         ),
         Some(_) => {
-            let left = signed_out().left;
+            // Not owed: what was saved since may be of the one who is named now.
+            let left = sign_out_for_another().left;
             with_state(|state| state.is_left = true);
             let left: Vec<_> =
                 left.iter().filter(|part| part.what != SCREENS).map(|part| format!("; {}: {}", part.what, part.why.message())).collect();
@@ -167,8 +165,13 @@ pub(super) fn settle() {
     }
 }
 
+/// Whether the app has said who is signed in, and nobody has signed out since.
+pub(crate) fn is_anybody() -> bool {
+    who().is_some_and(|who| !who.is_empty())
+}
+
 /// For a sign-out. An app that never named anybody goes on getting every push.
-pub(super) fn nobody() -> Result<(), Failure> {
+pub(crate) fn nobody() -> Result<(), Failure> {
     // Whoever signs out here is given the whole answer, with the screens in it if there are none.
     with_state(|state| state.is_left = false);
     if who().is_some() { say("") } else { Ok(()) }
