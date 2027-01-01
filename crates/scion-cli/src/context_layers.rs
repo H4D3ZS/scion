@@ -270,7 +270,8 @@ pub fn framework_layer_of(package: &str, dir: &str) -> Option<FrameworkLayer> {
     Some(match package {
         "scion-core" => FrameworkLayer::Core,
         "scion-layout" | "scion-router" | "scion-platform" | "scion-net" | "scion-ai" | "scion-plugin"
-        | "scion-wasm-abi" | "scion-ota" | "scion-store-contract" | "scion-plugin-storekit2" | "scion-plugin-play-billing" | "scion-plugin-fcm" => FrameworkLayer::Service,
+        | "scion-wasm-abi" | "scion-ota" | "scion-store-contract" | "scion-plugin-storekit2" | "scion-plugin-play-billing" | "scion-plugin-fcm"
+        | "scion-plugin-material-expressive" => FrameworkLayer::Service,
         "scion-ios" | "scion-android" | "scion-web" => FrameworkLayer::Host,
         "scion-ui" => FrameworkLayer::Ui,
         "scion-framework" => FrameworkLayer::Facade,

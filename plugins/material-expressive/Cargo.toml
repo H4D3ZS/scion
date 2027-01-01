@@ -1,0 +1,14 @@
+[package]
+name = "scion-plugin-material-expressive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Google's Material 3 Expressive controls on Android, for an app that asks for them."
+
+[dependencies]
+flate2 = "1"
+scion-core.workspace = true
+scion-plugin.workspace = true
+serde_json.workspace = true

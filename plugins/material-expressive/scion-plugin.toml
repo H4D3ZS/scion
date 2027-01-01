@@ -1,0 +1,10 @@
+# Material 3 Expressive. Written by hand: an app names this crate as it is (docs/NATIVE_PLUGINS.md).
+
+[plugin]
+name = "scion-plugin-material-expressive"
+version = "0.1.0"
+native = ["android"]
+
+[android]
+# It brings androidx with it, and Gradle packages both once. An app without this plugin has neither.
+maven = ["com.google.android.material:material:1.14.0"]

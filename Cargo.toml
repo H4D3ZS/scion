@@ -39,6 +39,7 @@ members = [
     "plugins/play-billing",
     "plugins/revenuecat",
     "plugins/fcm",
+    "plugins/material-expressive",
     "plugins/push-server",
     "plugins/store",
     "plugins/store-contract",

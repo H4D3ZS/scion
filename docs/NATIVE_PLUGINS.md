@@ -100,6 +100,13 @@ stops it with file and line, and so does a missing tool, by name.
 - `scion check` lets Swift, Objective-C and Objective-C++ into `native/ios/` and Kotlin and Java into `native/android/` of a crate whose
   `scion-plugin.toml` names that phone under `[plugin] native`, and nowhere else.
 
+## Material 3 Expressive
+
+`plugins/material-expressive` has Google's own controls for Android: a connected group of buttons, a switch, a slider, tabs, a wave of progress,
+a loading shape and a sheet of choices. Name it in `scion.toml` and `Cargo.toml`, run `scion plugin lock` once, and call `Expressive::new(accent)`.
+Each function answers `Err` where there is no such control, so that the app shows its own there. It brings androidx and Gradle with it, and an
+app without it has neither. It has been compiled, and has not run on a device.
+
 ## The catalogue
 
 `scion plugin info <slug>` says how far an entry is, and nothing is assumed to work.

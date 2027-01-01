@@ -3147,6 +3147,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin-material-expressive"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "scion-core",
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-plugin-passkeys"
 version = "0.1.0"
 dependencies = [

@@ -141,6 +141,7 @@ Two more rules that come with it:
 | `mac_exit` | needs UIKit on the main thread, so it has no harness and is not run by default | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit` |
 | `mac_push` | the same, and it hands the delegate what Apple's push service would | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push` |
 | `what_the_library_brings_reaches_the_runner` | fetches Google's messaging library, 1.5 MB | `cargo test -p scion-plugin-fcm --test jvm -- --ignored` |
+| `the_adapter_compiles_over_the_library_and_names_what_is_in_it` | fetches Google's Material library and nine of androidx, 6 MB | `cargo test -p scion-plugin-material-expressive --test jvm -- --ignored` |
 | `xcode_builds_every_kind_of_extension`, `xcode_reads_the_app_intents_out_of_the_app` | have Xcode build, unsigned | `cargo test -p scion-cli --test release_tests -- --ignored xcode_` |
 | `mac_answers` | in a window on this Mac: ends the lines of some fifty texts where a `UILabel` ends them, presses UIKit's own tabs and segments, some of which the app refuses, and turns dark under an open alert | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_answers` |
 | `what_a_with_and_a_delivery_cost` | prints timings of the event ingress and asserts nothing about them | `cargo test --release -p scion-core --lib what_a_with_and_a_delivery_cost -- --ignored --nocapture` |
