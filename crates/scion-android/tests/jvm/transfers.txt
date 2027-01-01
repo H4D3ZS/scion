@@ -299,6 +299,16 @@ public final class Harness {
         }
         check("over", !run(map) && HEARD.poll().endsWith("|true") && Arrays.equals(file, fetched));
 
+        // So it is with a server that begins again each time, where each try costs one: what came further gives it back.
+        ignoresRange = true;
+        map = start("/map", "");
+        for (int i = 1; i <= 8; i++) {
+            breaksAfter = 30_000 * i;
+            check("further than ever is no waste", run(map));
+        }
+        check("over", !run(map) && HEARD.poll().endsWith("|true") && Arrays.equals(file, fetched));
+        ignoresRange = false;
+
         // Nearly there, and then connections that bring nothing. They cost nothing, and what is here is not thrown away.
         map = start("/map", "");
         breaksAfter = 280_000;
