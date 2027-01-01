@@ -261,3 +261,12 @@ fn a_change_takes_nobodys_place_on_a_page_away() {
         assert_eq!(held(&h), before, "{route:?} was built again");
     }
 }
+
+/// An iPhone refuses an underscore in it, and Android a hyphen. It had one, and no Android package could be made with these settings.
+#[test]
+fn both_systems_take_the_name_the_app_is_installed_under() {
+    let settings = include_str!("../scion.toml");
+    let id = settings.lines().find_map(|line| line.strip_prefix("bundle_id = ")).expect("an id").trim_matches('"');
+    let is_part = |part: &str| part.starts_with(|c: char| c.is_ascii_alphabetic()) && part.chars().all(|c| c.is_ascii_alphanumeric());
+    assert!(id.split('.').count() > 1 && id.split('.').all(is_part), "{id}");
+}

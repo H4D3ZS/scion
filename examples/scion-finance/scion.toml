@@ -1,6 +1,7 @@
 [app]
 name = "Finance Lab"
-bundle_id = "com.scion.scion-finance"
+# Both systems take it: an iPhone refuses an underscore, and Android a hyphen.
+bundle_id = "dev.scion.finance"
 
 # What the app asks the phone for, which goes into the bundle and the manifest. iOS ends an app that uses Face ID without a reason.
 [sdk]

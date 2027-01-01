@@ -1,6 +1,7 @@
 [app]
 name = "Travel Lab"
-bundle_id = "dev.scion.scion-travel"
+# Both systems take it: an iPhone refuses an underscore, and Android a hyphen.
+bundle_id = "dev.scion.travel"
 
 # The colour of the clock over a picture.
 [sdk]
