@@ -79,6 +79,24 @@ scripts/run-tests.py --min 10 -- -p motion-acceptance --features acceptance
 Its last line is JSON with the discovered, executed, passed, failed and ignored counts, and the
 name and reason of each ignored test.
 
+## How a green result lies
+
+Each of these was met in this repository. None was a fault of the code under test, and each hid whether there was one.
+
+| What it was | How it showed | What to do |
+| --- | --- | --- |
+| A filter that did not select the tests it was for. Cargo runs none, or others, and exits with 0 | The tests it was to run were counted | Count what ran wherever a name or a filter chooses it, and be red below the number you expect, as `scripts/run-tests.py --min` is |
+| A test that compared an app with itself. Two runtimes gave out the same ids, so a handle of the first read the second | The defect with the ids was corrected, and the test went red | Read what you compare with before the second runtime starts, and keep the value and not the handle |
+| A test that read a value and checked it nowhere | The lint: an unused variable | Write the assertion. A `_` before the name hides it for good |
+| A lint that stopped early. With `-D warnings` nothing after the first crate with a remark is judged | By reading how far it had got | Say how far a lint got, and not only that it ran |
+
+A red result can lie as well: a check wrote its own log lines into the file that it then compared. That showed because another
+test of the same text was green in the same run. And a test can be red because its expectation is wrong: ask which of the
+two is right before you change either.
+
+To know that a test finds its fault, put the fault back. Where the fault is a loop without an end, the proof is that the test has
+*not* ended after a time you choose.
+
 ## Tests that are ignored on purpose
 
 | Test | Why | Run it with |
