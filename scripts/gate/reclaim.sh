@@ -46,5 +46,11 @@ fi
 # workstream, and a unit deleted here may be one another workstream built and still needs. No result is at risk — a
 # unit is compiled again — but with a long queue 60 minutes can be shorter than the wait for your own next turn, and
 # then it is the waiting jobs that pay for the room.
-named=; [ "$units" -gt 0 ] && named=" (their names: ${taken:-none})"
+# "their names: /Users/…/reclaimed-units.txt" read as though the path were the name, and it wrote a home path into
+# a log somebody may paste. Say where the names are, with ~ for the home folder.
+named=
+if [ "$units" -gt 0 ] && [ -n "$taken" ]; then
+  short=${taken#"$HOME"/}; [ "$short" = "$taken" ] || short="~/$short"
+  named=" (named in $short)"
+fi
 echo "reclaimed the incremental caches and $units build units of ${own##*/}, the folder every workstream builds in, untouched for $min min; free $before -> $(free) GiB$named"

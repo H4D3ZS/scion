@@ -348,9 +348,10 @@ def main():
     spared = {"scion-test/debug/build/pkg-fresh/out", "shared-deps", "scion-verify-harness-fresh", "adder-stale", "scion-perf-stale"}
     judge(left == spared, "the cleanup takes the stale units and the stale harness, and spares the fresh ones, shared-deps and every other project's folder",
           f"the cleanup left {sorted(left)}, expected {sorted(spared)}\n{said[-600:]}")
-    judge("scion-verify-harness-stale" in said and "scion-test" in said and "every workstream builds in" in said,
-          "it names what it removed outside the folder, and whose folder it is",
-          f"the cleanup does not say what it took or whose folder it is:\n{said[-600:]}")
+    judge("scion-verify-harness-stale" in said and "scion-test" in said and "every workstream builds in" in said
+          and "named in ~/.scion-gate/logs/reclaimed-units.txt" in said,
+          "it names what it removed outside the folder, whose folder it is, and where the units it took are written",
+          f"the cleanup does not say what it took, whose folder it is, or where the names are:\n{said[-600:]}")
     # The count in the line is of no use to a job that has to compile a crate again; the names are.
     wrote = [line.split("\t") for line in names.splitlines() if line]
     judge(len(wrote) == 1 and wrote[0][1] == "scion-test/debug/build/pkg-stale/out" and "T" in wrote[0][0]
