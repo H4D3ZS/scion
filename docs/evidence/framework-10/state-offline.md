@@ -384,6 +384,8 @@ fault that is not found makes it red as well. Every earlier job was gone through
 | `so3-17` | `f74c7084` | 4 | `scion-platform` and both apps 0, 300 passed. 14 faults: 12 found by a test with a name, 2 red without one, so the job is red |
 | `so3-20` | `f74c7084` and the corrected test | 3 | all 0: the two faults are found, each by the test that is about it |
 | `so3-21` | `last_start_did_not_leave`, and three tests of overlays | 9 | one red, by a planted fault that one test did not find; the rest 0, with the lints of iOS, of Android and of the whole workspace |
+| `so3-22` | `14a6c7fc` and the tests of overlays | 3 | all 0, and the planted fault is found by the three tests that are about it |
+| `so3-23` | `aaf5057f` and what a component keeps for itself | 7 | all 0. Core, `scion-ui`, the router and both apps with all their tests; the lint went through the whole workspace, for this Mac as the target |
 
 **A test that compared an app with itself.** "What the app holds survives a restart", in Travel, compares the store of the app that was opened again with
 that of the one before. Every runtime counted its stores from the same number (C5), so both handles led to the same store, and the test was green for as
@@ -419,6 +421,31 @@ by side while every job reports as usual. The probe has the `-k`; it was looked 
 **A test that can panic while it cleans up hides itself, and its neighbours, when it fails.** Seen in `so3-17`: the job was red, the file had failed, and no test was named. The
 reason was a reading first: a value that is dropped on the way out writes a signal, and panics a second time, which ends the process. The test stops that before it
 asserts now, nothing else was changed, and in `so3-20` the same fault is found by its name.
+
+**Found before it landed: the repair took what was typed when a list had another window.** Somebody types into a search field above a long list, scrolls, and turns the phone. Later it goes
+dark, and the app is built again. The list has another number of rows in its window by then, which one line makes, and some of them were written by the
+scrolling. The repair counted them as something a person had put there, was not certain any more whose they are, and the whole screen started afresh. Before the repair
+the text stayed. Found by reading, when another workstream asked what three signals of a sheet do in here. What a component of the framework keeps for itself is marked as that
+now and never counts as typed, and a list works out its rows again. *Passed*, `so3-23`: four kinds of list and seven components. With the mark taken away both tests fail by name, and
+the text is gone beside a carousel, a password field, comments, a table and a list.
+
+**A gap of its own: no test built an app again in the same process with another window.** The walks of both apps through the dark change the appearance and hold the window; `scion verify` changes
+the window between runs, and not inside of one. Both apps walk through the dark with another height at each step now. *Passed*, and **these walks would not have seen the
+fault**: they pass with the mark taken away as well, because no step types beside a list that is scrolled. The two tests above are what guards it. Another width, where a
+page gets another shape on a tablet, is *not executed*.
+
+**An overlay belongs to who opened it.** Another workstream puts sheets over the whole window, and the first thought is to hang them at the root of the tree. What is private, and
+what goes with a screen, is found by the parents of a node, so that was tried for the length of one step, and taken out again (`runtime.rs` was the same file before and after):
+
+| Test | With the overlay at the root |
+|---|---|
+| A field that is there from the start, in a sheet of a private box | `what was typed in a private box is on the disk` |
+| The same field, built when the sheet opens | the same |
+| A sheet, when its screen closes | `the sheet of the closed screen is still there` |
+| The order of mounting, an overlay added late | passes, as it should |
+
+The third passed there at first: nothing stood above the screens in the test, so their container was the root. It ends at its first failure, so a screen
+that is refused and built again is *not executed* against that fault; on the correct code it passes.
 
 **A cost of one file for the person's mark and the notes beside it.** On a full disk the note that a state was used cannot be taken back when the app leaves the screen: that is
 a write, and was a deletion. Somebody whose disk is full and who leaves the same state again starts afresh once. Taken on purpose, because the mark and the

@@ -70,6 +70,7 @@ What did not come back, you can say:
 Further:
 
 - Alerts, menus, toasts, the keyboard and the focus do not come back.
+- A sheet that was open comes back at the height it opens at, on purpose. How far a finger had it down is no value that somebody entered.
 
 Try it: `rt.snapshot_state(|_| None)`, a new `Runtime`, `restore_state(&saved)`, your builder. `examples/scion-finance/tests/restoration.rs`
 ends the app after each of 24 steps.
