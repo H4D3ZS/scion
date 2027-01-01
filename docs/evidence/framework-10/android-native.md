@@ -84,7 +84,7 @@ without `setSaveEnabled(false)`, and an overlay opened twice. Each was found by 
 |---|---|
 | The lint of `scion-android` for Android, and of `scion-core`, `scion-android` and the plugin for this computer | passed |
 | The tests of `scion-core`, `scion-android`, `scion-layout`, `scion-ui`, `scion-web`, `scion-router` and the plugin; six test files of `scion-cli` | passed |
-| The tests of `scion-plugin` | **failed**, one: `what_comes_with_scion_is_not_missing`. `material-expressive` has no entry in the catalogue. That is missing here and not wrong there; open |
+| The tests of `scion-plugin` | **failed** there, as `material-expressive` had no entry in the catalogue, and once more on `faffbd5e`, for a count made of the others. On `8cb873e7`: **passed**, and with them the lint of both plugin crates and three test files of `scion-cli` on `faffbd5e` |
 | The whole gate | not executed |
 
 **What sends `Swipe` on Android**, by reading: `handleBackPress` alone, once Back is committed. From Android 14 on the gesture's start and its
