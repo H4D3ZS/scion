@@ -44,20 +44,21 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   | 4,000 | 209.5 million | 148.2 million | **−29 %** |
   | 8,000 | 744.8 million | 406.0 million | **−45 %** |
 
-  In time at 8,000 rows, quickest of five runs: **38.5 ms against 77.8**. Building changes by +2, −27 and −37 % at those three sizes, and
-  **leaving is dearer at every size: +17, +31 and +49 %** — two to three times the instructions, and under 1.5 ms. A **plain** list is
-  cheaper everywhere: going dark **−28 % at 1,000 rows and −71 % at 8,000**, building −41 to −67 %.
+  In time at 8,000 rows, quickest of five runs: **38.5 ms against 77.8**. Building changes by +2, −27 and −37 % at those three sizes.
+  **Leaving is dearer at every size: +17, +31 and +49 %, at 8,000 rows 13.3 ms against 8.8.** A **plain** list is cheaper to build
+  (−41 to −67 %) and to go dark (**−28 % at 1,000 rows and −71 % at 8,000**). To leave, it takes two to three times the instructions,
+  but stays under 1.5 ms: 1.35 ms against 0.42.
   **So the cost falls on small lists and the saving on large ones**, and a release note that gave one number for it would have been wrong
   for half its readers.
   **There is no figure per row, because the cost does not grow in step with the rows**: about 28,000 instructions a row at 1,000, 37,000 at
-  4,000 and 51,000 at 8,000. **That is a finding rather than a footnote — something in the shipped code still walks all the rows for each
-  row**, about 3.5 instructions a row times the number of rows, when building and when going dark, for keyed and for plain lists alike. It
-  was there before this work and steeper: about a sixth of building at 1,000 rows and two thirds at 8,000. Where it is, is not yet known.
+  4,000 and 51,000 at 8,000. **That is a finding rather than a footnote — in the shipped code the cost grows as if something
+  walked all the rows for each row**, about 3.5 instructions a row times the number of rows, when building and when going dark, for keyed and for plain lists alike. It
+  was there before this work and steeper: about a sixth of building at 1,000 rows and two thirds at 8,000. Nobody has seen the loop; the shape of the growth is what says it is there, and where it is is not yet known.
   A list built with `VirtualList` does not meet it.
   **Measured with the developer tools on, which no shipped app has, the same pair reads 1,231 against 1,411 million instructions, +14.6 %** —
   and seven tenths of the larger figure is one loop in the hot-reload helper, which walks every signal remembered so far for each row it
   keeps. **Every figure this entry carried before 2 January was measured that way** — among them the 134 ms for going dark with `cx.keyed`
-  at 8,000 rows, which this entry quoted until then; they describe a debug build and not an app. Release, Apple M1; the counts of one commit differ by 0.01 to 0.2 % between runs, and up to 0.7 % for leaving,
+  at 8,000 rows, which this entry quoted until then; they describe a release build with the developer tools on, and not an app. Release, Apple M1; the counts of one commit differ by 0.01 to 0.2 % between runs, and up to 0.7 % for leaving,
   while the times on this machine have differed by a factor of nearly three.
   What is kept is larger: 1,000 typed rows take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit
   where about 1,828 did.
