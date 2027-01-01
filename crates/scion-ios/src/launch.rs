@@ -41,14 +41,15 @@ pub(crate) fn ready() {
     scion_platform::sdk::filesystem::install(crate::sdk::filesystem::IosDirs);
     #[cfg(feature = "sdk-app-group")]
     crate::sdk::install_app_group();
-    // A sign-out makes what iOS keeps of the screens worthless, also where no screen was ever built.
+    // A sign-out makes what iOS keeps of the screens worthless.
     crate::restoration::install();
-    #[cfg(feature = "sdk-notifications")]
-    crate::sdk::push::install();
     #[cfg(feature = "sdk-transfers")]
     crate::sdk::transfers::install();
     #[cfg(feature = "background")]
     crate::background::install();
+    // The last: it gives again at once what an earlier process has not finished, to a handler that may use all of the above.
+    #[cfg(feature = "sdk-notifications")]
+    crate::sdk::push::install();
 }
 
 /// Leaves an opening for the runtime and delivers it if there is one. `false` when `claim` names

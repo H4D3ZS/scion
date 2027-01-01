@@ -50,6 +50,12 @@ final class ScionNotifications {
     /** The number that Firebase gives to what it shows, so that one of the same tag takes the place of the other. */
     private static final int FIREBASE = 0;
     static final String DEFAULT_CHANNEL = "scion_default";
+    /**
+     * As many as iOS keeps ({@code push::MOST_PENDING}). Android ends an app that sets more than 500 alarms, and others in
+     * the app have some, too.
+     */
+    static final int MOST_WAITING = 64;
+
     /** The system may let an alarm in late to save the battery, by an hour or so. While the process lives, this is exact. */
     private static final long EXACT_MS = 15 * 60_000L;
 
@@ -66,6 +72,7 @@ final class ScionNotifications {
     // --- What Rust calls, on any thread: over the application, which the activity or the receiver set ---
 
     private static final String NO_APP = "blocked:the app has not started yet";
+    private static final String NO_ROOM = "failed:the phone has no room to write it down, and it could come again";
 
     static int allowed() {
         Context app = ScionJobService.app();
@@ -105,8 +112,7 @@ final class ScionNotifications {
         if (app == null) {
             return NO_APP;
         }
-        cancel(app, id);
-        return null;
+        return cancel(app, id) ? null : NO_ROOM;
     }
 
     static String cancelAll(String unused) {
@@ -114,8 +120,7 @@ final class ScionNotifications {
         if (app == null) {
             return NO_APP;
         }
-        cancelAll(app);
-        return null;
+        return cancelAll(app) ? null : NO_ROOM;
     }
 
     static String pending() {
@@ -247,7 +252,9 @@ final class ScionNotifications {
                 // Before anything is counted from the new time.
                 rearm(context);
             }
-            forget(context, id);
+            if (!forget(context, id)) {
+                return "failed:there is no room to take the place of the one that waits";
+            }
             JSONObject trigger = asked.getJSONObject("trigger");
             long now = System.currentTimeMillis();
             long due = due(trigger, now, TimeZone.getDefault());
@@ -260,6 +267,10 @@ final class ScionNotifications {
             }
             asked.put("due", due);
             JSONObject kept = read(context);
+            if (waiting(kept).length() >= MOST_WAITING) {
+                return "failed:" + MOST_WAITING + " notifications wait already, and that is the most: schedule the next "
+                        + "ones when some of them have come";
+            }
             waiting(kept).put(id, asked);
             if (!write(context, kept)) {
                 return "failed:there is no room to keep it until it is due";
@@ -412,17 +423,20 @@ final class ScionNotifications {
     private static void arm(Context context, String id, long due, long now) {
         AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         PendingIntent alarm = alarm(context, id, due);
-        if (alarms != null) {
+        try {
             // Only an app that is a clock or a calendar may have exact ones, and then it has asked for them.
             if (Build.VERSION.SDK_INT >= 31 && alarms.canScheduleExactAlarms() || Build.VERSION.SDK_INT < 31) {
                 alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, alarm);
             } else {
                 alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, alarm);
             }
+        } catch (RuntimeException e) {
+            // Too many alarms, or the permission for exact ones was taken away. The file has it, and the next start tries again.
+            Log.e(TAG, "notification " + id + " has no alarm: " + e);
         }
         if (due - now <= EXACT_MS) {
             Context app = context.getApplicationContext();
-            SOON.postDelayed(() -> isDue(app, id, due), due - now);
+            SOON.postDelayed(() -> ScionStart.safely("a notification", () -> isDue(app, id, due)), due - now);
         }
     }
 
@@ -453,10 +467,11 @@ final class ScionNotifications {
         return ids.toString();
     }
 
-    /** Takes {@code id} back, whether it waits or is shown. */
-    static synchronized void cancel(Context context, String id) {
-        forget(context, id);
+    /** Takes {@code id} back, whether it waits or is shown. {@code false} when it could come again. */
+    static synchronized boolean cancel(Context context, String id) {
+        boolean isGone = forget(context, id);
         dismiss(context, id);
+        return isGone;
     }
 
     /** Takes away what is shown of {@code id}, and leaves what waits: a daily reminder comes again tomorrow. */
@@ -468,27 +483,36 @@ final class ScionNotifications {
         }
     }
 
-    static synchronized void cancelAll(Context context) {
-        JSONObject waiting = waiting(read(context));
+    /** Takes back everything. {@code false} when something could come again. */
+    static synchronized boolean cancelAll(Context context) {
+        JSONObject kept = read(context);
         List<String> ids = new ArrayList<>();
-        for (Iterator<String> all = waiting.keys(); all.hasNext(); ) {
+        for (Iterator<String> all = waiting(kept).keys(); all.hasNext(); ) {
             ids.add(all.next());
         }
         for (String id : ids) {
-            forget(context, id);
+            disarm(context, id);
+            waiting(kept).remove(id);
         }
         NotificationManager manager = manager(context);
         if (manager != null) {
             manager.cancelAll();
         }
+        // Without room for a new file the old one goes, with the channels, which the app declares at its next start.
+        return ids.isEmpty() || write(context, kept) || file(context).delete();
     }
 
-    private static void forget(Context context, String id) {
+    /** {@code false} when it is still in the file. */
+    private static boolean forget(Context context, String id) {
         JSONObject kept = read(context);
         if (waiting(kept).remove(id) == null) {
-            return;
+            return true;
         }
-        write(context, kept);
+        disarm(context, id);
+        return write(context, kept);
+    }
+
+    private static void disarm(Context context, String id) {
         AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (alarms != null) {
             alarms.cancel(alarm(context, id, 0));

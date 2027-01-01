@@ -154,16 +154,11 @@ public final class ScionHost extends ContextWrapper {
         this.entry = entry == null ? "" : entry;
         this.props = props == null ? "" : props;
 
-        // Where `scion_platform::storage` keeps its files.
-        try {
-            Os.setenv("SCION_APP_DATA_DIR", getFilesDir().getPath(), true);
-        } catch (ErrnoException ignored) {
-            // Storage calls will report the missing directory.
-        }
-        ScionJobService.attach(activity);
+        // Again, for a host app that has loaded the library some other way.
+        ScionStart.load(activity, null);
         Context app = getApplicationContext();
         // Reads files, and nothing waits for it.
-        new Thread(() -> ScionNotifications.rearm(app), "scion-notifications").start();
+        ScionStart.apart("scion-notifications", () -> ScionNotifications.rearm(app));
         rootView.setClipChildren(false);
         rootView.setClipToPadding(false);
 
@@ -273,9 +268,9 @@ public final class ScionHost extends ContextWrapper {
         return mounter;
     }
 
-    /** Loads the app's Rust library (`System.loadLibrary`), once per process. */
-    public static void loadNativeLibrary(String libName) {
-        System.loadLibrary(libName);
+    /** Loads the app's Rust library, once for each process, and says before where the app keeps its files. */
+    public static void loadNativeLibrary(Context context, String libName) {
+        ScionStart.load(context, libName);
     }
 
     /** The owning activity or fragment resumed. */

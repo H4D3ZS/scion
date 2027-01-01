@@ -13,6 +13,7 @@ use scion::scion_core::Failure;
 use scion::prelude::*;
 use scion::sdk::app_group;
 use scion::sdk::background_tasks::{self, TaskKind};
+use scion::sdk::transfers::{self, State, Transfer, What};
 use scion::sdk::push::{
     self, Action, Ask, Authorization, Button, Category, Channel, Fetched, Importance, Level, Notification, Trigger,
 };
@@ -29,7 +30,9 @@ const REFRESH: &str = "dev.scion.notifications.refresh";
 const TIDY: &str = "dev.scion.notifications.tidy";
 const EXPORT: &str = "dev.scion.notifications.export";
 const SIGNED_IN: &str = "signed_in";
-const ACCOUNT: &str = "account";
+const STARTS: &str = "starts";
+/// A server on the computer that the phone hangs on: `scripts/android-notifications.sh` has one, and nobody else.
+const SERVER: &str = "https://localhost:8443";
 
 /// The screens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,15 +76,27 @@ fn signed_in() -> bool {
     kv().get(SIGNED_IN).ok().flatten().unwrap_or(true)
 }
 
-/// The name that the server has for who uses the app, which it writes into its pushes.
-fn account() -> String {
-    kv().get(ACCOUNT).ok().flatten().unwrap_or_else(|| "mia".to_owned())
+/// The one place where somebody is signed in, by the name that the server has for them and writes into its pushes. The
+/// framework keeps it, so nothing says it again at the next start.
+fn enter(name: &str) {
+    if push::person().is_some_and(|before| !before.is_empty() && before != name) {
+        // Their sign-in had run out, and somebody else has the phone now.
+        leave();
+    }
+    let _ = kv().set(SIGNED_IN, &true);
+    match push::signed_in(name) {
+        Ok(None) => {}
+        Ok(Some(left)) => heard::note(format!("a sign-out was forgotten: {left:?}")),
+        Err(why) => heard::note(format!("signed in: {}", why.message())),
+    }
 }
 
-/// Says whom pushes are for from now on.
-fn welcome() {
-    if let Err(why) = push::signed_in(&account()) {
-        heard::note(format!("signed in: {}", why.message()));
+/// Whose phone it is, in words.
+fn whose() -> String {
+    match push::person().as_deref() {
+        None => "Nobody has signed in on this phone.".to_owned(),
+        Some("") => "Nobody is signed in.".to_owned(),
+        Some(name) => format!("Pushes are for {name}."),
     }
 }
 
@@ -130,9 +145,9 @@ pub fn on_launch() {
     if let Err(why) = declared {
         heard::note(format!("declared: {}", why.message()));
     }
-    if signed_in() {
-        welcome();
-    }
+    // Every start counts, whatever the system started the app for. The app's files can be read here; the vault cannot yet.
+    let starts: u32 = kv().get(STARTS).ok().flatten().unwrap_or(0);
+    let _ = kv().set(STARTS, &(starts + 1));
     // Here the app would tell its server that this phone is no longer theirs.
     push::on_misdirected(|name| heard::note(format!("dropped a push for {name}")));
     forgets("Live Activities", end_activities);
@@ -144,6 +159,10 @@ pub fn on_launch() {
             heard::note(format!("began with {}", response.id));
             std::thread::sleep(std::time::Duration::from_secs(12));
         }
+        if response.text.as_deref() == Some("map") {
+            // With no screen, from the answer to a message.
+            note_end("map", transfers::start(&Transfer::download("map", format!("{SERVER}/map"), "map.bin")));
+        }
         let what = match &response.action {
             Action::Open => "opened".to_owned(),
             Action::Dismiss => "dismissed".to_owned(),
@@ -152,6 +171,19 @@ pub fn on_launch() {
         let text = response.text.map(|text| format!(" with \"{text}\"")).unwrap_or_default();
         let again = if response.given_before { ", given again" } else { "" };
         heard::note(format!("{what}: {}{text}{again}", response.id));
+    });
+    transfers::on_event(|event| {
+        let end = match event.state {
+            State::Moving { .. } => return,
+            State::Done { status, file } => format!("{status}{}", if file.is_some() { " with a file" } else { "" }),
+            State::Ended(why) => format!("{why:?}"),
+        };
+        heard::note(format!("transfer {}: {end}", event.id));
+        if event.id == "map" {
+            // The app may be closed, and the user waits for it.
+            let there = Notification::new("map", "Your map is there", end).channel("tips");
+            note_end("told", push::schedule(&there).wait());
+        }
     });
     push::on_background_push(|push| {
         heard::note(format!("silent push {}", push.payload_json));
@@ -165,6 +197,12 @@ pub fn on_launch() {
         if let Err(why) = registered {
             heard::note(format!("{task}: {why}"));
         }
+    }
+}
+
+fn note_end(what: &str, end: Result<(), Failure>) {
+    if let Err(why) = end {
+        heard::note(format!("{what}: {why:?}"));
     }
 }
 
@@ -206,18 +244,12 @@ fn sign_in(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
     PageScaffold::new(theme).mount(cx, move |cx| {
         app_bar(cx, "Sign in", theme);
         cx.text("A notification that you tap now opens after you have signed in.").text_style(TextStyle::body(theme));
-        button(cx, "Sign in", ButtonVariant::Primary, theme).test_id("sign_in").on_tap(move || {
-            let _ = kv().set(SIGNED_IN, &true);
-            welcome();
-            router.refresh_gate();
-        });
-        // What waits here is for the one who was signed in.
-        button(cx, "I am somebody else", ButtonVariant::Secondary, theme).test_id("other").on_tap(|| {
-            leave();
-            let _ = kv().set(SIGNED_IN, &true);
-            let _ = kv().set(ACCOUNT, &"ben");
-            welcome();
-        });
+        for (label, name) in [("I am Mia", "mia"), ("I am Ben", "ben")] {
+            button(cx, label, ButtonVariant::Primary, theme).test_id(name).on_tap(move || {
+                enter(name);
+                router.refresh_gate();
+            });
+        }
     });
 }
 
@@ -227,6 +259,7 @@ fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
     heard::on_change(move || post(Box::new(move || lines.set(heard::all()))));
     PageScaffold::new(theme).mount(cx, move |cx| {
         app_bar(cx, "Notifications", theme);
+        cx.text(whose()).text_style(TextStyle::caption(theme)).test_id("whose");
         act(cx, theme, "Allow notifications", "allow", || async {
             Ok(match push::authorize(Ask::default()).await? {
                 Authorization::Denied => "the user said no".to_owned(),
@@ -300,6 +333,30 @@ fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
                 item.remove()?;
             }
             Ok(if lines.is_empty() { "nothing".to_owned() } else { lines.join("; ") })
+        });
+        act(cx, theme, "Send my order", "send", || async {
+            let order = app_data_path("order.bin");
+            std::fs::write(&order, vec![7_u8; 200_000])?;
+            let mut send = Transfer::upload("order", format!("{SERVER}/order"), order);
+            // It buys something: once, or the app asks the server.
+            send.what = What::Upload { from: app_data_path("order.bin"), method: "POST" };
+            transfers::start(&send)?;
+            Ok("on its way".to_owned())
+        });
+        act(cx, theme, "Send my film", "film", || async {
+            let film = app_data_path("film.bin");
+            std::fs::write(&film, vec![7_u8; 20_000_000])?;
+            transfers::start(&Transfer::upload("film", format!("{SERVER}/film"), film))?;
+            Ok("on its way".to_owned())
+        });
+        act(cx, theme, "Seventy reminders", "seventy", || async {
+            for number in 0..70 {
+                let one = Notification::new(format!("n-{number}"), "Reminder", number.to_string()).when(Trigger::After(86_400 + number));
+                if let Err(why) = push::schedule(&one).await {
+                    return Ok(format!("{number} wait, and then {}", why.message()));
+                }
+            }
+            Ok("all of them wait".to_owned())
         });
         act(cx, theme, "Token for a server", "token", || async {
             let token = push::device_token().await?;

@@ -21,7 +21,7 @@ pub const HANDLER_MS: u64 = if cfg!(target_os = "android") { 8_000 } else { 25_0
 pub const BACKGROUND_PUSH_MS: u64 = if cfg!(target_os = "android") { 17_000 } else { 25_000 };
 
 /// What the user did with a notification.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     /// Names what the user did this once, on this phone or any other. Send it along: a server that has seen it before
     /// has the answer already.
@@ -40,6 +40,29 @@ pub struct Response {
     pub given_before: bool,
 }
 
+/// Without what was typed and what the push said, which are the user's: this ends up in logs.
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("key", &self.key)
+            .field("id", &self.id)
+            .field("action", &self.action)
+            .field("typed", &self.text.as_ref().map(|text| Hidden(text.len())))
+            .field("payload", &Hidden(self.payload_json.len()))
+            .field("given_before", &self.given_before)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stands for a text in a log, with its length in bytes.
+pub(super) struct Hidden(pub(super) usize);
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{} bytes]", self.0)
+    }
+}
+
 /// What the user touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -55,11 +78,17 @@ pub enum Action {
 ///
 /// **Never the only way to learn it.** The system holds back what comes too often, keeps the newest
 /// alone, and gives none to an app that the user closed.
-#[derive(Debug)]
 pub struct BackgroundPush {
     /// The payload as a JSON object.
     pub payload_json: String,
     expired: Arc<AtomicBool>,
+}
+
+/// Without what it says.
+impl std::fmt::Debug for BackgroundPush {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackgroundPush").field("payload", &Hidden(self.payload_json.len())).field("is_expired", &self.is_expired()).finish()
+    }
 }
 
 impl BackgroundPush {

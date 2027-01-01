@@ -163,12 +163,6 @@ fn screen(rt: &Runtime) -> Screen {
 }
 
 fn mia_leaves_and_ben_comes(folder: &Path) {
-    // What she typed yesterday, and no handler has finished: the process ended over it five times.
-    let answers = folder.join("answers");
-    std::fs::create_dir_all(&answers).unwrap();
-    let typed = r#"{"what":"button","id":"chat-7","button":"answer","text":"I love you","link":"","payload":"{}","came":1,"given":5}"#;
-    std::fs::write(answers.join("mia-1.json"), typed).unwrap();
-
     on_launch();
     let phone = Phone::default();
     let group = install(&phone, folder);
@@ -179,6 +173,24 @@ fn mia_leaves_and_ben_comes(folder: &Path) {
     let mut rt = Runtime::new();
     build_app(&mut rt);
     settle(&mut rt);
+
+    // Nobody is named before somebody has signed in.
+    assert_eq!(push::person(), None);
+    tap(&mut rt, "sign_out");
+    assert!(take_rebuild_request());
+    let mut fresh = rt.successor();
+    build_app(&mut fresh);
+    drop(rt);
+    let mut rt = fresh;
+    settle(&mut rt);
+    tap(&mut rt, "mia");
+    assert_eq!((push::person().as_deref(), screen(&rt)), (Some("mia"), Screen::Home));
+
+    // What she typed yesterday, and no handler has finished: the process ended over it five times.
+    let answers = folder.join("answers");
+    std::fs::create_dir_all(&answers).unwrap();
+    let typed = r#"{"what":"button","id":"chat-7","button":"answer","text":"I love you","link":"","payload":"{}","came":1,"given":5}"#;
+    std::fs::write(answers.join("mia-1.json"), typed).unwrap();
 
     // Mia. A reminder that waits, one that is shown, and a phone that her server reaches.
     tap(&mut rt, "tip");
@@ -217,7 +229,7 @@ fn mia_leaves_and_ben_comes(folder: &Path) {
 
     // Ben has the phone now, and there is no connection.
     phone.kept().offline = true;
-    tap(&mut rt, "other");
+    tap(&mut rt, "ben");
     assert!(take_rebuild_request(), "the app starts over");
     let mut next = rt.successor();
     build_app(&mut next);
@@ -248,6 +260,7 @@ fn mia_leaves_and_ben_comes(folder: &Path) {
     assert_eq!((push::present(&late("mia")), push::present(&late("ben"))), (push::Present::Silent, push::Present::BannerWithSound));
     assert!(push::drop_misdirected(&late("mia").payload_json) && !push::drop_misdirected(&late("ben").payload_json));
     assert!(heard::all().contains(&"dropped a push for mia".to_owned()), "the app can tell the server");
+    assert_eq!(push::person().as_deref(), Some("ben"));
     // An answer of hers does not come back when a handler is registered again, as each start does.
     push::on_response(|Response { text, .. }| panic!("{text:?}"));
     // What could not be cleared is said: the service has not heard it, and iOS has not said that it has drawn the widget.

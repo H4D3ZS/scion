@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -33,8 +34,15 @@ import org.json.JSONObject;
  */
 final class ScionShared {
     private static final int MOST = 100;
-    /** For all files of one time together, and never more than half of the room there is: the sender decides when its end comes. */
+    /**
+     * For everything that the app has not taken away yet, and never more than half of the room there is: the sender decides when
+     * its end comes, and how often it shares.
+     */
     static long mostBytes = 2L << 30;
+    static final int MOST_KEPT = 50;
+    /** How many wait while one is copied. */
+    private static final int MOST_AT_ONCE = 8;
+    private static final AtomicInteger AT_ONCE = new AtomicInteger();
 
     private ScionShared() {}
 
@@ -72,14 +80,21 @@ final class ScionShared {
         }
         String shared = text;
         // The permission to read them goes with the activity, so it is the one that reads.
-        new Thread(() -> {
+        if (AT_ONCE.incrementAndGet() > MOST_AT_ONCE) {
+            AT_ONCE.decrementAndGet();
+            Log.e("Scion", "what was shared is lost: another app shares without end");
+            return false;
+        }
+        ScionStart.apart("scion-share", () -> {
             try {
                 keep(context, shared, files);
                 nativeReceived();
-            } catch (IOException | JSONException | RuntimeException | UnsatisfiedLinkError e) {
+            } catch (IOException | JSONException | RuntimeException | LinkageError e) {
                 Log.e("Scion", "what was shared is lost: " + e);
+            } finally {
+                AT_ONCE.decrementAndGet();
             }
-        }, "scion-share").start();
+        });
         return true;
     }
 
@@ -106,9 +121,21 @@ final class ScionShared {
         return !whose.equals(own) && !whose.startsWith(own + ".");
     }
 
-    private static void keep(Context context, String text, List<Uri> files) throws IOException, JSONException {
+    /** One after the other: each sees what the last one has left of the room. */
+    private static synchronized void keep(Context context, String text, List<Uri> files) throws IOException, JSONException {
         String name = UUID.randomUUID().toString();
         File inbox = new File(folder(context), "received");
+        File[] there = inbox.listFiles();
+        if (there != null && there.length >= MOST_KEPT) {
+            throw new IOException(there.length + " things wait for the app, which has taken none away");
+        }
+        long kept = 0;
+        for (File item : there == null ? new File[0] : there) {
+            File[] parts = item.listFiles();
+            for (File part : parts == null ? new File[0] : parts) {
+                kept += part.length();
+            }
+        }
         // Under another name until it is whole: the app may look at any moment.
         File fresh = new File(inbox, "." + name);
         if (!fresh.mkdirs()) {
@@ -117,12 +144,12 @@ final class ScionShared {
         boolean whole = false;
         try {
             JSONArray names = new JSONArray();
-            long[] room = {Math.min(mostBytes, fresh.getUsableSpace() / 2)};
+            long[] room = {Math.min(mostBytes - kept, fresh.getUsableSpace() / 2)};
             for (int i = 0; i < files.size(); i++) {
-                String kept = i + "-" + nameOf(context, files.get(i));
+                String copy = i + "-" + nameOf(context, files.get(i));
                 InputStream from = context.getContentResolver().openInputStream(files.get(i));
-                ScionPicks.copy(from == null ? null : within(room, from), new File(fresh, kept));
-                names.put(kept);
+                ScionPicks.copy(from == null ? null : within(room, from), new File(fresh, copy));
+                names.put(copy);
             }
             boolean isAddress = text.trim().matches("https?://\\S+");
             JSONObject item = new JSONObject().put("files", names);

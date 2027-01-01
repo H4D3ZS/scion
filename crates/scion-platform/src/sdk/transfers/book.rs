@@ -100,3 +100,17 @@ pub(super) fn all() -> Vec<String> {
 pub(super) fn clear() -> Result<(), Failure> {
     with_book(|book| book.turn(BTreeMap::new()))
 }
+
+/// The numbers of what is in the book.
+#[cfg(test)]
+pub(super) fn numbers() -> Vec<u64> {
+    with_book(|book| book.current.values().copied().collect())
+}
+
+/// One test at a time has the book.
+#[cfg(test)]
+pub(super) fn alone(test: impl FnOnce()) {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    test();
+}

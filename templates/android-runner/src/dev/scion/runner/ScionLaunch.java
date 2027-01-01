@@ -81,8 +81,8 @@ final class ScionLaunch {
                             typed(intent), link, payload(extras));
                 }
                 // Whom a push of Firebase's is for. A stranger can only have the link dropped with it.
-                String whom = text(extras, EXTRA_WHOM);
-                payload = whom.isEmpty() ? payload : new JSONObject().put(EXTRA_WHOM, whom).toString();
+                Object whom = extras.get(EXTRA_WHOM);
+                payload = whom == null ? payload : new JSONObject().put(EXTRA_WHOM, String.valueOf(whom)).toString();
             }
         } catch (JSONException | RuntimeException e) {
             // Another app can put an object in here that this one has no class for.

@@ -11,7 +11,7 @@ name = "notifications"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-scion = { workspace = true, features = ["sdk-push", "sdk-background-push", "sdk-background-tasks", "sdk-app-group"] }
+scion = { workspace = true, features = ["sdk-push", "sdk-background-push", "sdk-background-tasks", "sdk-app-group", "sdk-transfers"] }
 scion-plugin-live-activities = { path = ".scion/plugins/scion-plugin-live-activities" }
 scion-plugin-home-widgets = { path = ".scion/plugins/scion-plugin-home-widgets" }
 serde.workspace = true

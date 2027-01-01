@@ -231,13 +231,6 @@ impl PushProvider for AndroidPush {
     }
 }
 
-/// Makes the process ready for a handler, and Rust's backend with it: there may never have been an activity.
-fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::Result<()> {
-    crate::process::ready(env, app)?;
-    install();
-    Ok(())
-}
-
 /// Says where the runner writes down what the user did (`ScionAnswers.folder`). `app` is any context of the app.
 pub(crate) fn keep_answers(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::Result<()> {
     push::keep_in(crate::process::no_backup_folder(env, app, "scion_answers")?);
@@ -273,7 +266,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeRes
             let key = key.try_to_string(env)?;
             // Before the backend is there, which gives again what an earlier process left.
             push::expect(&key);
-            ready(env, &app)?;
+            crate::process::ready(env, &app)?;
             let text = if typed.is_null() { None } else { Some(typed.try_to_string(env)?) };
             let (id, button, link) = (id.try_to_string(env)?, button.try_to_string(env)?, link.try_to_string(env)?);
             let response = Response {
@@ -303,7 +296,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeAga
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeAgain", || Ok(()), || {
             // The backend begins with them as soon as it is there, and this waits for the same end.
-            ready(env, &app)?;
+            crate::process::ready(env, &app)?;
             push::run_again(move || finished(run));
             Ok(())
         })
@@ -324,7 +317,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeMes
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeMessage", || Ok(()), || {
-            ready(env, &app)?;
+            crate::process::ready(env, &app)?;
             let payload_json = payload.try_to_string(env)?;
             if shown.is_null() {
                 push::run_background(payload_json, move |_| finished(run));
@@ -401,7 +394,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionNotificationReceiver_nativeTok
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeToken", || Ok(()), || {
-            ready(env, &app)?;
+            crate::process::ready(env, &app)?;
             if token.is_null() {
                 let why = if why.is_null() { "failed:no reason was given".to_owned() } else { why.try_to_string(env)? };
                 push::dispatch_registration_failed(&failure(&why));

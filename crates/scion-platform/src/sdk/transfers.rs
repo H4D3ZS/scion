@@ -198,13 +198,6 @@ pub fn install(folder: impl Into<PathBuf>, provider: impl TransferProvider + 'st
     let _ = provider.stop_strays();
 }
 
-/// Host only: whether [`install`] was called in this process.
-#[doc(hidden)]
-#[must_use]
-pub fn has_provider() -> bool {
-    with_registry(|registry| registry.provider.is_some())
-}
-
 /// Registers who hears of every transfer, also of those that an earlier run of the app began. It runs on a thread of the
 /// system's, with storage and the network and without signals. Register it before the app is built.
 pub fn on_event(callback: impl Fn(Event) + Send + Sync + 'static) {
@@ -217,12 +210,12 @@ pub fn dispatch(label: &Label, state: State) {
     if !is_current(label) {
         return;
     }
-    let is_over = !matches!(state, State::Moving { .. });
+    if !matches!(state, State::Moving { .. }) {
+        // Before the handler: one that ends the app must not be given the same end at every start.
+        book::strike(label);
+    }
     if let Some(hear) = with_registry(|registry| registry.hear.clone()) {
         hear(Event { id: label.id.clone(), state });
-    }
-    if is_over {
-        book::strike(label);
     }
 }
 
@@ -248,7 +241,7 @@ pub fn start(transfer: &Transfer) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The names of the transfers that have not ended.
+/// The names of the transfers that have not ended. In the handler of its end, a transfer is no longer one of them.
 #[must_use]
 pub fn running() -> Vec<String> {
     book::all()
@@ -360,6 +353,10 @@ impl Label {
         if let Some(folder) = to.parent() {
             std::fs::create_dir_all(folder)?;
         }
+        if !fetched.exists() && to.is_file() {
+            // A process before this one had moved it, and ended before the app heard of it.
+            return Ok(to);
+        }
         // Whole or not at all, also when the two are on different disks.
         if std::fs::rename(fetched, &to).is_err() {
             let fresh = to.with_extension("part");
@@ -412,6 +409,10 @@ mod tests {
 
     #[test]
     fn only_what_the_app_means_is_heard_also_by_a_later_run() {
+        book::alone(means_is_heard);
+    }
+
+    fn means_is_heard() {
         let folder = std::env::temp_dir().join(format!("scion-book-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let system = Arc::new(System::default());
@@ -450,6 +451,32 @@ mod tests {
         assert_eq!((heard.lock().unwrap().len(), running().len(), system.0.lock().unwrap().len()), (2, 0, 0));
         std::fs::remove_dir_all(folder).unwrap();
         with_registry(|registry| *registry = Registry { provider: None, hear: None });
+    }
+
+    /// A handler that ends the app must not be given the same end at every start, and the file is in its place by then.
+    #[test]
+    fn what_has_ended_is_written_down_before_the_handler_runs() {
+        let folder = std::env::temp_dir().join(format!("scion-ended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        book::alone(|| {
+            install(&folder, Arc::new(System::default()));
+            start(&Transfer::download("map", "https://example.com/1", "a.zip")).unwrap();
+            let label = Label { id: "map".into(), made: book::numbers()[0], to: Some("a.zip".into()) };
+            on_event(|_| {
+                assert!(running().is_empty(), "it has ended");
+                panic!("a bug of the app");
+            });
+            let ends = || std::panic::catch_unwind(|| dispatch(&label, State::Done { status: 200, file: None }));
+            assert!(ends().is_err());
+            book::open(folder.clone());
+            assert!(ends().is_ok() && running().is_empty(), "the next process gives it again");
+            // The process ended between the move and that note: the file is not fetched again.
+            std::fs::write(folder.join("a.zip"), "zip").unwrap();
+            assert_eq!(label.place(&folder.join("gone.part"), &folder), Ok(folder.join("a.zip")));
+            assert!(Label { to: Some("b.zip".into()), ..label }.place(&folder.join("gone.part"), &folder).is_err());
+            with_registry(|registry| *registry = Registry { provider: None, hear: None });
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -192,6 +192,13 @@ pub fn on_load_register_app(
     scion_core::crash::set_crash_sink(|report| {
         logcat::error(&format!("Rust panic in {}: {}", report.entry_point, report.message));
     });
+    if std::env::var_os("SCION_APP_DATA_DIR").is_none() {
+        logcat::error(
+            "this library was loaded without a word of where the app keeps its files, so what `on_launch` reads is not there and \
+             what it writes is lost: load it with `ScionHost.loadNativeLibrary(context, name)`, not with `System.loadLibrary` (the guide \
+             \"Brownfield\", under Android)",
+        );
+    }
     #[cfg(feature = "sdk-filesystem")]
     crate::sdk::dirs::install();
     scion_core::crash::guard_mut("JNI_OnLoad", || (), launch);
@@ -1213,22 +1220,11 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
                 });
             });
         }
-        // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
-        let context = env.new_global_ref(&activity)?;
-        crate::secure_storage::KeystoreStorage::install(env, context)?;
         #[cfg(any(feature = "sdk-permissions", feature = "sdk-notifications", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
         {
             crate::sdk::set_host(env.get_java_vm()?, env.new_global_ref(&activity)?);
-            #[cfg(feature = "sdk-notifications")]
-            crate::push::keep_answers(env, &activity)?;
             crate::sdk::install_all();
-            #[cfg(feature = "sdk-filesystem")]
-            crate::sdk::dirs::attach(env, &activity)?;
         }
-        #[cfg(feature = "sdk-transfers")]
-        crate::transfers::install(env, &activity)?;
-        #[cfg(feature = "sdk-app-group")]
-        crate::shared::install(env, &activity)?;
         #[cfg(any(debug_assertions, feature = "devtools"))]
         {
             let vm = env.get_java_vm()?;
@@ -1247,8 +1243,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             });
         }
         // Before any app or OTA guest code can start a request.
-        crate::net::install(env)?;
         crate::plugins::install(env, &activity);
+        // Before any app code can read a secret, and after everything that a handler of the app may use: this one starts them.
+        let _is_first = crate::process::ready(env, &activity)?;
+        #[cfg(feature = "sdk-notifications")]
+        if !_is_first {
+            // The process is older than its screen, and a push service may be there only now.
+            crate::push::install();
+        }
         // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;
         // reset the interner so Rust ids and the Kotlin mirror cache start from zero together.
         STRING_INTERNER.with(|interner| interner.borrow_mut().reset());
@@ -1287,9 +1289,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             }
             arrivals.first().cloned().unwrap_or_default()
         }));
-        // A sign-out makes what Android keeps of the screens worthless.
         let person = scion_platform::storage::person::Person::of_this_app();
-        person.install();
         runtime.set_last_start_did_not_leave(person.last_start_did_not_leave());
         if let Some(left) = LEFT.with(RefCell::take).and_then(|left| person.take(left)) {
             runtime.restore_state(&left);
@@ -1922,7 +1922,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
             let kind = if crate::push::drops_launch(env, &host, &payload, &key)? { 0 } else { kind };
             let reason = crate::pack::launch_reason_from_wire(kind, id, button, link, payload);
             #[cfg(feature = "sdk-notifications")]
-            let tap = crate::push::tap_of(&reason, key, typed);
+            let tap = crate::push::tap_of(&reason, key.clone(), typed);
             #[cfg(not(feature = "sdk-notifications"))]
             let _ = (key, typed);
             let claim = (!claim.is_empty()).then_some(claim.as_str());
@@ -1939,6 +1939,9 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
                     // On its way: nobody gives it again before it was given once.
                     scion_platform::sdk::push::expect(&tap.key);
                     TAPS.with(|taps| taps.borrow_mut().push(tap));
+                } else if !is_new {
+                    // A second tap at the same moment. The runner has written it down, and nobody gives it.
+                    scion_platform::sdk::push::settle(&key);
                 }
                 #[cfg(not(feature = "sdk-notifications"))]
                 let _ = is_new;

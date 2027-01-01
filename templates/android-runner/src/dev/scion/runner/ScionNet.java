@@ -60,6 +60,8 @@ public final class ScionNet {
 
     private static final ExecutorService POOL = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "scion-net");
+        // What a request throws ends the request, and not the app. Android writes this to its log.
+        t.setUncaughtExceptionHandler((thread, e) -> e.printStackTrace());
         t.setDaemon(true);
         return t;
     });

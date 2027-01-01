@@ -8,7 +8,7 @@ scheme = "notifications"
 share = ["text/plain", "image/*"]
 
 [sdk]
-enabled = ["background-push", "background-tasks", "app-group"]
+enabled = ["background-push", "background-tasks", "app-group", "transfers"]
 
 [sdk.usage]
 BGTaskSchedulerPermittedIdentifiers = ["dev.scion.notifications.refresh", "dev.scion.notifications.tidy", "dev.scion.notifications.export.*"]

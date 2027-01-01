@@ -82,11 +82,16 @@ fn label(task: &NSURLSessionTask) -> Option<Label> {
     Label::read(&task.taskDescription()?.to_string())
 }
 
+/// What iOS calls the session of this module.
+fn session_name() -> String {
+    let app = NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()).unwrap_or_default();
+    format!("{app}.scion.transfers")
+}
+
 fn session() -> &'static NSURLSession {
     static SESSION: OnceLock<Retained<NSURLSession>> = OnceLock::new();
     SESSION.get_or_init(|| {
-        let app = NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()).unwrap_or_default();
-        let name = NSString::from_str(&format!("{app}.scion.transfers"));
+        let name = NSString::from_str(&session_name());
         let config = NSURLSessionConfiguration::backgroundSessionConfigurationWithIdentifier(&name);
         let delegate: Retained<ScionTransferDelegate> = {
             let this = ScionTransferDelegate::alloc().set_ivars(());
@@ -212,7 +217,13 @@ define_class!(
 
     unsafe impl UIApplicationDelegate for ScionTransferAppDelegate {
         #[unsafe(method(application:handleEventsForBackgroundURLSession:completionHandler:))]
-        fn handle_events(&self, _application: &UIApplication, _session: &NSString, completion: &DynBlock<dyn Fn()>) {
+        fn handle_events(&self, _application: &UIApplication, name: &NSString, completion: &DynBlock<dyn Fn()>) {
+            if name.to_string() != session_name() {
+                // Another library's, which has no place to put it in an app of ours. Its events go to it when it makes its
+                // session again; kept here, iOS would wait for it with ours.
+                crate::app::log_unsupported_once(&format!("the background session {name} is not one of `transfers`"));
+                return completion.call(());
+            }
             session();
             let now = finished().asks(Finished(completion.copy()));
             if let Some(now) = now {

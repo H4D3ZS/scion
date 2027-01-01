@@ -69,7 +69,7 @@ fn harness(name: &str, own: &str, runner: &[(&str, Option<(&str, &str)>)]) {
 fn a_transfer_goes_on_from_where_it_was_and_says_how_it_ended() {
     let native = "private static native void nativeEvent(Context app, String label, int how, long a, long b, String text);";
     let told = "private static void nativeEvent(Context app, String label, int how, long a, long b, String text) { Harness.event(label, how, a, b, text); }";
-    harness("transfers", include_str!("jvm/transfers.txt"), &[("ScionTransfers", Some((native, told)))]);
+    harness("transfers", include_str!("jvm/transfers.txt"), &[("ScionTransfers", Some((native, told))), ("ScionStart", None)]);
 }
 
 /// The activity is exported, so whatever is in the intent may be from anybody.
@@ -77,6 +77,6 @@ fn a_transfer_goes_on_from_where_it_was_and_says_how_it_ended() {
 fn what_is_shared_is_copied_whole_and_never_from_this_app() {
     let native = "private static native void nativeReceived();";
     let told = "private static void nativeReceived() { Harness.HEARD.add(\"received\"); }";
-    let runner = [("ScionShared", Some((native, told))), ("ScionFiles", None), ("ScionPicks", None)];
+    let runner = [("ScionShared", Some((native, told))), ("ScionFiles", None), ("ScionPicks", None), ("ScionStart", None)];
     harness("shared", include_str!("jvm/shared.txt"), &runner);
 }

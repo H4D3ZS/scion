@@ -45,7 +45,7 @@ fn notifications_wait_over_a_restart_and_their_buttons_reach_rust() {
     fs::create_dir_all(dir.join("src")).unwrap();
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runner = here.join("../../templates/android-runner/src/dev/scion/runner");
-    let mut sources: Vec<_> = ["ScionAnswers.java", "ScionLaunch.java", "ScionNotifications.java"].iter().map(|file| runner.join(file)).collect();
+    let mut sources: Vec<_> = ["ScionAnswers.java", "ScionLaunch.java", "ScionNotifications.java", "ScionStart.java"].iter().map(|file| runner.join(file)).collect();
     sources.extend(stand_ins(&dir.join("src")));
 
     // The natives have no library here, so they tell the harness.

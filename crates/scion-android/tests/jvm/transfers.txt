@@ -95,8 +95,10 @@ public final class Harness {
     static final LinkedBlockingQueue<String> HEARD = new LinkedBlockingQueue<>();
     static byte[] fetched;
     static volatile int steps;
+    static volatile boolean dies;
     static void event(String label, int how, long a, long b, String text) {
         if (how == 0) { steps++; return; }
+        if (dies) { dies = false; throw new IllegalStateException("the process ends here"); }
         try {
             if (how == 1 && text != null) { fetched = Files.readAllBytes(Paths.get(text)); Files.delete(Paths.get(text)); }
         } catch (IOException e) { throw new AssertionError(e); }
@@ -111,6 +113,7 @@ public final class Harness {
     static String tag = "\"one\"";
     static volatile int breaksAfter = -1;
     static volatile CountDownLatch holds;
+    static final LinkedBlockingQueue<String> GOT = new LinkedBlockingQueue<>();
     static final List<String> ASKED = Collections.synchronizedList(new ArrayList<>());
 
     private static void serve(HttpExchange it) throws IOException {
@@ -118,6 +121,17 @@ public final class Harness {
         String path = it.getRequestURI().getPath();
         ASKED.add(it.getRequestMethod() + " " + path + " " + range + " " + it.getRequestHeaders().getFirst("Authorization"));
         if (path.equals("/gone")) { it.sendResponseHeaders(404, -1); it.close(); return; }
+        if (path.equals("/late")) {
+            // The server has everything and acts on it, and the answer does not come.
+            it.getRequestBody().readAllBytes();
+            GOT.add(path);
+            try { holds.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
+            it.close(); return;
+        }
+        if (path.equals("/never")) {
+            try { holds.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
+            it.close(); return;
+        }
         if (path.equals("/up")) {
             byte[] got = it.getRequestBody().readAllBytes();
             if (breaksAfter >= 0) { breaksAfter = -1; it.close(); return; }
@@ -148,6 +162,7 @@ public final class Harness {
     }
     /** The system runs its job. Returns whether it is to be tried again. */
     private static boolean run(String name) throws Exception {
+        JobService.OVER.clear();
         new ScionTransfers().onStartJob(job(name));
         Boolean again = JobService.OVER.poll(10, TimeUnit.SECONDS);
         check("it ended", again != null);
@@ -160,6 +175,8 @@ public final class Harness {
     private static int files() { String[] all = new File("scion_transfers").list(); return all == null ? 0 : all.length; }
 
     public static void main(String[] args) throws Exception {
+        // A thread that is still there must not keep a failed run alive.
+        Thread.currentThread().setUncaughtExceptionHandler((thread, e) -> { e.printStackTrace(); System.exit(1); });
         new Random(7).nextBytes(file);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", Harness::serve);
@@ -230,6 +247,57 @@ public final class Harness {
         holds.countDown(); holds = null;
         check("no word to the app, and none to the system", HEARD.poll(300, TimeUnit.MILLISECONDS) == null && JobService.OVER.isEmpty());
         check("over", !run(map) && HEARD.poll().endsWith("|true") && Arrays.equals(file, fetched));
+
+        // Every byte of a POST is there, and the system takes the job back before the answer. It is not sent again.
+        holds = new CountDownLatch(1);
+        String post = start("/late", up + "\"POST\"");
+        service = new ScionTransfers();
+        service.onStartJob(job(post));
+        same("the server has it", "/late", GOT.poll(5, TimeUnit.SECONDS));
+        check("the system asks", service.onStopJob(job(post)));
+        check("over", !run(post) && HEARD.poll().endsWith("|3|0|true") && files() == 0);
+        same("the server got it once", 1L, ASKED.stream().filter(it -> it.contains("/late")).count());
+        holds.countDown();
+
+        // An upload that needs longer than any job has begins again each time, and has an end.
+        Files.write(Paths.get("film"), new byte[8_000_000]);
+        holds = new CountDownLatch(1);
+        put = start("/never", ",\"from\":\"film\",\"method\":\"PUT\"");
+        int tries = 0;
+        for (; HEARD.isEmpty() && tries < 20; tries++) {
+            steps = 0;
+            service = new ScionTransfers();
+            service.onStartJob(job(put));
+            for (int i = 0; i < 500 && steps == 0 && HEARD.isEmpty(); i++) Thread.sleep(10);
+            if (HEARD.isEmpty()) check("another job", service.onStopJob(job(put)));
+        }
+        same("five times and no more", 6, tries);
+        check("and the app hears it", HEARD.poll().endsWith("|3|0|true") && files() == 0);
+        JobService.OVER.clear();
+        holds.countDown(); holds = null;
+
+        // A download that comes further each time is no waste, however often it is interrupted.
+        map = start("/map", "");
+        for (int i = 1; i <= 8; i++) {
+            breaksAfter = 30_000 * i;
+            check("again", run(map));
+        }
+        check("over", !run(map) && HEARD.poll().endsWith("|true") && Arrays.equals(file, fetched));
+
+        // Seven days are the end, whatever interrupted it.
+        map = start("/map", "");
+        java.nio.file.Path kept = Paths.get("scion_transfers/" + map + ".json");
+        Files.write(kept, new String(Files.readAllBytes(kept), "UTF-8").replaceFirst("\"began\":\\d+", "\"began\":5").getBytes("UTF-8"));
+        int asked = ASKED.size();
+        check("over", !run(map) && HEARD.poll().endsWith("|2|0|true") && files() == 0 && ASKED.size() == asked);
+
+        // The process ends while the app takes the file. It is not fetched a second time.
+        map = start("/map", "");
+        dies = true;
+        check("again", run(map));
+        asked = ASKED.size();
+        check("over", !run(map) && HEARD.poll().endsWith("|1|200|true") && Arrays.equals(file, fetched));
+        same("from the disk", asked, ASKED.size());
 
         // The app gives it up.
         breaksAfter = 1000;

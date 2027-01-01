@@ -252,8 +252,6 @@ pub fn install_all() {
     scion_platform::sdk::haptics::install(AndroidHaptics);
     #[cfg(feature = "sdk-permissions")]
     scion_platform::sdk::permissions::install(AndroidPermissions);
-    #[cfg(feature = "sdk-notifications")]
-    crate::push::install();
     #[cfg(feature = "sdk-clipboard")]
     scion_platform::sdk::clipboard::install(AndroidClipboard);
     #[cfg(feature = "sdk-device")]

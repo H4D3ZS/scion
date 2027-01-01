@@ -74,7 +74,7 @@ pub use response::{
     Action, BACKGROUND_PUSH_MS, BackgroundPush, Fetched, HANDLER_MS, Present, Response, run_again, run_background, run_response,
 };
 
-pub use whom::{WHOM_KEY, drop_misdirected, is_misdirected, on_misdirected, signed_in};
+pub use whom::{WHOM_KEY, drop_misdirected, is_misdirected, on_misdirected, person, signed_in};
 
 use response::Inbox;
 
@@ -113,7 +113,7 @@ pub struct LocalNotification {
 }
 
 /// A received or tapped notification payload (flattened `userInfo` / `data` as JSON).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PushMessage {
     /// Title, when present.
     pub title: Option<String>,
@@ -121,6 +121,18 @@ pub struct PushMessage {
     pub body: Option<String>,
     /// Raw JSON payload (`userInfo` on iOS, intent extras on Android).
     pub payload_json: String,
+}
+
+/// Without what it says, which is the user's: this ends up in logs.
+impl std::fmt::Debug for PushMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = |text: &Option<String>| text.as_ref().map(|text| response::Hidden(text.len()));
+        f.debug_struct("PushMessage")
+            .field("title", &hidden(&self.title))
+            .field("body", &hidden(&self.body))
+            .field("payload", &response::Hidden(self.payload_json.len()))
+            .finish()
+    }
 }
 
 /// The key of a payload that says where the notification leads: a deep link of the app. Local and
@@ -435,8 +447,9 @@ pub fn install(provider: impl PushProvider + 'static) {
     if !channels.is_empty() {
         provider.set_channels(&channels);
     }
-    whom::settle();
     name_what_a_person_leaves();
+    // Before any handler: what the last person left must not reach the next one's.
+    whom::settle();
     // Storage and the network are there now, which a handler is promised.
     run_again(|| {});
     end_what_is_owed();
@@ -741,7 +754,14 @@ pub fn unregister() -> Answer<()> {
     match (remote, provider) {
         (Some(remote), _) => {
             kept::owe_unregister(true);
-            remote.stop(done.and_if_passed(kept::is_unregistered));
+            let which = kept::registration();
+            let again = Arc::clone(&remote);
+            remote.stop(done.and_if_passed(move || {
+                if !kept::is_unregistered(which) {
+                    // Somebody has registered since, and the service may have ended that one with the other.
+                    let _ = again.start();
+                }
+            }));
         }
         (None, Some(provider)) => provider.unregister(done),
         (None, None) => done.finish(Err(blocked())),
@@ -863,6 +883,7 @@ pub fn set_badge(count: u32) {
 #[cfg(test)]
 fn reset() {
     with_registry(|r| *r = Registry::new());
+    whom::another_process();
 }
 
 /// Encodes a raw APNs device token as the lowercase hex string APNs servers expect.
@@ -1105,6 +1126,42 @@ mod tests {
         }
     }
 
+    /// A service that says later that it has stopped.
+    #[derive(Clone, Default)]
+    struct Slow {
+        starts: Arc<AtomicU32>,
+        stops: Arc<StdMutex<Vec<Done<()>>>>,
+    }
+
+    impl RemotePushProvider for Slow {
+        fn start(&self) -> Result<(), PlatformError> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn name(&self) -> &'static str {
+            "slow"
+        }
+        fn stop(&self, done: Done<()>) {
+            self.stops.lock().unwrap().push(done);
+        }
+    }
+
+    #[test]
+    fn no_log_has_what_was_typed_or_what_a_push_said() {
+        let message = PushMessage { title: Some("secret".into()), body: Some("secret".into()), payload_json: r#"{"a":"secret"}"#.into() };
+        let response = Response {
+            key: "k-1".into(),
+            id: "chat".into(),
+            action: Action::Open,
+            text: Some("secret".into()),
+            link: Some("app://secret".into()),
+            payload_json: r#"{"a":"secret"}"#.into(),
+            given_before: false,
+        };
+        let shown = format!("{message:?} {response:?}");
+        assert!(!shown.contains("secret") && shown.contains("chat") && shown.contains("bytes"), "{shown}");
+    }
+
     #[test]
     fn a_registration_that_could_not_end_is_ended_by_a_later_start() {
         struct Endless;
@@ -1140,6 +1197,21 @@ mod tests {
         register().unwrap();
         start(true);
         assert_eq!(asked.load(Ordering::SeqCst), 3);
+
+        // Mia's `stop` is still on its way when Ben registers, and ends after that.
+        let slow = Slow::default();
+        reset();
+        kept::another_process(Some(&folder));
+        install(Phone::default());
+        install_remote(slow.clone());
+        register().unwrap();
+        let _mias = unregister();
+        register().unwrap();
+        slow.stops.lock().unwrap().pop().unwrap().finish(Ok(()));
+        assert!(kept::is_registered(), "it was taken for the end of Ben's");
+        assert_eq!(slow.starts.load(Ordering::SeqCst), 3, "the service may have ended Ben's with it, so it is asked again");
+        assert!(matches!(forget_token(), Err(Failure::Inconclusive(_))), "and his sign-out ends his");
+        assert_eq!(slow.stops.lock().unwrap().len(), 1);
 
         install_remote(Endless);
         assert!(matches!(unregister().wait(), Err(Failure::Unsupported(why)) if why.contains("endless") && why.contains("token")));
@@ -1232,22 +1304,26 @@ mod tests {
 
         signed_in("mia").unwrap();
         assert_eq!((comes(for_mia), comes(for_nobody), comes(for_ben)), (all.clone(), all.clone(), nothing.clone()));
-        // Another process, that the system started for the push.
-        whom::another_process();
+        // Another process, that the system started for the push. `tests/whose_phone_tests.rs` has real ones.
+        whom::settle();
         assert_eq!((comes(for_mia), comes(for_ben)), (all.clone(), nothing.clone()));
-        // Ben cannot come in while her things are here.
-        assert!(matches!(signed_in("ben"), Err(Failure::Blocked(why)) if why.contains("signed_out()")));
-        assert_eq!(comes(for_mia), all);
 
         whom::nobody().unwrap();
-        whom::another_process();
         let named = Arc::new(StdMutex::new(Vec::new()));
         let names = Arc::clone(&named);
         on_misdirected(move |name| names.lock().unwrap().push(name.to_owned()));
         assert_eq!((comes(for_mia), comes(for_nobody)), (nothing.clone(), all.clone()), "nobody is signed in");
         assert_eq!(*named.lock().unwrap(), ["mia"; 3], "once for each");
-        signed_in("ben").unwrap();
-        assert_eq!((comes(for_mia), comes(for_ben)), (nothing, all));
+        assert_eq!(signed_in("ben"), Ok(None));
+        assert_eq!((comes(for_mia), comes(for_ben)), (nothing.clone(), all.clone()));
+
+        // A server without the crate writes a number. What cannot be read is for somebody else.
+        whom::nobody().unwrap();
+        signed_in("41").unwrap();
+        assert_eq!((comes(r#"{"scion_for":41}"#), comes(r#"{"scion_for":"41"}"#)), (all.clone(), all));
+        for other in [r#"{"scion_for":42}"#, r#"{"scion_for":""}"#, r#"{"scion_for":null}"#, r#"{"scion_for":["41"]}"#, r#"{"scion_for":41"#] {
+            assert_eq!(comes(other), nothing, "{other}");
+        }
         assert!(unfinished().is_empty() && signed_in("").is_err());
 
         whom::another_process();

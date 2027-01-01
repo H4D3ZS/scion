@@ -51,7 +51,7 @@ pub mod sdk;
 
 #[cfg(all(target_os = "android", feature = "background"))]
 mod background;
-#[cfg(all(target_os = "android", any(feature = "background", feature = "sdk-notifications", feature = "sdk-transfers", feature = "sdk-app-group")))]
+#[cfg(target_os = "android")]
 mod process;
 #[cfg(all(target_os = "android", feature = "sdk-app-group"))]
 mod shared;

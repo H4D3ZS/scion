@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -256,13 +257,26 @@ pub(super) fn owes_unregister() -> bool {
     is_marked(OWED).unwrap_or(false)
 }
 
+/// Counts the registrations of this process, so that the late end of one is not taken for that of the next.
+static REGISTRATION: AtomicU64 = AtomicU64::new(0);
+
 pub(super) fn registers() {
+    REGISTRATION.fetch_add(1, Ordering::SeqCst);
     mark(REGISTERED, true);
 }
 
-pub(super) fn is_unregistered() {
-    mark(OWED, false);
-    mark(REGISTERED, false);
+pub(super) fn registration() -> u64 {
+    REGISTRATION.load(Ordering::SeqCst)
+}
+
+/// The registration `which` has ended. `false` when there is a newer one, which has not.
+pub(super) fn is_unregistered(which: u64) -> bool {
+    let is_last = which == registration();
+    if is_last {
+        mark(OWED, false);
+        mark(REGISTERED, false);
+    }
+    is_last
 }
 
 /// Whether this phone has ever asked to be reached, and not ended it. Where nothing is kept it may have.
@@ -273,17 +287,30 @@ pub(super) fn is_registered() -> bool {
 /// Who is signed in, in a file without an ending, too: a process that was started for a push has to know.
 const WHO: &str = "who";
 
+/// Empty for nobody, and for a name that is there and cannot be read: it could be anybody's. `None` when there is none.
 pub(super) fn who() -> Option<String> {
-    with_kept(|folder, _| fs::read_to_string(folder?.join(WHO)).ok())
+    with_kept(|folder, _| match fs::read_to_string(folder?.join(WHO)) {
+        Ok(name) => Some(name),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(String::new()),
+    })
 }
 
-pub(super) fn keep_who(name: &str) -> Result<(), Failure> {
+/// `false` where nothing is kept.
+pub(super) fn keep_who(name: &str) -> Result<bool, Failure> {
     with_kept(|folder, _| {
-        let Some(folder) = folder else { return Ok(()) };
+        let Some(folder) = folder else { return Ok(false) };
+        let file = folder.join(WHO);
         fs::create_dir_all(folder)?;
+        if name.is_empty() {
+            // It takes no room, so a full disk does not keep the last person here.
+            fs::write(file, "")?;
+            return Ok(true);
+        }
         let fresh = folder.join("who.new");
         fs::write(&fresh, name)?;
-        Ok(fs::rename(fresh, folder.join(WHO))?)
+        fs::rename(fresh, file)?;
+        Ok(true)
     })
 }
 

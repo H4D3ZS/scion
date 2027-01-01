@@ -133,10 +133,6 @@ pub extern "system" fn Java_dev_scion_runner_ScionTransfers_nativeEvent<'caller>
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeEvent", || Ok(()), || {
             crate::process::ready(env, &app)?;
-            // With an activity it is there, and what this process has begun is in it.
-            if !transfers::has_provider() {
-                install(env, &app)?;
-            }
             let Some(label) = Label::read(&label.try_to_string(env)?) else { return Ok(()) };
             if !transfers::is_current(&label) {
                 return Ok(());

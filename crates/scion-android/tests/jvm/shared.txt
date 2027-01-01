@@ -63,6 +63,8 @@ import java.io.File;
 public class Context {
     public static File DIR = new File("no_backup");
     public File getNoBackupFilesDir() { return DIR; }
+    public File getFilesDir() { return DIR; }
+    public Context getApplicationContext() { return this; }
     public String getPackageName() { return "com.example.app"; }
     public PackageManager getPackageManager() { return new PackageManager(); }
     public ContentResolver getContentResolver() { return new ContentResolver(); }
@@ -176,6 +178,9 @@ public class MimeTypeMap {
 === dev/scion/runner/ScionActivity.java
 package dev.scion.runner;
 class ScionActivity {}
+=== dev/scion/runner/ScionJobService.java
+package dev.scion.runner;
+final class ScionJobService { static void attach(android.content.Context context) {} }
 === dev/scion/runner/Harness.java
 package dev.scion.runner;
 import android.content.*;
@@ -221,6 +226,8 @@ public final class Harness {
     }
 
     public static void main(String[] args) throws Exception {
+        // A thread that is still there must not keep a failed run alive.
+        Thread.currentThread().setUncaughtExceptionHandler((thread, e) -> { e.printStackTrace(); System.exit(1); });
         Context app = new Context();
         same("a text", "{\"files\":[],\"text\":\"look at this\"}", kept(share("look at this")));
         same("an address", "{\"files\":[],\"url\":\"https://example.com/a\"}", kept(share(" https://example.com/a\n")));
@@ -257,6 +264,22 @@ public final class Harness {
             check("nothing is told", HEARD.poll(300, TimeUnit.MILLISECONDS) == null);
             same("and nothing half is left", 0, INBOX.list().length);
         }
+        // Many at once, each as large as may be, from an app that wants the phone full.
+        ScionShared.mostBytes = 100_000;
+        int taken = 0;
+        for (int i = 0; i < 60; i++) if (ScionShared.receive(app, share(null, foreign("x".repeat(30_000))))) taken++;
+        Thread.sleep(1500);
+        long bytes = 0;
+        for (File item : INBOX.listFiles()) for (File part : item.listFiles()) bytes += part.length();
+        check("a few wait, and the others are refused: " + taken, taken >= 3 && taken < 60);
+        check("all of it together has a limit: " + bytes, bytes <= 101_000);
+        ScionShared.mostBytes = 1 << 20;
+        for (int i = 0; i < 100; i++) { ScionShared.receive(app, share("t" + i)); Thread.sleep(8); }
+        Thread.sleep(300);
+        same("so has their number", ScionShared.MOST_KEPT, INBOX.list().length);
+        for (File item : INBOX.listFiles()) { for (File part : item.listFiles()) part.delete(); item.delete(); }
+        HEARD.clear();
+
         // From the recents, for an app that takes nothing, and with nothing in it.
         Intent again = share("t");
         again.flags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY;

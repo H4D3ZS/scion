@@ -40,6 +40,8 @@ final class ScionPlugins {
     private static final Map<Long, ScionPlugin.Call> CALLS = new ConcurrentHashMap<>();
     private static final ExecutorService POOL = Executors.newCachedThreadPool(work -> {
         Thread thread = new Thread(work, "scion-plugin");
+        // What a plugin throws ends its call, and not the app.
+        thread.setUncaughtExceptionHandler((of, e) -> Log.e("Scion", "a plugin", e));
         thread.setDaemon(true);
         return thread;
     });

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 /// the method. They cannot be checked against these sources; they are checked against the platform
 /// by the compiler of the Java side, which never sees them, so each one is a deliberate entry.
 const FRAMEWORK: &[(&str, &str, &str)] = &[
+    ("getApplicationContext", "()Landroid/content/Context;", "android.content.Context"),
     ("getAbsolutePath", "()Ljava/lang/String;", "java.io.File"),
     ("getCacheDir", "()Ljava/io/File;", "android.content.Context"),
     ("getChildAt", "(I)Landroid/view/View;", "android.view.ViewGroup"),

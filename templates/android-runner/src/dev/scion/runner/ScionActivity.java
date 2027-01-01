@@ -263,6 +263,6 @@ public class ScionActivity extends Activity {
         } catch (PackageManager.NameNotFoundException ignored) {
             // Fall back to default library name.
         }
-        ScionHost.loadNativeLibrary(libName);
+        ScionHost.loadNativeLibrary(this, libName);
     }
 }

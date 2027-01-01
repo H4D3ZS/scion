@@ -5,8 +5,6 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.system.ErrnoException;
-import android.system.Os;
 import android.util.Log;
 import java.util.HashMap;
 import java.util.Map;
@@ -58,6 +56,11 @@ public final class ScionNotificationReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        // On the main thread, where an exception ends the app, and at the next start of the phone again.
+        ScionStart.safely("a notification", () -> receive(context, intent));
+    }
+
+    private void receive(Context context, Intent intent) {
         String action = intent.getAction() == null ? "" : intent.getAction();
         String id = intent.getStringExtra(ScionLaunch.EXTRA_ID);
         switch (action) {
@@ -69,6 +72,10 @@ public final class ScionNotificationReceiver extends BroadcastReceiver {
             case Intent.ACTION_TIME_CHANGED:
             case Intent.ACTION_TIMEZONE_CHANGED:
                 ScionNotifications.rearm(context);
+                if (ScionAnswers.wait(context)) {
+                    // The look at it that was asked for is forgotten with the other alarms.
+                    look(context, 0);
+                }
                 break;
             case AGAIN:
                 again(context, intent.getIntExtra(EXTRA_ROUND, 0));
@@ -116,9 +123,11 @@ public final class ScionNotificationReceiver extends BroadcastReceiver {
         AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (alarms != null && round < ROUNDS_MS.length) {
             Intent intent = new Intent(context, ScionNotificationReceiver.class).setAction(AGAIN).putExtra(EXTRA_ROUND, round);
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + ROUNDS_MS[round],
-                    PendingIntent.getBroadcast(
-                            context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            PendingIntent alarm = PendingIntent.getBroadcast(
+                    context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            // With too many alarms in the app there is no look, and the answer itself still goes to the app.
+            ScionStart.safely("a look at the answers", () -> alarms.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + ROUNDS_MS[round], alarm));
         }
     }
 
@@ -159,24 +168,15 @@ public final class ScionNotificationReceiver extends BroadcastReceiver {
             OPEN.put(run, done);
         }
         // Loading the library and the app's launch function take time, and this may be the main thread.
-        new Thread(() -> {
+        ScionStart.apart("scion-push", () -> {
             try {
-                ScionJobService.attach(app);
-                try {
-                    Os.setenv("SCION_APP_DATA_DIR", app.getFilesDir().getPath(), true);
-                } catch (ErrnoException ignored) {
-                    // Storage calls will report the missing directory.
-                }
-                String library = ScionJobService.library(app);
-                if (library != null) {
-                    System.loadLibrary(library);
-                }
+                ScionStart.load(app, ScionJobService.library(app));
                 call.with(run);
-            } catch (RuntimeException | UnsatisfiedLinkError e) {
+            } catch (RuntimeException | LinkageError e) {
                 Log.e(TAG, what + " did not reach the app: " + e);
                 finished(run);
             }
-        }, "scion-push").start();
+        });
     }
 
     /** Called by Rust once for each run, on any thread. */

@@ -16,7 +16,13 @@ public class AlarmManager {
         if (android.os.Build.VERSION.SDK_INT >= 31) throw new SecurityException("SCHEDULE_EXACT_ALARM");
         setAndAllowWhileIdle(type, when, what);
     }
-    public void setAndAllowWhileIdle(int type, long when, PendingIntent what) { at.put(what.name, when); does.put(what.name, what); }
+    /** Those of other parts of the app. */
+    public int others;
+    public void setAndAllowWhileIdle(int type, long when, PendingIntent what) {
+        // `AlarmManagerService` counts before it looks whether the new one takes the place of an old one.
+        if (at.size() + others >= 500) throw new IllegalStateException("Maximum limit of concurrent alarms 500 reached for uid: u0a1");
+        at.put(what.name, when); does.put(what.name, what);
+    }
     public void cancel(PendingIntent what) { at.remove(what.name); does.remove(what.name); }
     public void forget() { at.clear(); does.clear(); }
 }
@@ -250,7 +256,10 @@ package android.system;
 public class ErrnoException extends Exception {}
 === android/system/Os.java
 package android.system;
-public class Os { public static void setenv(String k, String v, boolean over) throws ErrnoException {} }
+public class Os {
+    public static final java.util.TreeMap<String, String> SAID = new java.util.TreeMap<>();
+    public static void setenv(String k, String v, boolean over) throws ErrnoException { SAID.put(k, v); }
+}
 === android/util/Log.java
 package android.util;
 public class Log {
@@ -299,6 +308,8 @@ public final class Harness {
     }
 
     public static void main(String[] args) throws Exception {
+        // A thread that is still there must not keep a failed run alive.
+        Thread.currentThread().setUncaughtExceptionHandler((thread, e) -> { e.printStackTrace(); System.exit(1); });
         Context app = new Context();
         Context.DIR = new java.io.File("."); 
         ScionNotificationReceiver receiver = new ScionNotificationReceiver();
@@ -422,6 +433,7 @@ public final class Harness {
         Handler.LATER.remove(0).run();
         check("taken back", SHOWN.shown.isEmpty() && ALARMS.at.isEmpty() && ScionNotifications.pending().equals("[]"));
 
+        for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
         // A restart of the phone forgets alarms.
         ScionNotifications.schedule(note("day", "{\"kind\":\"clock\",\"hour\":8,\"minute\":30}", ""));
         ScionNotifications.schedule(note("missed", after(3600), ""));
@@ -523,6 +535,52 @@ public final class Harness {
         same("and the system hears of its end", "message", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
         ScionNotificationReceiver.message(app, "broken", null, () -> BroadcastReceiver.FINISHED.add("given up"));
         same("the system does not wait for ever", "given up", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
+
+        // Loading the library runs the app's `on_launch`, which may read its files: where they are is known by then.
+        android.system.Os.SAID.clear();
+        try { ScionStart.load(app, "no_such_library"); throw new AssertionError("loaded"); } catch (UnsatisfiedLinkError e) { check("it was asked for", String.valueOf(e).contains("no_such_library")); }
+        same("the folder", Context.DIR.getPath(), android.system.Os.SAID.get("SCION_APP_DATA_DIR"));
+        ScionStart.apart("a test", () -> { throw new IllegalStateException("nobody catches it"); });
+
+        // As many wait as iOS keeps, and the next one is refused in words.
+        ScionNotifications.cancelAll("");
+        Handler.LATER.clear();
+        ALARMS.forget();
+        for (int i = 0; i < 64; i++) same("kept", null, ScionNotifications.schedule(note("n" + i, after(7200 + i), "")));
+        check("one more", ScionNotifications.schedule(note("n64", after(7200), "")).startsWith("failed:64 notifications wait"));
+        same("one in the place of another", null, ScionNotifications.schedule(note("n5", after(9000), "")));
+        same("each has its alarm", 64, ALARMS.at.size());
+        // The app has alarms of its own, or an earlier version kept 500: Android refuses, and nothing ends the app.
+        ALARMS.forget();
+        ALARMS.others = 490;
+        ScionNotifications.rearm(app);
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        same("those that fit", 10, ALARMS.at.size());
+        same("all of them still wait", 64, new JSONArray(ScionNotifications.pending()).length());
+        ALARMS.others = 500;
+        same("the file has it", null, ScionNotifications.schedule(note("n6", after(9000), "")));
+        ALARMS.others = 0;
+        ScionNotifications.cancelAll("");
+
+        // The phone starts again, and an answer is still there that no handler has finished.
+        ALARMS.forget();
+        ScionAnswers.keep(app, ScionAnswers.BUTTON, "chat", "answer", "Yes", "", "{}");
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        check("the system looks after it", ALARMS.does.values().stream().anyMatch(it -> ScionNotificationReceiver.AGAIN.equals(it.intent.getAction())));
+        for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
+        ALARMS.forget();
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        check("and not without one", ALARMS.at.isEmpty());
+
+        // A full disk. Taken back is only what cannot come again.
+        ScionNotifications.schedule(note("mia", after(3600), ""));
+        java.io.File full = new java.io.File(Context.DIR, "scion_notifications.json.new");
+        check("full", full.mkdir());
+        check("it says so", ScionNotifications.cancel("mia").startsWith("failed:"));
+        check("a new one is refused", ScionNotifications.schedule(note("ben", after(3600), "")).startsWith("failed:"));
+        same("everything goes with the file", null, ScionNotifications.cancelAll(""));
+        check("which is gone", ScionNotifications.pending().equals("[]") && ALARMS.at.isEmpty());
+        check("free", full.delete());
 
         // Android 7, where there are no channels and an exact alarm needs no permission.
         Build.VERSION.SDK_INT = 24;

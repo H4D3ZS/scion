@@ -8,8 +8,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.PersistableBundle;
-import android.system.ErrnoException;
-import android.system.Os;
 import android.util.Log;
 import java.io.DataInputStream;
 import java.io.File;
@@ -23,6 +21,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -42,6 +42,11 @@ public final class ScionTransfers extends JobService {
     private static final int NUMBERS = 0x5D000000;
     /** As long as iOS goes on trying. */
     private static final long PATIENCE_MS = 7 * 24 * 3600_000L;
+    /**
+     * How often bytes may move for nothing: an upload that a job is too short for, or a download that the server cannot
+     * go on with, begins again each time, and the user pays for it.
+     */
+    private static final int MOST_WASTED = 5;
     private static final int WAIT_MS = 30_000;
 
     /** How a transfer is, in the codes that Rust reads. */
@@ -53,7 +58,11 @@ public final class ScionTransfers extends JobService {
     /** The runs of this process, by the name of their file. */
     private static final Map<String, Run> RUNS = new HashMap<>();
 
+    /** Those whose thread has not ended yet. The system can begin a job again before the last one has let go. */
+    private static final Map<String, Run> ALIVE = new HashMap<>();
+
     private static final class Run {
+        final CountDownLatch over = new CountDownLatch(1);
         volatile boolean stopped;
         volatile HttpURLConnection connection;
 
@@ -62,7 +71,7 @@ public final class ScionTransfers extends JobService {
             HttpURLConnection open = connection;
             if (open != null) {
                 // Ends the read or the write that it waits in, and may wait itself.
-                new Thread(open::disconnect, "scion-transfer-stop").start();
+                ScionStart.apart("scion-transfer-stop", open::disconnect);
             }
         }
     }
@@ -102,7 +111,7 @@ public final class ScionTransfers extends JobService {
                 number = NUMBERS | (number + 1) & 0xFFFFFF;
             }
             asked.put("job", number);
-            write(context, name, asked);
+            writeNew(context, name, asked);
             PersistableBundle extras = new PersistableBundle();
             extras.putString(NAME, name);
             JobInfo job = new JobInfo.Builder(number, new ComponentName(context, ScionTransfers.class))
@@ -167,11 +176,6 @@ public final class ScionTransfers extends JobService {
     public void onCreate() {
         super.onCreate();
         ScionJobService.attach(this);
-        try {
-            Os.setenv("SCION_APP_DATA_DIR", getFilesDir().getPath(), true);
-        } catch (ErrnoException ignored) {
-            // Storage calls will report the missing directory.
-        }
     }
 
     @Override
@@ -181,13 +185,24 @@ public final class ScionTransfers extends JobService {
         synchronized (RUNS) {
             RUNS.put(name, run);
         }
-        new Thread(() -> {
-            boolean again = false;
+        ScionStart.apart("scion-transfer", () -> {
+            boolean again = true;
+            Run before;
+            synchronized (RUNS) {
+                before = ALIVE.put(name, run);
+            }
             try {
-                again = move(getApplicationContext(), name, run);
-            } catch (RuntimeException | UnsatisfiedLinkError e) {
+                // Two must not write one file. The last one was told to stop, and is about to.
+                if (before == null || before.over.await(WAIT_MS, TimeUnit.MILLISECONDS)) {
+                    again = move(getApplicationContext(), name, run);
+                }
+            } catch (InterruptedException | RuntimeException | LinkageError e) {
                 Log.e(TAG, "a transfer did not reach the app: " + e);
-                again = true;
+            } finally {
+                run.over.countDown();
+                synchronized (RUNS) {
+                    ALIVE.remove(name, run);
+                }
             }
             synchronized (RUNS) {
                 RUNS.remove(name, run);
@@ -195,7 +210,7 @@ public final class ScionTransfers extends JobService {
             if (!run.stopped) {
                 jobFinished(job, again);
             }
-        }, "scion-transfer").start();
+        });
         return true;
     }
 
@@ -222,27 +237,91 @@ public final class ScionTransfers extends JobService {
         String label = asked.optString("label");
         boolean isUpload = asked.has("from");
         File part = new File(folder(context), name + ".part");
-        long[] sent = {0};
-        try {
-            int status = isUpload ? send(context, asked, run, label, sent) : fetch(context, name, asked, run, label, part);
-            if (run.stopped) {
-                return true;
+        if (asked.has("done")) {
+            // The process ended after the last byte, and before the app had taken it.
+            int told = asked.optInt("told");
+            put(asked, "told", told + 1);
+            try {
+                write(context, name, asked);
+            } catch (IOException e) {
+                Log.w(TAG, "a transfer: " + e);
             }
-            boolean has = !isUpload && status / 100 == 2;
-            tell(context, label, DONE, status, 0, has ? part.getPath() : null);
-        } catch (IOException e) {
-            if (run.stopped) {
-                return true;
+            if (told >= MOST_WASTED) {
+                Log.e(TAG, "the app never took the end of a transfer: " + label);
+                forget(context, name);
+                return false;
             }
-            boolean mayTwice = !"POST".equals(asked.optString("method"));
-            if ((sent[0] == 0 || mayTwice) && System.currentTimeMillis() - asked.optLong("began") < PATIENCE_MS) {
-                return true;
-            }
-            // Of an upload that broke off nobody knows whether it arrived.
-            tell(context, label, sent[0] > 0 ? UNKNOWN : FAILED, 0, 0, e.toString());
+            end(context, name, label, DONE, asked.optInt("done"), isUpload ? null : part.getPath());
+            return false;
         }
+        if (asked.optBoolean("sending")) {
+            // Every byte may have arrived, and the server may have acted on it. Only the app can ask it.
+            end(context, name, label, UNKNOWN, 0, "it was interrupted while it was sent");
+            return false;
+        }
+        // What came to stay is no waste.
+        if (part.length() > asked.optLong("had") && !asked.optString("same").isEmpty()) {
+            put(asked, "wasted", 0);
+        }
+        put(asked, "had", part.length());
+        int wasted = asked.optInt("wasted");
+        boolean isOld = System.currentTimeMillis() - asked.optLong("began") >= PATIENCE_MS;
+        if (isOld || wasted >= MOST_WASTED) {
+            end(context, name, label, isUpload && wasted > 0 ? UNKNOWN : FAILED, 0, isOld
+                    ? "it did not come to an end in seven days"
+                    : "it was interrupted " + wasted + " times, and has to begin again each time");
+            return false;
+        }
+        try {
+            int status = isUpload ? send(context, name, asked, run, label) : fetch(context, name, asked, run, label, part);
+            boolean has = !isUpload && status / 100 == 2;
+            // Before the app hears of it: whatever its handler does, this is not moved again.
+            put(asked, "done", status);
+            write(context, name, asked);
+            end(context, name, label, DONE, status, has ? part.getPath() : null);
+            return false;
+        } catch (IOException e) {
+            if (asked.optBoolean("sending")) {
+                end(context, name, label, UNKNOWN, 0, e.toString());
+                return false;
+            }
+            Log.w(TAG, "a transfer is tried again: " + e);
+            return true;
+        } catch (RuntimeException e) {
+            if (asked.has("done")) {
+                // It has arrived, and the app has not heard it.
+                throw e;
+            }
+            // Something in it that no try will change: a header that is none, a file that this app may not read.
+            end(context, name, label, FAILED, 0, e.toString());
+            return false;
+        }
+    }
+
+    /**
+     * Tells the app how it ended, and forgets it. Rust takes it out of its book before the app's handler runs, so that a handler
+     * which ends the process is not given the same end again.
+     */
+    private static void end(Context context, String name, String label, int how, long status, String text) {
+        tell(context, label, how, status, 0, text);
         forget(context, name);
-        return false;
+    }
+
+    private static void put(JSONObject asked, String key, Object value) {
+        try {
+            asked.put(key, value);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The first byte moves. What that means if this ends in the middle is on disk before. */
+    private static void begins(Context context, String name, JSONObject asked, boolean mayTwice) throws IOException {
+        put(asked, "wasted", asked.optInt("wasted") + 1);
+        if (!mayTwice) {
+            put(asked, "sending", true);
+        }
+        write(context, name, asked);
     }
 
     private static HttpURLConnection open(JSONObject asked, Run run) throws IOException {
@@ -289,10 +368,11 @@ public final class ScionTransfers extends JobService {
                 asked.put("same", tag != null && !tag.startsWith("W/") ? tag : "");
                 write(context, name, asked);
             }
+            begins(context, name, asked, true);
             long length = connection.getContentLengthLong();
             long all = length < 0 ? -1 : had + length;
             try (InputStream in = connection.getInputStream(); FileOutputStream out = new FileOutputStream(part, goesOn)) {
-                copy(context, in, out, run, label, had, all, new long[1]);
+                copy(context, in, out, run, label, had, all);
                 out.getFD().sync();
             }
             if (all >= 0 && part.length() != all) {
@@ -306,7 +386,7 @@ public final class ScionTransfers extends JobService {
         }
     }
 
-    private static int send(Context context, JSONObject asked, Run run, String label, long[] sent) throws IOException {
+    private static int send(Context context, String name, JSONObject asked, Run run, String label) throws IOException {
         File from = new File(asked.optString("from"));
         HttpURLConnection connection = open(asked, run);
         try {
@@ -314,7 +394,9 @@ public final class ScionTransfers extends JobService {
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(from.length());
             try (InputStream in = new FileInputStream(from); OutputStream out = connection.getOutputStream()) {
-                copy(context, in, out, run, label, 0, from.length(), sent);
+                // The connection is there, and the server has the headers as soon as anything is written.
+                begins(context, name, asked, !"POST".equals(asked.optString("method")));
+                copy(context, in, out, run, label, 0, from.length());
             }
             return connection.getResponseCode();
         } finally {
@@ -323,7 +405,7 @@ public final class ScionTransfers extends JobService {
     }
 
     private static void copy(
-            Context context, InputStream in, OutputStream out, Run run, String label, long done, long all, long[] moved)
+            Context context, InputStream in, OutputStream out, Run run, String label, long done, long all)
             throws IOException {
         byte[] buffer = new byte[64 * 1024];
         long told = 0;
@@ -333,7 +415,6 @@ public final class ScionTransfers extends JobService {
             }
             out.write(buffer, 0, read);
             done += read;
-            moved[0] += read;
             long now = System.nanoTime();
             if (told == 0 || now - told > 500_000_000L) {
                 told = now;
@@ -344,17 +425,13 @@ public final class ScionTransfers extends JobService {
 
     private static void tell(Context context, String label, int how, long a, long b, String text) {
         Context app = context.getApplicationContext();
-        String library = ScionJobService.library(app);
-        // A second load does nothing.
-        if (library != null) {
-            System.loadLibrary(library);
-        }
+        ScionStart.load(app, ScionJobService.library(app));
         nativeEvent(app, label, how, a, b, text);
     }
 
     // --- The files ---
 
-    private static void forget(Context context, String name) {
+    private static synchronized void forget(Context context, String name) {
         for (String kind : new String[] {".json", ".part", ".new"}) {
             File file = new File(folder(context), name + kind);
             if (file.exists() && !file.delete()) {
@@ -390,7 +467,15 @@ public final class ScionTransfers extends JobService {
         }
     }
 
-    private static void write(Context context, String name, JSONObject asked) throws IOException {
+    /** Not for one that was given up in the meantime: it would be there again. */
+    private static synchronized void write(Context context, String name, JSONObject asked) throws IOException {
+        if (!new File(folder(context), name + ".json").isFile()) {
+            throw new IOException("it was given up");
+        }
+        writeNew(context, name, asked);
+    }
+
+    private static void writeNew(Context context, String name, JSONObject asked) throws IOException {
         File fresh = new File(folder(context), name + ".new");
         try (FileOutputStream out = new FileOutputStream(fresh)) {
             out.write(asked.toString().getBytes(StandardCharsets.UTF_8));

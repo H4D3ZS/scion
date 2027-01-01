@@ -1,0 +1,52 @@
+//! Mia exports her orders and signs out. The registry is one per process, so this is one test in a file of its own.
+
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use scion_core::background;
+use scion_core::signed_out;
+
+type Later = Box<dyn FnOnce() + Send>;
+
+#[test]
+fn a_sign_out_stops_what_carries_on_also_before_it_has_begun() {
+    let ends = Arc::new(Mutex::new(Vec::new()));
+    let later: Arc<Mutex<Option<Later>>> = Arc::default();
+    let (told, keep) = (Arc::clone(&ends), Arc::clone(&later));
+    background::install_carrier(move |work| {
+        let (told, name) = (Arc::clone(&told), work.identifier.clone());
+        let is_later = name == "later";
+        let run: Later = Box::new(move || work.run(|_| {}, drop, move |ok| told.lock().unwrap().push(format!("{name} {ok}"))));
+        if is_later {
+            *keep.lock().unwrap() = Some(run);
+        } else {
+            std::thread::spawn(run);
+        }
+        Ok(())
+    });
+    assert!(signed_out().left.iter().all(|part| !part.what.contains("goes on")), "nothing was started");
+
+    let (began, has_begun) = mpsc::channel();
+    let (left, has_left) = mpsc::channel();
+    background::carry_on("export", "Exporting Mia's orders", "", move |task| {
+        began.send(()).unwrap();
+        while !task.is_expired() {
+            std::thread::yield_now();
+        }
+        left.send(()).unwrap();
+    })
+    .unwrap();
+    background::carry_on("later", "Mia's photos", "", |_| panic!("it had not begun")).unwrap();
+    let wait = Duration::from_secs(5);
+    has_begun.recv_timeout(wait).unwrap();
+
+    let still = signed_out().left;
+    let work = still.iter().find(|part| part.what.contains("goes on")).expect("nobody knows when a thread ends");
+    assert!(work.why.message().contains("Exporting Mia's orders") && work.why.message().contains("Mia's photos"));
+    has_left.recv_timeout(wait).expect("the work hears it");
+    assert_eq!(*ends.lock().unwrap(), ["export false"], "and the system takes it from its own display");
+    let run = later.lock().unwrap().take().unwrap();
+    run();
+    assert_eq!(*ends.lock().unwrap(), ["export false", "later false"]);
+    assert!(signed_out().left.iter().all(|part| !part.what.contains("goes on")), "nothing is left of it");
+}

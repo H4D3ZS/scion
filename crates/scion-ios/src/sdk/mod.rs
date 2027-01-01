@@ -51,8 +51,6 @@ pub fn install_all() {
     scion_platform::sdk::haptics::install(haptics::IosHaptics);
     #[cfg(feature = "sdk-permissions")]
     scion_platform::sdk::permissions::install(permissions::IosPermissions);
-    #[cfg(feature = "sdk-notifications")]
-    push::install();
     #[cfg(feature = "sdk-filesystem")]
     scion_platform::sdk::filesystem::install(filesystem::IosDirs);
     #[cfg(feature = "sdk-clipboard")]
@@ -89,6 +87,10 @@ pub fn install_all() {
     // when their features are enabled; the module compiles under the same gate.
     #[cfg(any(feature = "sdk-browser", feature = "voice"))]
     crate::platform_bridges::install_ios_bridges();
+
+    // The last, because it starts handlers of the app.
+    #[cfg(feature = "sdk-notifications")]
+    push::install();
 }
 
 /// A folder of the app's own that no backup has: what is in it is of no use to another phone, or must not happen twice.

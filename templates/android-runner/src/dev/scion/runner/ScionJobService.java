@@ -9,8 +9,6 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.PersistableBundle;
-import android.system.ErrnoException;
-import android.system.Os;
 import android.util.Log;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -147,12 +145,6 @@ public final class ScionJobService extends JobService {
     public void onCreate() {
         super.onCreate();
         attach(this);
-        // Where `scion_platform::storage` keeps its files, as in `ScionHost`.
-        try {
-            Os.setenv("SCION_APP_DATA_DIR", getFilesDir().getPath(), true);
-        } catch (ErrnoException ignored) {
-            // Storage calls will report the missing directory.
-        }
     }
 
     @Override
@@ -165,17 +157,13 @@ public final class ScionJobService extends JobService {
             RUNS.put(id, run);
         }
         // This is the main thread, and the handler may take minutes.
-        new Thread(() -> start(id, run, task), "scion-task").start();
+        ScionStart.apart("scion-task", () -> start(id, run, task));
         return true;
     }
 
     private void start(long id, Run run, String task) {
         try {
-            String library = library(app);
-            // Without a name the host app has loaded it. A second load does nothing.
-            if (library != null) {
-                System.loadLibrary(library);
-            }
+            ScionStart.load(app, library(app));
             synchronized (RUNS) {
                 if (!RUNS.containsKey(id)) {
                     return;
@@ -183,7 +171,7 @@ public final class ScionJobService extends JobService {
                 run.started = true;
             }
             nativeRun(app, id, task);
-        } catch (RuntimeException | UnsatisfiedLinkError e) {
+        } catch (RuntimeException | LinkageError e) {
             // Or the system would wait until the time is up, and the app would pay for it.
             Log.e(TAG, "the background task " + task + " did not run: " + e);
             finished(id, false);

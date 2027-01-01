@@ -761,6 +761,48 @@ fn a_question_that_was_never_shown_is_answered_too() {
     assert!(!each.contains("permission_answered") && after.contains("if request == crate::push::ASK_NOTIFICATIONS"));
 }
 
+/// Loading the library runs the app's `on_launch`, which may read its files. By the icon the folder was not said yet, so what
+/// it read was nothing, and what it wrote was lost.
+#[test]
+fn there_is_one_door_into_rust_and_no_bare_thread() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../templates/android-runner/src/dev/scion/runner");
+    for file in fs::read_dir(folder).unwrap().flatten() {
+        let (name, source) = (file.file_name().into_string().unwrap(), fs::read_to_string(file.path()).unwrap());
+        if name == "ScionStart.java" {
+            let said = source.find("Os.setenv(\"SCION_APP_DATA_DIR\"").unwrap();
+            assert!(said < source.find("System.loadLibrary(").unwrap());
+            assert!(section(&source, "static void safely(", "\n    }\n").contains("catch (RuntimeException | LinkageError | OutOfMemoryError e)"));
+            continue;
+        }
+        assert!(!source.contains("System.loadLibrary(") && !source.contains("SCION_APP_DATA_DIR"), "{name}");
+        // A pool says for each thread what becomes of what nobody catches.
+        assert_eq!(source.matches("new Thread(").count(), source.matches(".setUncaughtExceptionHandler(").count(), "{name}");
+    }
+}
+
+/// `push::install` gives again at once what an earlier process has not finished, to a handler that may use every other
+/// module.
+#[test]
+fn push_is_the_last_to_be_installed() {
+    let ready = repo_file("crates/scion-android/src/process.rs");
+    let ready = section(&ready, "pub(crate) fn ready(", "\n}\n");
+    let at = |what: &str| ready.find(what).unwrap_or_else(|| panic!("{what}"));
+    let last = at("crate::push::install()");
+    for before in ["KeystoreStorage::install", "net::install", "dirs::attach", "Person::of_this_app().install()", "shared::install", "transfers::install"] {
+        assert!(at(before) < last, "{before}");
+    }
+    let init = repo_file("crates/scion-android/src/jni_bridge.rs");
+    let init = section(&init, "guard_mut(\"nativeInit\"", "runtime.restore_state");
+    assert!(init.find("crate::sdk::install_all()").unwrap() < init.find("crate::process::ready(").unwrap());
+    assert!(!repo_file("crates/scion-android/src/sdk/mod.rs").contains("push::install"));
+    let ios = repo_file("crates/scion-ios/src/launch.rs");
+    let ios = section(&ios, "pub(crate) fn ready() {", "\n}\n");
+    let last = ios.find("push::install()").unwrap();
+    for before in ["net::install", "KeychainStorage::install", "restoration::install", "install_app_group", "transfers::install", "background::install"] {
+        assert!(ios.find(before).unwrap() < last, "{before}");
+    }
+}
+
 /// Android forgets the alarms of an app that the user stopped by force, and says nothing about it.
 #[test]
 fn every_start_of_the_app_sets_its_alarms() {

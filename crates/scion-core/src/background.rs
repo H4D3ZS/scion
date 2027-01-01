@@ -38,8 +38,9 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+use crate::failure::Failure;
 use crate::lifecycle::LaunchReason;
 
 /// What a task is allowed to take.
@@ -92,10 +93,12 @@ struct Registry {
     sealed: bool,
     scheduler: Option<Scheduler>,
     carrier: Option<Carrier>,
+    /// What [`carry_on`] has started, or is about to: what the user sees of it, and how to stop it.
+    carried: Vec<(String, Weak<State>)>,
 }
 
 static REGISTRY: Mutex<Registry> =
-    Mutex::new(Registry { tasks: Vec::new(), sealed: false, scheduler: None, carrier: None });
+    Mutex::new(Registry { tasks: Vec::new(), sealed: false, scheduler: None, carrier: None, carried: Vec::new() });
 
 /// The registry is never held while a handler or the platform runs: both may come back in here.
 fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
@@ -106,7 +109,26 @@ struct State {
     expired: AtomicBool,
     done: Mutex<Option<Done>>,
     /// Where the system shows the work, if it does.
-    report: Option<Report>,
+    report: OnceLock<Report>,
+}
+
+impl State {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { expired: AtomicBool::new(false), done: Mutex::new(None), report: OnceLock::new() })
+    }
+
+    fn is_expired(&self) -> bool {
+        self.expired.load(Ordering::Acquire)
+    }
+
+    fn tells(&self, done: impl FnOnce(bool) + Send + 'static) {
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(done));
+    }
+
+    fn expire(&self) {
+        self.expired.store(true, Ordering::Release);
+        self.complete(false);
+    }
 }
 
 impl State {
@@ -137,20 +159,20 @@ impl BackgroundTask {
     /// reported as failed by then.
     #[must_use]
     pub fn is_expired(&self) -> bool {
-        self.state.expired.load(Ordering::Acquire)
+        self.state.is_expired()
     }
 
     /// Says how far the work is. For [`carry_on`] iOS shows it to the user, and stops work that says nothing for
     /// a while; for any other task nobody sees it.
     pub fn progress(&self, done: u64, total: u64) {
-        if let Some(report) = &self.state.report {
+        if let Some(report) = self.state.report.get() {
             report(Said::Progress { done: done.min(total), total });
         }
     }
 
     /// Changes what the system says about the work of [`carry_on`].
     pub fn describe(&self, title: &str, subtitle: &str) {
-        if let Some(report) = &self.state.report {
+        if let Some(report) = self.state.report.get() {
             report(Said::Words { title, subtitle });
         }
     }
@@ -173,8 +195,7 @@ pub struct Expiry(Arc<State>);
 impl Expiry {
     /// The system takes the time back. Reports the task as failed if it is still running.
     pub fn expire(&self) {
-        self.0.expired.store(true, Ordering::Release);
-        self.0.complete(false);
+        self.0.expire();
     }
 }
 
@@ -239,7 +260,8 @@ pub fn run(identifier: &str, started: impl FnOnce(Expiry), done: impl FnOnce(boo
     let handler = with_registry(|registry| {
         registry.tasks.iter().find(|(id, ..)| id == identifier).map(|(.., handler)| Arc::clone(handler))
     });
-    let state = Arc::new(State { expired: AtomicBool::new(false), done: Mutex::new(Some(Box::new(done))), report: None });
+    let state = State::new();
+    state.tells(done);
     let task = BackgroundTask {
         reason: LaunchReason::BackgroundTask { identifier: identifier.to_owned() },
         state: Arc::clone(&state),
@@ -278,28 +300,30 @@ pub struct CarryOn {
     /// The line below it.
     pub subtitle: String,
     work: Box<dyn FnOnce(BackgroundTask) + Send>,
+    state: Arc<State>,
 }
 
 impl CarryOn {
     /// Runs the work on this thread. `report` gets what it says, `started` the [`Expiry`] before it begins, and
-    /// `done` is called once with whether it succeeded.
+    /// `done` is called once with whether it succeeded. Work that was stopped before it began does not begin.
     pub fn run(
         self,
         report: impl Fn(Said<'_>) + Send + Sync + 'static,
         started: impl FnOnce(Expiry),
         done: impl FnOnce(bool) + Send + 'static,
     ) {
-        let state = Arc::new(State {
-            expired: AtomicBool::new(false),
-            done: Mutex::new(Some(Box::new(done))),
-            report: Some(Box::new(report)),
-        });
+        let state = self.state;
+        state.tells(done);
+        let _ = state.report.set(Box::new(report));
         let task = BackgroundTask {
             reason: LaunchReason::BackgroundTask { identifier: self.identifier },
             state: Arc::clone(&state),
         };
-        started(Expiry(state));
-        (self.work)(task);
+        started(Expiry(Arc::clone(&state)));
+        // Stopped on its way here: `task` is dropped, which tells the system.
+        if !state.is_expired() {
+            (self.work)(task);
+        }
     }
 }
 
@@ -324,6 +348,7 @@ impl CarryOn {
 /// - iOS 26 shows it with its progress and a button to stop it, for as long as it makes progress. Every identifier has to
 ///   be in `BGTaskSchedulerPermittedIdentifiers` with `.*` at its end: `com.example.shop.export.*`.
 /// - iOS before that gives it about 30 seconds after the user has left.
+/// - A sign-out ([`signed_out`](crate::signed_out)) stops it: [`BackgroundTask::is_expired`] says so from then on.
 /// - Android lets it run while the process lives, and promises nothing. What has to end belongs into [`request`].
 ///
 /// # Errors
@@ -335,12 +360,38 @@ pub fn carry_on(
     subtitle: impl Into<String>,
     work: impl FnOnce(BackgroundTask) + Send + 'static,
 ) -> Result<(), BackgroundError> {
-    let carrier = with_registry(|registry| registry.carrier.clone()).ok_or(BackgroundError::Unsupported)?;
-    let work = CarryOn { identifier: identifier.into(), title: title.into(), subtitle: subtitle.into(), work: Box::new(work) };
+    let state = State::new();
+    let (title, subtitle) = (title.into(), subtitle.into());
+    let carrier = with_registry(|registry| {
+        let carrier = registry.carrier.clone().ok_or(BackgroundError::Unsupported)?;
+        registry.carried.retain(|(_, state)| state.strong_count() > 0);
+        registry.carried.push((title.clone(), Arc::downgrade(&state)));
+        Ok::<_, BackgroundError>(carrier)
+    })?;
+    let work = CarryOn { identifier: identifier.into(), title, subtitle, work: Box::new(work), state };
     carrier(work).map_err(BackgroundError::Refused)
 }
 
 /// Host only: how [`carry_on`] reaches the system.
 pub fn install_carrier(carrier: impl Fn(CarryOn) -> Result<(), String> + Send + Sync + 'static) {
     with_registry(|registry| registry.carrier = Some(Arc::new(carrier)));
+    crate::account::forgets("work that goes on after the user has left", stop_carried);
+}
+
+/// Stops everything that [`carry_on`] has started. The system is told that it is over, and takes it from its own display. The
+/// thread of it ends when the work looks whether its time is up, which nobody can make it do.
+fn stop_carried() -> Result<(), Failure> {
+    let carried = with_registry(|registry| std::mem::take(&mut registry.carried));
+    let alive: Vec<_> = carried.into_iter().filter_map(|(title, state)| Some((title, state.upgrade()?))).collect();
+    for (_, state) in &alive {
+        state.expire();
+    }
+    if alive.is_empty() {
+        return Ok(());
+    }
+    let titles: Vec<_> = alive.iter().map(|(title, _)| format!("`{title}`")).collect();
+    Err(Failure::Inconclusive(format!(
+        "{} was told to stop, and ends when it next asks `is_expired`: until then it can still write",
+        titles.join(", ")
+    )))
 }

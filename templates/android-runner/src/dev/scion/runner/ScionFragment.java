@@ -14,7 +14,7 @@ import android.widget.FrameLayout;
  * the activity, its navigation or its back stack.
  *
  * <pre>{@code
- * ScionHost.loadNativeLibrary("my_app");                       // once, the app's Rust cdylib
+ * ScionHost.loadNativeLibrary(context, "my_app");              // once, the app's Rust cdylib
  * ScionFragment f = ScionFragment.newInstance("checkout", "{\"cart_id\":42}");
  * f.setEventListener((name, json) -> { if (name.equals("navigate")) { ... } });
  * getFragmentManager().beginTransaction().replace(R.id.container, f).commit();
