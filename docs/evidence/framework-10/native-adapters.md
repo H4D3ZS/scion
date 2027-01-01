@@ -23,7 +23,9 @@ iPhone. How to write and build a plugin is in [NATIVE_PLUGINS.md](../../NATIVE_P
 | `examples/plugin-tour` packaged over the libraries it locks; what they add to the manifest is named, 5 activities and 3 permissions among it | passed | compiled |
 | `scion ship --format apk` of the probe with both of those: 104 s the first time, 12 s the second, without Gradle | passed, by hand | compiled |
 | Signing for a store, upload | blocked: an account | |
-| Any of the Android adapters on a device | not executed: the emulator is not installed. `scripts/android-plugins.sh <serial>` does it in one go, and was tried against a stand-in for `adb` only | |
+| `scripts/android-plugins.sh`, parts `refused`, `contacts`, `calendar`, `others`, on an emulator: 44 checks | passed | emulator |
+| The same script, part `asked` | not executed: it taps. What it does was done by hand, below | |
+| `text-to-speech` on Android | blocked: the image has no speech engine, and the plugin says so | emulator |
 
 An app without a plugin is built by the same Cargo command as before, looks for no Xcode, and never comes to Gradle; tests hold that.
 
@@ -42,20 +44,20 @@ by a test. What the apps print is checked by three tests that open them on this 
 | `device-power` | Both calls and the stream passed on both; under Catalyst the level and the charging state agree with `pmset`, and the Simulator, which has no battery, answers "unknown". The app with one method taken out of the adapter: that one **unsupported**, the others passed. Without the adapter: **blocked** | ran |
 | `text-to-speech` | Spoke to the end, with started, two words and finished in the stream; stopped at once, it says it did not finish. 41 English voices on the Mac, 25 on the Simulator. A voice that does not exist: failed | ran-ios |
 | `vision-ocr` | Read the three lines of a picture, "Corner Bakery \| Bread 4.50 \| TOTAL 42.00", on both. A file that is not there: failed | ran |
-| `pdf-kit` | Two pages counted, the text of the second read, the first drawn, and `vision-ocr` reads "Scion manual" off that drawing. The view shows the document, was sent to the second page, and said so. A page that is not there: failed | ran-ios |
-| `image-editor` | Cropped, resized and turned to the sizes asked for, five filters; a part outside the picture failed, a filter that does not exist unsupported. The pictures were not compared with anything | ran-ios |
+| `pdf-kit` | Two pages counted, the text of the second read, the first drawn, and `vision-ocr` reads "Scion manual" off that drawing. The view shows the document, was sent to the second page, and said so. A page that is not there: failed. On the emulator the same, but for the drawing, which nobody read there; the view shows the second page | ran |
+| `image-editor` | Cropped, resized and turned to the sizes asked for, five filters; a part outside the picture failed, a filter that does not exist unsupported. On the emulator the same, and there all eight pictures were looked at: each shows what its call says | ran |
 | `apple-mapkit` | The view shows Paris with the marker, and said where it is once it was drawn; 25 museums; a walk of 3,738 m over 102 points | ran |
-| `contacts` | Simulator, permission given: created, found with name and number, listed, deleted, and deleted again: failed. In the system's picker a person was chosen, and once it was cancelled: **not executed**. Without the permission: **blocked** | ran-ios |
-| `calendar` | Simulator, permission given: created, found with title, time and place, deleted, and deleted again: failed. Without the permission: **blocked** | ran-ios |
+| `contacts` | Simulator, permission given: created, found with name and number, listed, deleted, and deleted again: failed. In the system's picker a person was chosen, and once it was cancelled: **not executed**. Without the permission: **blocked**. On the emulator the same, but for the picker, which is **unsupported** there | ran-ios |
+| `calendar` | Simulator, permission given: created, found with title, time and place, deleted, and deleted again: failed. Without the permission: **blocked**. On the emulator the same | ran |
 | `app-tracking` | Simulator: the system's question was shown and declined, and the app was told `Denied`; no identifier. With the permission: not executed | partial |
 | `rating-prompt` | Simulator: the system's sheet was shown, and closed without a rating. Opening the App Store: not executed, there is none | partial |
 | `passkeys` | Simulator: options without a challenge failed; a sign-in was **blocked** with the system's reason, an app without an identity. With an account: not executed | partial |
 | `apple-fm` | Mac: not available, because Apple Intelligence is off, and asking anyway was **blocked**. Simulator: said it was available, and the answer failed with the system's error. An answer of the model: not executed | partial |
 
 `ran` says that every call has run on one of the two, and `scion plugin info` names which. The Simulator is no phone, as the emulator is none; no phone has run any
-of this, so nothing here is `verified`. The Java halves of `text-to-speech`, `pdf-kit`, `image-editor`, `contacts` and `calendar` are compiled against the platform and have not
-run. Those of `passkeys` and `rating-prompt` are compiled over
-Google's libraries, 80 components that are locked in `examples/plugin-tour/verification-metadata.xml`, and have not run either.
+of this, so nothing here is `verified`. The Java halves of `passkeys` and `rating-prompt` are compiled over Google's libraries, 80 components that are
+locked in `examples/plugin-tour/verification-metadata.xml`. On the emulator, which has neither Google Play nor an account, they started and said so:
+**failed** (`no_passkey`) and **blocked** (`no_play`).
 
 What `scion plugin new greeter` writes, before anybody touches it, was built into an app and answered.
 
@@ -73,8 +75,37 @@ Read, before a device had run the Java halves. Each of these took something of t
 On the Simulator (iPhone 17 Pro, iOS 26.3), 31 December, permission given: with a person of the same name and number there first, two were found,
 the new one was deleted, and the next start found the first again. A weekly event of a subscribed calendar was **unsupported** (`repeats`), an
 event of the app's own was deleted, and deleted again: **failed** (`not_found`). *Not executed:* cards of one person from several accounts, a date
-that was changed by itself, every Java half, and any phone. `scripts/android-plugins.sh` plants the first and the third on an emulator and
-compares every row.
+that was changed by itself, and any phone.
+
+### The Java halves on an emulator, 1 January 2027
+
+`scion_accept_api36`, Android 16, Google's image without Play. The package is the one of commit `215b12cb`; an earlier one with the same plugins gave the
+same results. Two kinds of evidence, and they are not the same:
+
+**By the script**, which reads what the app writes into the log and compares the rows of the phone's own databases. It opened the app through the device
+tool:
+
+| Part | What it says | |
+|---|---|---|
+| `refused` | without the permission every call of `contacts` and `calendar` is **blocked** (`permission`), and the access is `NotAsked` | passed |
+| `contacts` | somebody of the same name and number is there first. Both are found, the new one is deleted, and the first is still there | passed |
+| `calendar` | without a calendar: **blocked** (`no_calendar`). With an event at the same hour and a weekly one: the new event is found and deleted, the weekly one is **unsupported** (`repeats`), and every row is as before | passed |
+| `others` | `pdf-kit` and `image-editor`, each call; `text-to-speech` is **blocked** (`no_engine`) | passed |
+| `asked` | it drives the screen | not executed |
+
+The trap for the contact was tried by itself: a second person of that name, written as Android does it without the correction, became one contact
+with the first. Whoever deleted the one deleted both. That contact also had another id afterwards: on Android an id is good until somebody joins two people.
+
+**By hand**, with the device tool, on the screen:
+
+| What | What came of it | |
+|---|---|---|
+| "Ask for the contacts", and "Don't allow" | `Denied`. Asked again, Android asks a second time, and after the second no it does not ask any more; the app hears `Denied` each time | passed |
+| "Ask for the contacts" and "Ask for the calendar", and "Allow" | `Granted`, both | passed |
+| "Pick a contact" | **unsupported**: the runner does not hand the answer of another activity to a plugin | as written |
+| "Sign in with a passkey", "Ask for a rating" | **failed** (`no_passkey`), **blocked** (`no_play`) | as written |
+
+The screen fell asleep once. The device tool cannot wake it, so that was done with `adb`.
 
 ### Not executed on iOS, for the next time the Simulator is here
 

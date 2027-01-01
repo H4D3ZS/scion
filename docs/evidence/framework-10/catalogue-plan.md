@@ -9,8 +9,8 @@ of two. *verified* takes a phone of each kind, or for an HTTP client the real se
 
 **What the emulator is worth, in this order:**
 
-1. **Five entries at once, with what is written:** `image-editor`, `pdf-kit`, `calendar`, `contacts`, `text-to-speech`. One script does it.
-   `secure-storage` follows with one more section in the example.
+1. **What was written has run** on 1 January: `image-editor`, `pdf-kit` and `calendar` are *ran*. `contacts` waits for one call, `text-to-speech` for an
+   image with a speech engine, and `secure-storage` for one more section in the example.
 2. **Two changes of the runner that open more than any plugin does.** It hears the answer of another activity and does not hand it to a plugin:
    `contacts`, `screen-capture`, `doc-scanner` and most kits for payment, identity and sign-in wait for that. And it is a plain `Activity`, where many
    of those kits want a `ComponentActivity`. A look at the first is worth the time while the emulator is there.
@@ -22,17 +22,13 @@ of two. *verified* takes a phone of each kind, or for an HTTP client the real se
 
 **What the owner alone can decide:** accounts for tests, a Google account on a device, Apple Intelligence on this Mac, and the phones.
 
-## 1. The emulator alone, with what is written today: 6
+## 1. The emulator alone, with what is written today: 2
 
-The image of `versions.env` is enough: no Play, no account, no line of native code. `scripts/android-plugins.sh <serial>` runs the first five in one go.
+The image of `versions.env` is enough: no Play, no account, no line of native code. `image-editor`, `pdf-kit` and `calendar` were here and ran on 1 January.
 
 | Entry | Now | What it takes | Then |
 |---|---|---|---|
-| `image-editor` | ran-ios | the Java half has to run | ran |
-| `pdf-kit` | ran-ios | the Java half has to run, on Android 15 or later for the text of a page | ran |
-| `calendar` | ran-ios | the Java half has to run | ran |
-| `contacts` | ran-ios | the Java half has to run. `pick_contact` is `unsupported` there until the runner hands the answer of another activity to a plugin, so either that comes or the entry says that the call is for iOS | ran, once that is decided |
-| `text-to-speech` | ran-ios | the Java half has to run, on an image with a speech engine. Without one it answers `blocked`, and an image with Google Play is needed | ran |
+| `contacts` | ran-ios | every call ran but one. `pick_contact` is `unsupported` there until the runner hands the answer of another activity to a plugin, so either that comes or the entry says that the call is for iOS | ran, once that is decided |
 | `secure-storage` | partial | a section in `examples/plugin-tour` that sets, reads and deletes. Both hosts have the code, and the store itself passed on the emulator before (`framework-08/android-runtime`), not through this plugin. The iOS half needs a Simulator build that is signed with a keychain entitlement | ran |
 
 ## 2. A Mac or the iOS Simulator, with what is written today: 5
@@ -85,12 +81,13 @@ No account. Each library is a download that has to be locked first (`scion plugi
 | `livekit` | missing | both halves, against its server on this Mac; the emulator has a virtual camera, the Simulator has none | ran-android |
 | `powersync` | missing | both halves, and its service with a database on this Mac: containers, a lot for 8 GB | ran |
 
-## 5. The emulator with Google Play, after a half over Google's services: 9
+## 5. The emulator with Google Play, after a half over Google's services: 10
 
 Another image: about as large as the first, and one more thing to swap. Still no account, except where it says so.
 
 | Entry | Now | What it takes | Then |
 |---|---|---|---|
+| `text-to-speech` | ran-ios | written. The image without Play has no speech engine, and it said so; the one with Play brings Google's | ran |
 | `geofencing` | missing | both halves; the place is moved with `adb emu geo fix` and `simctl location`. Android itself can do this without Google, and then it belongs to the group above | ran |
 | `doc-scanner` | missing | both halves; it opens another activity, see below. The iOS scanner needs a camera, so a phone | ran-android |
 | `speech-to-text` | missing | both halves; the recogniser is Google's app. The Simulator recognises files | ran |
@@ -240,13 +237,16 @@ No device settles these, and none is needed: they are Rust over HTTP, and a test
 | `stream-chat` | partial | app | verified |
 | `sendbird` | partial | app | verified |
 
-## 13. Already ran for every phone they are for: 3
+## 13. Already ran for every phone they are for: 6
 
 A phone is all that is left, and it makes them *verified*.
 
 | Entry | Now | What it takes | Then |
 |---|---|---|---|
 | `device-power` | ran | a phone of each kind | verified |
+| `calendar` | ran | a phone of each kind | verified |
+| `pdf-kit` | ran | a phone of each kind | verified |
+| `image-editor` | ran | a phone of each kind | verified |
 | `vision-ocr` | ran | an iPhone | verified |
 | `apple-mapkit` | ran | an iPhone | verified |
 

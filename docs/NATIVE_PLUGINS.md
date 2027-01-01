@@ -108,7 +108,7 @@ stops it with file and line, and so does a missing tool, by name.
 |---|---|---|
 | `verified` | It ran on a phone of every kind it is for, or against the real service, and the evidence is named. No entry has this yet | adds it |
 | `ran` | Every call of it ran for every phone it is for, on a Mac, the iOS Simulator or the Android emulator, which are named with the evidence | adds it, and says so |
-| `ran-ios`, `ran-android` | The same for that one, and for the other nothing of it has run | adds it, and says so |
+| `ran-ios`, `ran-android` | The same for that one, and not every call of the other half has run, or none | adds it, and says so |
 | `partial` | It is written, and not every call of it has run against the real thing | adds it, and says so |
 | `missing` | The contract is there, and nobody has written the native half: templates are in `adapters/` | adds it, and says what to do |
 | `defective` | The entry itself is wrong | adds it, with each defect |

@@ -751,7 +751,7 @@ pub enum Standing {
     Ran {
         /// Where, with the evidence.
         runs: Vec<Run>,
-        /// The one it is for as well and on which nothing of it ran.
+        /// The one it is for as well, on which not every call of it ran, or none.
         not_on: Option<Phone>,
     },
     /// It is written and works as far as it was tried: an HTTP client against a mock that the same generator
@@ -806,7 +806,7 @@ impl Standing {
                     format!("the {} half on {}{phone} ({})", run.phone.name(), places.join(" and "), run.evidence)
                 };
                 let runs: Vec<String> = runs.iter().map(one).collect();
-                let off = not_on.map(|phone| format!("; on {} nothing of it has run", phone.name())).unwrap_or_default();
+                let off = not_on.map(|phone| format!("; on {} not every call of it has run", phone.name())).unwrap_or_default();
                 format!("ran: {}{off}", runs.join(", "))
             }
             Self::Partial => "partial: it is written and was tried against a generated mock, and not all of it has run against the real thing".to_string(),

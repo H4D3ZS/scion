@@ -365,7 +365,7 @@ fn every_entry_has_a_standing() {
             *defects.entry(defect.key()).or_default() += 1;
         }
     }
-    let expected = [("delegated", 14), ("missing", 78), ("partial", 50), ("ran", 3), ("ran-ios", 5)];
+    let expected = [("delegated", 14), ("missing", 78), ("partial", 50), ("ran", 6), ("ran-ios", 2)];
     assert_eq!(counts, BTreeMap::from(expected));
     assert_eq!(counts.values().sum::<usize>(), 150);
     assert_eq!(defects, BTreeMap::new(), "the 24 entries that were wrong are corrected");
@@ -411,14 +411,14 @@ fn every_entry_has_a_standing() {
     assert!(matches!(&contacts, Standing::Ran { not_on: Some(Phone::Android), .. }), "{contacts:?}");
     assert_eq!(
         contacts.text(),
-        "ran: the iOS half on the iOS Simulator and on no phone (docs/evidence/framework-10/native-adapters.md); on Android nothing of it has run"
+        "ran: the iOS half on the iOS Simulator and on no phone (docs/evidence/framework-10/native-adapters.md); on Android not every call of it has run"
     );
     let power = entry("device-power").standing();
     assert!(matches!(&power, Standing::Ran { not_on: None, .. }), "{power:?}");
     assert_eq!(power.text().matches(" and on no phone").count(), 2, "{}", power.text());
     assert!(contacts.can_be_added());
     let ran: Vec<&str> = catalog().entries().iter().filter(|e| e.standing().key() == "ran").map(|e| e.slug.as_str()).collect();
-    assert_eq!(ran, ["apple-mapkit", "vision-ocr", "device-power"]);
+    assert_eq!(ran, ["apple-mapkit", "image-editor", "pdf-kit", "vision-ocr", "calendar", "device-power"]);
     // The evidence that is named is there.
     for e in catalog().entries() {
         for Run { evidence, .. } in &e.caveats.ran_on {
@@ -465,7 +465,8 @@ fn a_caveat_the_entry_contradicts_is_refused() {
     }
     // What ran on one phone is never written as if it had run on both, and a simulator is no phone.
     let line = "\nran_on = [\"android ";
-    let at = source.find(line).unwrap() + 1;
+    let entry = source.find("slug = \"device-power\"").unwrap();
+    let at = entry + source[entry..].find(line).unwrap() + 1;
     let end = at + source[at..].find('\n').unwrap();
     let with = |text: &str| PluginCatalog::parse(&format!("{}{text}{}", &source[..at], &source[end..])).map_err(|e| e.to_string());
     for (text, why) in [
