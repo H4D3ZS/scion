@@ -62,9 +62,9 @@ refuses until then. No line below was seen on an emulator or a phone: "host test
 | What | Shown by | Tier | Outcome |
 |---|---|---|---|
 | The runner compiles against android-37.0, and `d8` takes it | `javac --release 11`, `d8 --min-api 24`, in a temporary directory | compiled | passed |
-| **Back is for the layer in front of the page**, also one that a tap outside leaves open. `requires_answer()` keeps one open. Which layer that is, and that its own tap comes first, is the work of `417ba06a` and `8ca1b4eb`, which landed first and is better than what this package had: that is not in it any more | `overlay_tests.rs`; the tests of those two | host test | see below |
-| A back gesture that begins, or is given up, closes nothing | `overlay_tests.rs` | host test | see below |
-| Java has no stack of routes: Back is the layer's, then the router's, then ends the activity | `java_keeps_no_routes_of_its_own` | source | see below |
+| **Back is for the layer in front of the page**, also one that a tap outside leaves open. `requires_answer()` keeps one open. Which layer that is, and that its own tap comes first, is the work of `417ba06a` and `8ca1b4eb`, which landed first and is better than what this package had: that is not in it any more | `overlay_tests.rs`; the tests of those two | host test | passed |
+| A back gesture that begins, or is given up, closes nothing | `overlay_tests.rs` | host test | passed |
+| Java has no stack of routes: Back is the layer's, then the router's, then ends the activity | `java_keeps_no_routes_of_its_own` | source | passed |
 | **Every keyboard, content, capital and correction** has its `InputType` and its autofill hint | `entry_tests.rs` | host test | passed |
 | **No secret is corrected, suggested or learnt**, whatever the app asks: by content, by mask, by `.private()`, and once shown | `entry_tests.rs` | host test | passed |
 | Android saves no field's text by itself | `android_saves_no_fields_text_by_itself` | source | passed |
@@ -80,14 +80,14 @@ Faults were planted, one at a time: a handler that closes on any payload, correc
 without `setSaveEnabled(false)`, a recorder left running, players that belong to one host again, and a sound that begins after all were ended.
 Each was found by the test named for it.
 
-**The wider tests**, 2 January, on `e2321c1d`, one job under the lock:
+**The wider tests**, 2 January, on `4966427e`, over the head `d85b0cc7`, one job under the lock. Only documents have changed since:
 
 | What | Outcome |
 |---|---|
-| The lint of `scion-android` for Android, and of `scion-core`, `scion-android` and the plugin for this computer | passed |
-| The tests of `scion-core`, `scion-android`, `scion-layout`, `scion-ui`, `scion-web`, `scion-router` and the plugin; six test files of `scion-cli` | passed |
-| The tests of `scion-plugin` | **failed** there, as `material-expressive` had no entry in the catalogue, and once more on `faffbd5e`, for a count made of the others. On `8cb873e7`: **passed**, and with them the lint of both plugin crates and three test files of `scion-cli` on `faffbd5e` |
-| The whole gate | not executed |
+| The lint of `scion-android` for Android, and of `scion-core`, `scion-android`, `scion-plugin` and the Material plugin for this computer | passed |
+| The tests of those four and of `scion-layout`, `scion-ui`, `scion-web` and `scion-router`; eight test files of `scion-cli` | passed |
+| The Material adapter over the real library | passed |
+| The rest of `scion-cli`'s tests, and the whole gate | not executed |
 
 **What sends `Swipe` on Android**, by reading: `handleBackPress` alone, once Back is committed. From Android 14 on the gesture's start and its
 end without a commit go to the same handler as `Pan`, for the route's screen only. With an overlay open neither is sent.
