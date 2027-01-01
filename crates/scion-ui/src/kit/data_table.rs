@@ -107,6 +107,8 @@ pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[TableColumn], rows: 
                         format!("{title}{arrow}")
                     })
                     .text_style(TextStyle::caption(theme).weight(700))
+                    // The colour of a caption is too light for the band behind the header: 4.39:1, and a text needs 4.5:1.
+                    .text_color(theme.ink_muted)
                     .a11y_role(A11yRole::Button)
                     .flex_grow(column.weight)
                     .min_width(Dimension::Px(0.0))
