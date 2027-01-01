@@ -233,6 +233,10 @@ public final class Harness {
     public static void main(String[] args) throws Exception {
         JobScheduler jobs = Context.SCHEDULER;
         check("too early", ScionJobService.schedule("sync", false, 0) != null);
+        // A host that loads the library in `attachBaseContext` has no application yet, and what it has is enough.
+        Context early = new Context() { @Override public Context getApplicationContext() { return null; } };
+        ScionJobService.attach(early);
+        check("what there is", ScionJobService.app() == early);
 
         ScionJobService service = new ScionJobService();
         service.onCreate();
