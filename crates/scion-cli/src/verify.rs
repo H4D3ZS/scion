@@ -1855,17 +1855,17 @@ fn contrast_of(rt: &Runtime, id: NodeId, node: &UiNode, vp: &Viewport) -> Option
 /// worst there is: once as if the picture were white there, and once as if it were black.
 fn opaque_backgrounds(rt: &Runtime, id: NodeId) -> Vec<u32> {
     let mut cursor = Some(id);
-    let (mut x, mut y) = (0.0, 0.0);
+    // Frames count from the window, all of them.
+    let words = rt.get_node(id).and_then(|node| node.frame).unwrap_or_default();
     // The translucent fills between the words and where the search is, the innermost first.
     let mut veils: Vec<u32> = Vec::new();
-    let size = rt.get_node(id).and_then(|node| node.frame).unwrap_or_default();
     while let Some(node) = cursor.and_then(|current| rt.get_node(current)) {
         let frame = node.frame.unwrap_or_default();
         if let Some(gradient) = node.surface.as_ref().and_then(|surface| surface.gradient.as_ref()) {
             let mut colors = Vec::with_capacity(15);
             for across in [0.0, 0.25, 0.5, 0.75, 1.0] {
                 for down in [0.0, 0.5, 1.0] {
-                    let (px, py) = (x + size.width * across, y + size.height * down);
+                    let (px, py) = (words.x - frame.x + words.width * across, words.y - frame.y + words.height * down);
                     colors.push(gradient.color_at(frame.width, frame.height, px, py));
                 }
             }
@@ -1877,9 +1877,6 @@ fn opaque_backgrounds(rt: &Runtime, id: NodeId) -> Vec<u32> {
         if node.background.color_rgba & 0xFF != 0 {
             veils.push(node.background.color_rgba);
         }
-        x += frame.x;
-        y += frame.y;
-        let words = Frame { x, y, width: size.width, height: size.height };
         if !veils.is_empty() && lies_over_a_picture(rt, node.parent, cursor, words) {
             let through = |picture: u32| veils.iter().rev().fold(picture, |under, veil| scion_ui::theme::Theme::blend_over(*veil, under));
             return vec![through(0xFFFF_FFFF), through(0x0000_00FF)];
@@ -1889,7 +1886,7 @@ fn opaque_backgrounds(rt: &Runtime, id: NodeId) -> Vec<u32> {
     Vec::new()
 }
 
-/// Whether a picture that `parent` drew before its child `id` lies under `words`, which are in the coordinates of `parent`.
+/// Whether a picture that `parent` drew before its child `id` lies under `words`.
 fn lies_over_a_picture(rt: &Runtime, parent: Option<NodeId>, id: Option<NodeId>, words: Frame) -> bool {
     let Some(parent) = parent.and_then(|parent| rt.get_node(parent)) else { return false };
     parent.children.iter().take_while(|child| Some(**child) != id).filter_map(|child| rt.get_node(*child)).any(|child| {
@@ -2842,22 +2839,40 @@ mod harness_slot_tests {
 #[cfg(test)]
 mod contrast_tests {
     use super::*;
-    use scion_core::Gradient;
+    use scion_core::{Align, Dimension, Gradient};
+
+    /// Builds and lays out as a host does, so that the frames are the ones a check gets. Set by hand they once counted from the
+    /// parent in these tests and in the check, and from the window everywhere else.
+    fn laid_out(build: impl FnOnce(&mut scion_core::UiContext<'_>) -> NodeId) -> (Runtime, NodeId) {
+        let mut rt = Runtime::with_viewport(Viewport { width: 300.0, height: 600.0, ..Viewport::default() });
+        let mut words = NodeId::default();
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                // What is asked about never lies at the top of the window.
+                cx.view(|_| {}).height(Dimension::Px(200.0)).flex_shrink(0.0);
+                words = build(cx);
+            });
+        });
+        rt.flush_mutations();
+        let _ = LayoutEngine::new().compute(&mut rt, &mut MockTextMeasurer::new());
+        (rt, words)
+    }
 
     #[test]
     fn text_is_judged_by_the_part_of_a_gradient_behind_it() {
         let behind = |top: u32, y: f32| {
-            let mut rt = Runtime::new();
-            let (mut card, mut label) = (NodeId::default(), NodeId::default());
-            rt.build(|cx| {
-                card = cx
-                    .vstack(|cx| label = cx.text("Total").id())
-                    .background(0xFFFF_FFFF)
-                    .gradient(Gradient::linear(90.0, [top, 0x0000_00FF]))
-                    .id();
+            let (rt, label) = laid_out(|cx| {
+                let mut label = NodeId::default();
+                cx.vstack(|cx| {
+                    cx.view(|_| {}).height(Dimension::Px(y)).flex_shrink(0.0);
+                    label = cx.text("Total").height(Dimension::Px(10.0)).flex_shrink(0.0).id();
+                })
+                .width(Dimension::Px(200.0))
+                .height(Dimension::Px(100.0))
+                .background(0xFFFF_FFFF)
+                .gradient(Gradient::linear(90.0, [top, 0x0000_00FF]));
+                label
             });
-            rt.set_frame(card, Frame { x: 9.0, y: 90.0, width: 200.0, height: 100.0 });
-            rt.set_frame(label, Frame { x: 0.0, y, width: 200.0, height: 10.0 });
             opaque_backgrounds(&rt, label).into_iter().max()
         };
         assert_eq!(behind(0xFFFF_FFFF, 0.0), Some(0xFFFF_FFFF));
@@ -2865,23 +2880,23 @@ mod contrast_tests {
         assert_eq!(behind(0xFFFF_FF00, 0.0), None, "a scrim lies over something unseen");
     }
 
-    /// White words on a page of a light colour, in a box that is filled with `fill` and lies over a picture or beside it.
-    fn words_in_a_box(fill: u32, picture_ends: f32) -> f32 {
-        let mut rt = Runtime::new();
-        let (mut page, mut picture, mut caption, mut label) = Default::default();
-        rt.build(|cx| {
-            page = cx
-                .zstack(|cx| {
-                    picture = cx.image(scion_core::ImageSource::Asset("photo".into())).id();
-                    caption = cx.vstack(|cx| label = cx.text("Kyoto").text_color(0xFFFF_FFFF).id()).background(fill).id();
+    /// White words on a page of a light colour, in a box at the end of a card 200 points high, filled with `fill`. The card shows a
+    /// picture that is `picture` points high.
+    fn words_in_a_box(fill: u32, picture: f32) -> f32 {
+        let (rt, label) = laid_out(|cx| {
+            let mut label = NodeId::default();
+            cx.zstack(|cx| {
+                cx.image(scion_core::ImageSource::Asset("photo".into())).width(Dimension::Percent(100.0)).height(Dimension::Px(picture));
+                cx.zstack(|cx| {
+                    cx.vstack(|cx| label = cx.text("Kyoto").text_color(0xFFFF_FFFF).id()).background(fill).width(Dimension::Percent(100.0));
                 })
-                .background(0xF9F6_F2FF)
-                .id();
+                .align_self(Align::End);
+            })
+            .height(Dimension::Px(200.0))
+            .flex_shrink(0.0)
+            .background(0xF9F6_F2FF);
+            label
         });
-        rt.set_frame(page, Frame { x: 0.0, y: 0.0, width: 300.0, height: 200.0 });
-        rt.set_frame(picture, Frame { x: 0.0, y: 0.0, width: 300.0, height: picture_ends });
-        rt.set_frame(caption, Frame { x: 0.0, y: 120.0, width: 300.0, height: 80.0 });
-        rt.set_frame(label, Frame { x: 16.0, y: 10.0, width: 200.0, height: 24.0 });
         let node = rt.get_node(label).expect("the words");
         contrast_of(&rt, label, node, &Viewport::default()).flatten().expect("a judgement").ratio
     }
@@ -2896,7 +2911,7 @@ mod contrast_tests {
     #[test]
     fn a_veil_with_no_picture_under_it_is_judged_by_what_is_opaque_behind_it() {
         // Its own tint does not count there. That is stricter than what is seen for this one, and it can be milder for another.
-        let beside = words_in_a_box(0x0000_00B3, 100.0);
+        let beside = words_in_a_box(0x0000_00B3, 60.0);
         assert!(beside < 1.2, "the picture ends above the words: {beside}");
     }
 }
