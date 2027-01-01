@@ -18,6 +18,31 @@ name=$1; shift
 . "$here/env.sh"
 dir=$SCION_GATE_HOME; log=$dir/logs/$name.log; mkdir -p "$dir/logs"
 [ -x "$dir/bin/scion-guard" ] || { echo "no storage guard in $dir/bin: run scripts/gate/setup.sh once"; exit 2; }
+
+# A job that cannot start should say so in its first second and not after an hour in the queue. A workstream lost its
+# slot on 2 January to a script without its execute bit: the job took the lock, exited 127 a second later, and the only
+# sign was a log of one line. Checked here, before a ticket is drawn. An interpreter named first is followed to its
+# script, because `bash something.sh` is how most of these jobs are written.
+starts=$1; read_only=
+case $starts in
+  # An interpreter reads its script, so the script needs no execute bit — only to be there and readable. An option
+  # after it, as in `bash -c '...'`, means there is no script to look for and the interpreter itself is the command;
+  # the selftest caught that this check refused every `bash -c` job before it was ever deployed.
+  bash|sh|zsh|python3|python|perl|ruby|node)
+    case ${2:-} in
+      -*|'') ;;
+      *) starts=$2; read_only=1 ;;
+    esac ;;
+esac
+case $starts in
+  */*|.*)
+    if [ -n "$read_only" ]; then
+      [ -r "$starts" ] || { echo "cannot start: $starts is not there, or cannot be read"; exit 2; }
+    else
+      [ -x "$starts" ] || { echo "cannot start: $starts is not there, or has no execute bit"; exit 2; }
+    fi ;;
+  *) command -v "$starts" >/dev/null || { echo "cannot start: $starts is not a command on this machine"; exit 2; } ;;
+esac
 gave_way=99
 if [ "${SCION_GATE_HELD:-}" != 1 ]; then
   if [ -x /usr/bin/lockf ]; then lock=(/usr/bin/lockf -k -s -t 10)  # macOS

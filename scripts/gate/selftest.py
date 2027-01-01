@@ -152,6 +152,27 @@ def detached():
         shutil.rmtree(h, ignore_errors=True)
 
 
+def cannot_start():
+    """A job whose command cannot be started is refused before it draws a ticket, rather than taking the lock and exiting 127 a
+    second later. A workstream lost its slot on 2 January to a script without its execute bit. An interpreter named first only
+    reads its script, so there the file needs to be readable and not executable."""
+    h = home(False)
+    try:
+        script = h / "j.sh"
+        script.write_text("#!/bin/bash\necho hi\n")  # deliberately without the execute bit
+        def run(*command):
+            done = subprocess.run([str(h / "checkout/scripts/gate/run.sh"), "try", *command], cwd=h, env=env(h),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+            return done.returncode, done.stdout
+        direct = run(str(script))
+        missing = run("bash", str(h / "absent.sh"))
+        nocmd = run("notacommand-xyz")
+        script.chmod(0o755)
+        return direct, missing, nocmd
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def spaced():
     """One sample from space.sh, and the look it takes when the room falls. The hard part is naming the job that holds the lock:
     it comes from the process tree, because a job in the middle of a compile writes nothing for minutes, and two earlier versions
@@ -441,6 +462,12 @@ def main():
     judge(len(wrote) == 1 and wrote[0][1] == "scion-test/debug/build/pkg-stale/out" and "T" in wrote[0][0]
           and "pkg-fresh" not in names, "it writes each build unit it took, with the time, to a file a later job can read",
           f"the file of removed units says {names!r}, expected one line for pkg-stale and none for pkg-fresh")
+
+    direct, missing, nocmd = cannot_start()
+    judge(direct[0] == 2 and "execute bit" in direct[1] and missing[0] == 2 and "cannot be read" in missing[1]
+          and nocmd[0] == 2 and "not a command" in nocmd[1],
+          "a job whose command cannot be started is refused at once, and says which of the three reasons it is",
+          f"the three refusals were {direct!r}, {missing!r}, {nocmd!r}")
 
     told, wrote_pid, was_alive, went = detached()[:4]
     judge(wrote_pid and was_alive and went and "pid " in told,
