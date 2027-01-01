@@ -108,6 +108,10 @@ step python3 scripts/run-tests.py --min 1 -- -p store-paywall --test catalyst --
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-play-billing --test jvm -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-fcm --test jvm -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-revenuecat --test compiles -- --ignored
+# The Material adapter we ship, compiled over Google's library. It was the one vendor-library test this gate did not
+# name, and its own test is `#[ignore]`d, so nothing ran it: the gate would have stayed green if that adapter had stopped
+# compiling. Ten archives, 6 MB together, each held to its SHA-256; about half a minute.
+step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-material-expressive --test jvm -- --ignored
 part  # What a release costs, upstream Cargo, the benchmarks and the advisories.
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture
 # Added 2026-12-30: what each kind of motion costs. Only a release build is held to the frame budget.
