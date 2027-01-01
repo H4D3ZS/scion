@@ -199,7 +199,7 @@ The API digest changes with any public declaration.
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 787 | `d7f50cdb266e` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 503 | `74735efd416a` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 505 | `5667cf9ef9a2` |
 | `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 108 | `d35e1ec320f5` |
 | `scion-framework` | # Scion, batteries included | 2 | `070a0e494780` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
@@ -210,7 +210,7 @@ The API digest changes with any public declaration.
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 87 | `553a1f57ac3b` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
-| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 384 | `712e24793498` |
+| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 384 | `fb4883fc3966` |
 | `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 60 | `be1b604d6c85` |
 | `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
 | `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
@@ -285,6 +285,7 @@ The API digest changes with any public declaration.
 | SCION032 | In a project with `[sdlc]` in `scion.toml`, no record of `docs/sdlc/` claims more than there is behind it |
 | SCION033 | In such a project, every signature is one of a listed approver and for the text as it is now |
 | SCION034 | An app with a gate or a sign-in calls `signed_out()` somewhere, so that the next person finds nothing of the last one |
+| SCION035 | A handler for what a phone starts the app for with no screen is registered before a screen is built, on both phones |
 
 ## Plugins
 
