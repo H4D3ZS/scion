@@ -44,7 +44,7 @@ New: `UiContext::{restores, restores_as, persist_store}`, `NodeBuilder::private`
 |---|---|---|
 | headless | Finance ended after each of 24 steps, Travel after each of 9, each step in the app that was brought back after the one before. Every visible text, switch and choice compared | passed |
 | headless | Behind the lock: a half-filled form waits over two ends of the process, and no digit of the passcode is in what was saved | passed |
-| headless | The queue in every order of up to five events: an edit, an answer, a lost answer, killed before saving, offline, killed, another writer, a refresh asked for and answered late | passed |
+| headless | The queue in every order of up to five events, as it was on 31 December ([since then](#a-claim-that-nothing-held-any-more)): an edit, an answer, a lost answer, killed before saving, offline, killed, another writer, a refresh asked for and answered late | passed |
 | headless | Documents and databases of every earlier version; a process that ended after the first write | passed |
 | simulator, iPhone 17 Pro, iOS 26.3 | Finance: home, `simctl terminate`, open again, at 20 points of a workflow: tabs, a scrolled list, the filter form with chips, a period and texts, the filtered list, a form with a wrong amount, a switch and a note, the saved transaction, an open sheet, goals, a goal in one tab with a sheet left open in another. A new process each time; the controls and texts of the accessibility tree compared, without passing messages, focus and keyboard | passed |
 | simulator | Closed by the user in the app switcher: it opens on its first screen, with its data | passed |
@@ -295,7 +295,7 @@ field, the list cannot be read, the screen shows an empty one, and the next save
 somebody who did everything as we said. By reading, not run.
 - The recipe, the guide and the changelog are corrected, and public since `51d053b2`. Its code compiles: 24 of 24 recipes of the guide ran as tests in `so3-14`.
 - `KvStore` is to put a value it could not read aside before it writes over it, which protects an app that copied the recipe and only updates. At
-  most one for each key, the write fails where the value cannot be put aside, and the guide says how to get at it. *Not written yet.*
+  most one for each key, the write fails where the value cannot be put aside, and the guide says how to get at it. See [below](#after-it-was-public-1-and-2-january).
 - There is no rule in `scion check`: a theme that is read with a default looks the same and is right, so it would raise false alarms.
 - `benchmarks/agentic/tasks/todo-persist/reference` and five variants of `field-journal` carry the old line. Results were graded against them, so they
   stay as they are while they are a baseline, and have to be corrected before anybody takes them for an example.
@@ -303,7 +303,8 @@ somebody who did everything as we said. By reading, not run.
 **Open: going dark with `cx.keyed`.** It costs about 2.6 µs for each kept value of a row, by the estimate of who measured it: 19 % more than before the
 repair at 8,000 rows, 59 % at 1,000. The three corrections changed nothing there. From 4,000 to
 8,000 rows building grows 3.1 times and going dark 3.6 times, where twice would be the share of the rows: something still goes through many for each
-row. Leaving the screen is the other place to look. No correction yet.
+row. Leaving the screen is the other place to look. **Answered since, and most of it was not what these numbers seemed to say**: see
+[below](#what-going-dark-really-costs).
 
 **What was decided with this.** A PIN in the wrong field, a secret on the disk and the data of one person with the next are faults of security; 20 ms at 8,000 rows
 and 3 ms at 2,000 are a cost. The repair lands with the cost of `cx.keyed`. It was not to land with that of the plain loop, which is how most first
@@ -342,9 +343,9 @@ The hosts install `Person` at their start as well, which another workstream adds
 |---|---|---|
 | The screens, in a process without a screen (C6) | both | corrected, headless |
 | The pictures that were loaded, in an app with a screen, and the cookies (C7) | iOS | corrected; *compiled for iOS; not executed on a device, the reason being the swap* |
-| The same pictures | Android | **open**: written, and comes with the runner that is built from it. It keeps no cookies |
-| The pictures, in a process without a screen | iOS | **open** |
-| The same | Android | **open** |
+| The same pictures | Android | corrected with `fbf7f1ed`, with the runner that has it; *not executed on a device*. It keeps no cookies |
+| The pictures, in a process without a screen | iOS | corrected, by what every start of a process does now; *not executed on a device* |
+| The same | Android | corrected with `fbf7f1ed`; *not executed on a device* |
 
 **Three checks of the reading that ask for what cannot be.** They are not in the suite; they lie with the reading, each with its reason.
 
@@ -459,3 +460,139 @@ with itself, by reading. A write through an old handle, and a read that may answ
 
 No result that was called green had a red step. What was too wide was a sentence: "the tests of both labs" for one file of each.
 
+## After it was public, 1 and 2 January
+
+The repair is public as fourteen commits that end with `860315bd`. Each of the twelve with code was green by itself, with the lints and tests of the landing
+(`so3-h1` to `so3-h5`).
+
+### What a sign-out takes along now
+
+| What stayed for the next person | Commit | Held by | Not shown |
+|---|---|---|---|
+| What a sign-out without a screen could not clear | `c6362091` is the half of the core. **The half that calls it is push's and waits**, so nothing uses it yet | the tests of the core | a phone |
+| The pictures that were loaded, on Android | `fbf7f1ed` | the runner's Java on a desktop JVM, three planted faults | a phone |
+| Photos, videos and copies of documents from the camera and the pickers | `afb695e0` | eight tests with stand-ins, seven planted faults, one test that ties the names in the Java to the rule | **any line of the three iOS files: they are only compiled, and nobody has reviewed them** |
+| A sound that plays, and a recording | `b146b75f` | three tests with a stand-in, four planted faults | that Rust ends the sounds on Android: a test reads that the method is there |
+| Pictures that the plugin `image-editor` made | `2ecccfc8` | the rule: tests of Rust, headless. The Swift half ran on a Mac under Catalyst: of 40 calls that were to be stopped 3 were done first and left their file, as they should, 1 never began, and 36 were stopped while they ran and left none. The adapter of before was found to write elsewhere | the Java half is only compiled; a phone. `so3-37` ran on files that were not committed and printed no digest of them, so its log cannot prove that they are the ones of the commit |
+| The events that wait in the offline queue of seven analytics plugins | "a sign-out empties the offline queue of an analytics plugin" | five tests, headless, the first of their own for that queue; eight planted faults | a phone. **Not covered:** a process that never makes the client, such as one that a push has started, and an event that is posted after the sign-out |
+
+- **The iOS half was promised a review and did not get one.** Who was to give it was gone by then. Four questions for a reader are with the next reading. The one that
+  matters most: a recording that ends with an error is deleted, and iOS can leave a usable video with one.
+- **What a sign-out cannot know stays**: what was picked on iOS with an earlier version, pictures of `image-editor` that are there already, and whatever a plugin of somebody
+  else writes elsewhere. The changelog and the guide say so.
+- A handle that could stop a sound lies in the app that ends with the sign-out. So it was never a question of who should decide: nobody else could.
+- Defects seen on the way that are not of this workstream: a camera that runs on after its screen was left (iOS, **nobody has it**).
+
+### When the app is built again
+
+The app is built again over its own state when the phone goes dark, for another text size, on a new day, in another region, and when a host asks for it. It is one path, and it is
+not told why it runs. Three defects met there. All three were public. They came to light once tests were pointed at the rebuild; the crash was found by one that looked for a lost date.
+
+| What happened | Public since | Shown broken | Shown mended |
+|---|---|---|---|
+| The draft beside a component was gone, if there was one more or one fewer of the component by then and it had been used | `b6869e88`, 1 January 06:44 | `06099db9` mends it. `so3-38` and `so3-45` in the dark; `so3-49` through four ways: 32 of 32 | `so3-45`, `so3-48`, `so3-49`: eleven components, four ways, both directions |
+| **The app ended**, if its builder or an effect called `update()` on a restored value that nobody had changed | `b6869e88` | `c9ce7ba5` mends it. `so3-46`, seen once: Finance, open at midnight, a debug build. `so3-48` again with the code of before, and in a test of the core | `so3-48` |
+| **A number became another one** in another region: "1.800" was 1.8 and is 1,800 | `87adfb37`, 1 January 03:17 | `695e6ac4` mends it. `so3-48` measured it; `so3-50` with the text kept as before | `so3-50`: five regions in the core, two in the app, in the running app and after a restart |
+
+- **They share the moment and not the cause.** The draft went by the rule that counts the signals of a line. The crash came from one value that was held in two places. The number
+  was kept as a text and read by other rules.
+- **How far the crash reached is not known.** It takes an app that calls `update()` while it is built. A search of the text of the framework's own components found none that does; each
+  of the two labs has one place. That a release build ends there follows from `panic = "abort"`. Nobody has watched it.
+- **Why no test had seen it:** one walks Finance through the dark after every step and is green, because Finance counts up only on a new day.
+- **Remains:** an app that reads a plain text as a number and does not say so has it as before. `Field::for_number` and `restores_number` are how it says so. A day that starts
+  from `today()` needs `restores_over`, or the form starts afresh at midnight; `so3-49` holds both.
+- **Not tried:** what a host asks for itself with `restyle()`, a phone, and when an app that is suspended is really built again.
+- A page of the guide had promised that what is typed stays, without that exception. The first correction recommended `restores_over` for an amount, which would have
+  kept the text and changed the number. It was public for less than two minutes, 04:13:12 to 04:14:44, and is withdrawn.
+
+### What going dark really costs
+
+The figures above for `cx.keyed` were measured in a build with the developer tools, which no shipped app has. Somebody else measured, with a count of
+processor instructions for each step; their results are in `benchmarks/perf/results/host-m1-rows-counted-ships.txt`.
+
+- **Most of it was a loop of hot reload.** For each row that is kept it looked at every signal of the app so far: 32 million looks at 8,000 rows. **This record had that very line in the table above,
+  `hot/mod.rs:213`, "found by reading, cost not measured", and nobody put the two together**, because the benchmark was not known to have the tools in it.
+- It was found by a number: a step between two commits was 32.1 million instructions, and 8,000 times 8,000 by two is 32.0 million. The step itself was no line of
+  anybody: the compiler had made that loop one instruction longer.
+- **Two guesses before that were wrong**, and were withdrawn: that a small function was no longer inlined, and that one more field had changed the layout.
+- In an app as it ships the repair costs 29 % more instructions at 1,000 rows, and saves 45 % at 8,000.
+- The same table showed two more loops, in shipped code. One came with this repair (`SignalStore::bound`), one is older (`FrameResolver::attach`, both phones). `so3-32` is green with
+  both gone.
+- **What the two save**, `ccb67b6f` against `c510c19b`, counted by the workstream for performance in `mp-count-3`, eight processes for each, the lowest count, as an app ships. In
+  millions of instructions, `cx.keyed` and plain:
+
+  | Rows | building | first frame | going dark |
+  |---|---|---|---|
+  | 1,000 | 18.9 to 16.0, 12.5 to 9.6 | 56.6 to 53.1, the same | 27.8 to 25.0, 17.6 to 14.8 |
+  | 8,000 | 349.2 to 130.6, 298.3 to 79.7 | 661.9 to 438.1, 661.6 to 437.4 | 403.1 to 185.2, 322.2 to 104.4 |
+
+  Leaving does not change. **It means leaving the app**, when all that is open is written down, with every row still there. Closing a screen with many rows is counted nowhere.
+  This workstream had read it as that until 2 January. Turned round, the tool finds the loops again, and it raises no alarm about a commit that is held to itself. The ranges for 8,000 rows had been written down before
+  anything was counted, and each figure lies in its range. Instructions and not time, headless, no native view. 4,000 rows were not counted again.
+- **How to see such a loop without knowing where it is:** count for each row at 1,000 and at 8,000 rows. If the second number is larger, something walks.
+
+### Planted faults on the tip
+
+All 37 were planted again on `860315bd`, because those of before stood for other commits. All 37 were found, each by a test with a name. What came after that commit
+has its own faults, in the table of jobs.
+
+| Part | Planted | Found by a test with a name | Other |
+|---|---|---|---|
+| `so3-f1` | 14 | 14 | 0 |
+| `so3-f2` | 14 | 14 | 0 |
+| `so3-f3` | 9 | 9 | 0 |
+
+### Jobs
+
+| Job | On | Result |
+|---|---|---|
+| `so3-24` | storage that says when it does not know | red: one caller of `KvStore::contains` was not known, after it had been said that all are. 36 tests passed; what came after did not run |
+| `so3-26` | `finish_sign_out`, pictures on Android | all 0, 4 planted faults found |
+| `so3-27` | taken files | red: one lint, for an app with nothing but sound. Six planted faults found |
+| `so3-28` | plugins without a screen | red: a test did not compile. Nothing of Android was compiled |
+| `so3-29` | taken files | **did not run**: its script could not be started |
+| `so3-30` | taken files | red by two generated documents; all about the code 0, 7 planted faults found |
+| `so3-31` | components, and a sheet | red: a test found a fault in a commit of another workstream that was not public yet, and which had been read and passed here |
+| `so3-32` | three loops | all 0; 1,233 passed, 7 ignored, 2 planted faults found |
+| `so3-35` | taken files as they were handed in | all 0; 178 passed, 1 ignored |
+| `so3-36` | taken files and sounds | all 0; 438 results, some files twice, 4 ignored; 4 planted faults found. It covers the two commits together |
+| `so3-33` | the first whole run of the loops | 855 passed; red by a recipe of the guide that no longer compiled, which was not of this workstream |
+| `so3-34` | plugins without a screen | red: two lists of the calls that Java may make were not known to whoever changed them. 392 passed |
+| `so3-37` | pictures of `image-editor` | 650 passed; two reds that were not of this workstream |
+| `so3-38` | components and a sheet | 706 passed; the draft is shown to be lost in public code |
+| `so3-39` | three loops, as handed in | all 0; 1,704 passed |
+| `so3-42` | plugins without a screen | all 0; 488 passed |
+| `so3-44` | pictures of `image-editor`, on `faac845a` | red: a count of 98 that the head said as 97, repaired there since. 573 passed, three lints green |
+| `so3-45` | components, 04:15 to 04:19 | all 0; 730 passed, 6 ignored |
+| `so3-46` | the other ways to be built again | red: a test that did not compile, **and the crash** |
+| `so3-47` | the red step of `so3-44` again | all 0; 167 passed, 4 ignored |
+| `so3-48` | the crash, 04:25 to 04:34 | all 0; found with the code of before by both tests |
+| `so3-49` | four ways, as tests | all 0; 32 of 32 |
+| `so3-50` | numbers, 04:51 to 04:59 | all 0; 1,127 passed, 6 ignored, 4 planted faults found |
+| `so3-41` | storage that says when it does not know, as handed in, and the longer walk; 06:18 to 06:22 | all 0; 787 passed, 12 ignored |
+| `so3-43` | the queue of the analytics plugins, 06:27 to 06:29 | all 0; 8 planted faults found |
+| `so3-51` | the same where it lands, 07:47 to 07:50 | all 0; 205 passed, 2 ignored |
+
+Passed is the raw sum of a log. A suite that ran twice in a job is in it twice.
+
+**Scripts that did harm or nothing.** One that plants faults wrote one source file over another as it ended, because a fault that was passed over had left its
+file name behind. It was seen because the next script looks whether the checkout is clean; no result was touched. Two scripts had no permission to run, and one of them
+cost its place in the queue. What starts jobs refuses such a one at once now.
+
+### A claim that nothing held any more
+
+"Every order of up to five events" was true on 31 December, when the longer walk of up to seven ran as well (`so-8`). Then the queue was changed twice, by this workstream, with more kinds
+of events, and both walks were made shorter: four in the ordinary test, five in the one that is ignored by default. **Nothing ran the second one from then on**: no job named it, neither did the gate,
+and "ignored" in a total reads like nothing at all. Another workstream asked, after it had found the same on itself. The test also asked for no number of orders, so a walk that
+ends early would have been green. It asks for at least 200,000 now. It ran again in `so3-41`, on the
+queue as it is: **333,219 orders of up to five events, in 37.9 seconds, and none loses or repeats a change.** Six and seven have not run since 31 December.
+
+### Open on 2 January
+
+- **Nothing of this section ran on a phone.** Asked for, and waiting for a turn on an emulator: the pictures after a sign-out, an activity that is closed on purpose, the points at
+  which state is written down, and the sounds.
+- **A row is about 300 bytes larger than before the restoration work**, also one that is open. Found by the workstream for performance, with its own test. By size alone most of it is what a
+  row keeps for the case that it is built again, and it can be made when it is needed. Not done.
+- Closing a screen with many rows is measured nowhere.
+- The sheet that could be left open and out of sight is mended by another workstream. The test for it from this side waits for that commit.
+- A camera on iOS that runs on after its screen was left: nobody has it.
