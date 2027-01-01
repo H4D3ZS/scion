@@ -29,3 +29,21 @@ archive by Xcode, which had refused one until then.
 
 **The gate on the merged work.** `bef61bf4` (31 December, 01:24): 87 of 87 steps, 2,988 tests. `82d01505` (07:16), with purchases, plugins, notifications and restoration: 90 of 92 steps. A map said nothing because the display of the Mac was off, and a test on a JVM stopped a call that it had never begun. Both were corrected and
 repeated on `0d8c80ad`, where they passed; the whole gate has not run on that commit. **The content of `43c0aaed` (31 December, 10:03): 97 of 97 steps, 3,196 tests of the workspace, and 803 pictures of both apps in UIKit without a finding that blocks.**
+
+**What "independent reading" means in this round, and what it does not.** Six readings are published here with
+the word in their title (`commerce-review.md`, `native-adapters-review.md` and its second, third and fourth,
+`native-ios-review.md`), and a seventh, of purchases, has not landed yet. Only that seventh says what its
+reader had read before the code, with the times: a working note kept outside the repository, read before any
+source was opened, which already carried the two earlier rounds of findings, the ownership rule and how the
+restore fault had been found; then the author's own list of planted faults; then this page. Its probes for the
+first five findings were on disk before it opened this page, but not before the working note. It corrected its
+own claim on being asked, and the corrected version is the one that counts.
+
+For the other six the question was never put, so the provenance of their conclusions is **not executed**, not
+passed. The word in a title describes the task that was commissioned; on its own it is not a finding about the
+reader, and nothing here should be read as one. What each of those six found still stands on the file and line
+it names, and on the test or the run beside it — that part does not depend on what the reader knew first.
+
+From here on, every reading is asked for its sources with the times it opened them, including anything kept
+outside the repository, and the answer is published with the reading. A reading that cannot say is recorded as
+not having said.
