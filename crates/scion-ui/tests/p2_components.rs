@@ -346,56 +346,185 @@ fn a_sheet_that_rests_low_is_closed_by_a_short_drag() {
     assert!(!drag(150.0), "a short drag does");
 }
 
-/// A sheet that a flick had closed was open again and out of sight: the engine had brought it to its lower height meanwhile. So was
-/// one that was closed there by its button.
-#[test]
-fn a_sheet_opens_where_it_opened_first() {
-    use scion_core::{MotionHost, PanPhase, PanSample};
-    for (dy, speed, closes_it) in [(150.0, 1_875.0, true), (400.0, 0.0, true), (200.0, 0.0, false)] {
-        let _ = scion_core::drain_requests();
-        let mut rt = Runtime::with_viewport(Viewport { width: 392.0, height: 850.0, ..Viewport::default() });
-        let visible = rt.build(|cx| {
-            let visible = cx.use_state(true);
+/// A sheet on a phone, with what brings it to rest.
+struct Sheet {
+    rt: Runtime,
+    motion: scion_core::MotionHost,
+    visible: Signal<bool>,
+}
+
+impl Sheet {
+    fn build(rt: &mut Runtime, is_open: bool) -> Signal<bool> {
+        rt.build(|cx| {
+            let visible = cx.use_state(is_open);
             BottomSheet::new(Theme::light()).detents(vec![0.6, 0.92]).mount(cx, visible, |cx| {
                 cx.text("Sheet body");
             });
             visible
-        });
-        let mut motion = MotionHost::new();
-        let play = |rt: &mut Runtime, motion: &mut MotionHost, ms: u64| {
-            for _ in 0..ms / 16 {
-                let mut ops = rt.flush_mutations();
-                motion.observe(&mut ops);
-                motion.advance(rt, 16);
-            }
-        };
-        play(&mut rt, &mut motion, 1_000);
-        let sheet = rt.nodes().find(|(_, n)| n.tag.as_deref() == Some(SHEET_CONTENT_TAG)).unwrap().0;
-        let pan = rt.get_node(sheet).unwrap().event_handlers[&EventKind::Pan];
-        let down = |motion: &MotionHost| motion.engine().pose(sheet).map_or(0.0, |pose| pose.translate_y);
-        let drag = |rt: &mut Runtime, motion: &mut MotionHost, dy: f32, speed: f32| {
-            for (phase, ty, vy, event) in [
-                (PanPhase::Began, 0.0, 0.0, PanEvent::Began),
-                (PanPhase::Changed, dy, 0.0, PanEvent::Changed { dx: 0.0, dy, vx: 0.0, vy: 0.0 }),
-                (PanPhase::Ended, dy, speed, PanEvent::Ended { vx: 0.0, vy: speed }),
-            ] {
-                motion.push_pan_sample(PanSample { node: sheet, phase, tx: 0.0, ty, vx: 0.0, vy });
-                play(rt, motion, 16);
-                rt.dispatch_event(pan, EventPayload::Pan(event));
-            }
-            play(rt, motion, 2_000);
-        };
-        drag(&mut rt, &mut motion, dy, speed);
-        assert_eq!(!rt.enter(|| visible.get_untracked()), closes_it, "{dy} points at {speed}");
-        assert!(down(&motion) > 200.0, "the engine has it at its lower height, or this shows nothing: {}", down(&motion));
-        rt.enter(|| visible.set(false));
-        play(&mut rt, &mut motion, 1_000);
-        rt.enter(|| visible.set(true));
-        play(&mut rt, &mut motion, 1_000);
-        assert!(down(&motion).abs() < 0.5, "after {dy} points at {speed} it is open, {} points below its place", down(&motion));
-        drag(&mut rt, &mut motion, 40.0, 0.0);
-        assert!(rt.enter(|| visible.get_untracked()) && down(&motion).abs() < 0.5, "and a touch leaves it there");
+        })
     }
+
+    /// With what the process before this one left, if there was one.
+    fn new(is_open: bool, left: Option<&scion_core::StateSnapshot>) -> Self {
+        let _ = scion_core::drain_requests();
+        let mut rt = Runtime::with_viewport(Viewport { width: 392.0, height: 850.0, ..Viewport::default() });
+        if let Some(left) = left {
+            rt.restore_state(left);
+        }
+        let visible = Self::build(&mut rt, is_open);
+        let mut sheet = Self { rt, motion: scion_core::MotionHost::new(), visible };
+        sheet.play(1_000);
+        sheet
+    }
+
+    /// A host keeps its views, and what the engine did to them, where the new tree is the same. Where it is not, both start again.
+    fn goes_dark(&mut self, keeps_its_views: bool) {
+        self.rt.set_viewport(Viewport { dark_mode: true, ..self.rt.viewport() });
+        let mut dark = self.rt.successor();
+        self.visible = Self::build(&mut dark, true);
+        if keeps_its_views {
+            assert!(dark.adopt_mounted_from(&self.rt), "in the views that are there");
+        } else {
+            self.motion = scion_core::MotionHost::new();
+        }
+        self.rt = dark;
+        self.play(1_000);
+    }
+
+    fn play(&mut self, ms: u64) {
+        for _ in 0..ms / 16 {
+            let mut ops = self.rt.flush_mutations();
+            self.motion.observe(&mut ops);
+            self.motion.advance(&mut self.rt, 16);
+        }
+    }
+
+    fn id(&self) -> scion_core::NodeId {
+        self.rt.nodes().find(|(_, n)| n.tag.as_deref() == Some(SHEET_CONTENT_TAG)).unwrap().0
+    }
+
+    /// How far below its place it is drawn.
+    fn down(&self) -> f32 {
+        self.motion.engine().pose(self.id()).map_or(0.0, |pose| pose.translate_y)
+    }
+
+    fn is_open(&self) -> bool {
+        self.rt.enter(|| self.visible.get_untracked())
+    }
+
+    fn set_open(&mut self, is_open: bool) {
+        self.rt.enter(|| self.visible.set(is_open));
+        self.play(1_000);
+    }
+
+    fn drag(&mut self, dy: f32, speed: f32) {
+        use scion_core::{PanPhase, PanSample};
+        let node = self.id();
+        let pan = self.rt.get_node(node).unwrap().event_handlers[&EventKind::Pan];
+        for (phase, ty, vy, event) in [
+            (PanPhase::Began, 0.0, 0.0, PanEvent::Began),
+            (PanPhase::Changed, dy, 0.0, PanEvent::Changed { dx: 0.0, dy, vx: 0.0, vy: 0.0 }),
+            (PanPhase::Ended, dy, speed, PanEvent::Ended { vx: 0.0, vy: speed }),
+        ] {
+            self.motion.push_pan_sample(PanSample { node, phase, tx: 0.0, ty, vx: 0.0, vy });
+            self.play(16);
+            self.rt.dispatch_event(pan, EventPayload::Pan(event));
+        }
+        self.play(2_000);
+    }
+
+    /// Closes it, if it is open, opens it again, and looks where it is.
+    fn opens_in_its_place(&mut self, after: &str) {
+        assert!(self.down() > 200.0, "{after}: the engine has it at its lower height, or this shows nothing: {}", self.down());
+        self.set_open(false);
+        self.set_open(true);
+        assert!(self.down().abs() < 0.5, "{after}: it is open, {} points below its place", self.down());
+        self.drag(40.0, 0.0);
+        assert!(self.is_open() && self.down().abs() < 0.5, "{after}: a touch leaves it there");
+    }
+}
+
+/// A sheet that a flick had closed was open again and out of sight: the engine had brought it to its lower height meanwhile. So was
+/// one that was closed there by its button.
+#[test]
+fn a_sheet_opens_where_it_opened_first() {
+    for (after, dy, speed, closes_it) in [("a flick", 150.0, 1_875.0, true), ("a long drag", 400.0, 0.0, true), ("a short drag", 200.0, 0.0, false)] {
+        let mut sheet = Sheet::new(true, None);
+        sheet.drag(dy, speed);
+        assert_eq!(!sheet.is_open(), closes_it, "{after}");
+        sheet.opens_in_its_place(after);
+    }
+}
+
+const VIEWS: [(&str, bool); 2] = [("the views are kept", true), ("the views are new", false)];
+
+/// Everything in the app is built again, and the sheet is where a person left it.
+#[test]
+fn a_sheet_that_rests_low_stays_there_when_the_phone_goes_dark() {
+    for (views, keeps_its_views) in VIEWS {
+        let mut sheet = Sheet::new(true, None);
+        sheet.drag(200.0, 0.0);
+        let low = sheet.down();
+        sheet.goes_dark(keeps_its_views);
+        assert!(sheet.is_open() && (sheet.down() - low).abs() < 0.5, "{views}: it stays open, and where it was: {} and not {low}", sheet.down());
+    }
+}
+
+/// What is remembered of it and what the engine has are the same: it closes 382 points below its place, wherever it is taken hold of.
+#[test]
+fn a_drag_in_the_dark_is_counted_from_where_the_sheet_is() {
+    for (views, keeps_its_views) in VIEWS {
+        for dy in [90.0, 130.0, 150.0] {
+            let mut sheet = Sheet::new(true, None);
+            sheet.drag(200.0, 0.0);
+            sheet.goes_dark(keeps_its_views);
+            let from = sheet.down();
+            sheet.drag(dy, 0.0);
+            let closes = from + dy > 382.0;
+            assert_eq!(!sheet.is_open(), closes, "{views}: {dy} points from {from} on, and it is closed: {}", !sheet.is_open());
+        }
+    }
+}
+
+/// Nobody touches it in between: that would have it remembered again.
+#[test]
+fn a_sheet_that_rested_low_when_the_phone_went_dark_opens_where_it_opened_first() {
+    for (views, keeps_its_views) in VIEWS {
+        let mut sheet = Sheet::new(true, None);
+        sheet.drag(200.0, 0.0);
+        sheet.goes_dark(keeps_its_views);
+        sheet.set_open(false);
+        sheet.set_open(true);
+        assert!(sheet.down().abs() < 0.5, "{views}: it is open, {} points below its place", sheet.down());
+    }
+}
+
+/// One that is in its place stays there too.
+#[test]
+fn a_sheet_in_its_place_is_dragged_in_the_dark_as_in_the_light() {
+    for keeps_its_views in [true, false] {
+        let mut sheet = Sheet::new(true, None);
+        sheet.goes_dark(keeps_its_views);
+        sheet.drag(130.0, 0.0);
+        assert!(sheet.is_open() && sheet.down().abs() < 0.5, "it springs back: {}", sheet.down());
+        sheet.drag(150.0, 1_875.0);
+        assert!(!sheet.is_open(), "a flick closes it");
+    }
+}
+
+#[test]
+fn a_sheet_that_came_back_with_the_app_is_dragged_and_opened_as_any_other() {
+    let mut sheet = Sheet::new(false, None);
+    sheet.set_open(true);
+    sheet.drag(200.0, 0.0);
+    let left = sheet.rt.snapshot_state(|_| None);
+    drop(sheet);
+    let mut sheet = Sheet::new(false, Some(&left));
+    assert!(sheet.is_open(), "it was open when the app ended");
+    assert!(sheet.down().abs() < 0.5, "it comes back where it opens first: {}", sheet.down());
+    sheet.drag(150.0, 1_875.0);
+    assert!(!sheet.is_open(), "a flick closes it");
+    sheet.opens_in_its_place("after the flick");
 }
 
 #[test]

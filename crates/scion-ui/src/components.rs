@@ -2003,7 +2003,8 @@ impl BottomSheet {
         let dismiss_y = (vp_h * max_detent).max(260.0);
         let dismiss_threshold = snaps.last().copied().unwrap_or(0.0) + 110.0;
         // How far down it rests, and how far down the finger has it. A drag counts from where the sheet was, and not from the top.
-        let down = Rc::new((Cell::new(0.0_f32), Cell::new(0.0_f32)));
+        // Signals, because a tree that is built again, as when the phone goes dark, finds the sheet where it was.
+        let (rests, at, was_open) = (cx.component_state(0.0_f32), cx.component_state(0.0_f32), cx.component_state(false));
 
         cx.overlay(visible, dismiss, move |cx| {
             cx.vstack(move |cx| {
@@ -2020,31 +2021,35 @@ impl BottomSheet {
                 let mut pan_cfg = PanMotionConfig::new(PanMotionAxis::Y)
                     .bounds_y(0.0, dismiss_y);
                 pan_cfg.snap_y = snaps;
-                let dragged = Rc::clone(&down);
                 let sheet = surface
                     .on_pan_motion(pan_cfg)
-                    .on_pan(move |ev| {
-                        let (rests, at) = &*dragged;
-                        match ev {
-                            PanEvent::Began => at.set(rests.get()),
-                            PanEvent::Changed { dy, .. } => at.set(rests.get() + dy),
-                            PanEvent::Ended { vy, .. } => {
-                                // As the engine lets it rest.
-                                rests.set(scion_core::nearest_detent(at.get(), &detents).unwrap_or(0.0));
-                                if at.get() + vy * 0.2 > dismiss_threshold {
-                                    visible.set(false);
-                                }
+                    .on_pan(move |ev| match ev {
+                        PanEvent::Began => at.set(rests.get_untracked()),
+                        PanEvent::Changed { dy, .. } => at.set(rests.get_untracked() + dy),
+                        PanEvent::Ended { vy, .. } => {
+                            // As the engine lets it rest.
+                            rests.set(scion_core::nearest_detent(at.get_untracked(), &detents).unwrap_or(0.0));
+                            if at.get_untracked() + vy * 0.2 > dismiss_threshold {
+                                visible.set(false);
                             }
                         }
                     })
                     .id();
                 // A sheet that was let go of is closed, and the engine still brings it to the height that was nearest. It opens where
-                // it opened first.
+                // it opened first. One that is open when the tree is built again stays where it was. Either is told to the engine and
+                // not taken from it: a host that could not keep its views has an engine that knows nothing of this sheet.
                 cx.use_effect(move || {
-                    let (rests, at) = &*down;
-                    if visible.get() && at.replace(0.0) != 0.0 {
+                    // It reads `was_open` to run again when that is taken back: with one sheet more or less each starts again, and that is
+                    // certain only after this has run for the first time.
+                    let opens = visible.get() && !was_open.get();
+                    was_open.set_if_changed(visible.get_untracked());
+                    if opens {
                         rests.set(0.0);
-                        let _ = motion::animate(sheet).from_translate_y(0.0).translate_y(0.0).play();
+                    }
+                    if visible.get_untracked() {
+                        let y = rests.get_untracked();
+                        at.set(y);
+                        let _ = motion::animate(sheet).from_translate_y(y).translate_y(y).play();
                     }
                 });
             })
