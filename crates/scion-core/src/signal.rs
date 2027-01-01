@@ -212,7 +212,7 @@ pub(crate) struct SignalStore {
     /// Counts the trees that were built over this state.
     tree: u32,
     /// The signals that were bound to a control under a node, for a node that is marked private afterwards.
-    bound_under: NodeMap<Vec<SignalId>>,
+    bound_under: NodeMap<BTreeSet<SignalId>>,
     /// What the app keeps for a person outside of all this, and how it is cleared.
     pub(crate) parts: Vec<Part>,
     /// Values that were taken back, dropped once the store is free: one may hold what writes a signal when it goes.
@@ -823,10 +823,7 @@ impl SignalStore {
 
     /// Remembers that a control under `node` is bound to `id`.
     pub(crate) fn bound(&mut self, node: NodeId, id: SignalId) {
-        let bound = self.bound_under.entry(node).or_default();
-        if !bound.contains(&id) {
-            bound.push(id);
-        }
+        self.bound_under.entry(node).or_default().insert(id);
     }
 
     /// Makes what the controls under `node` are bound to a secret.
