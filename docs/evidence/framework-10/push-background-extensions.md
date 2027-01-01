@@ -277,6 +277,9 @@ small one, and the correction of M2 had brought a major one.**
 | beside F2 | An app that gives a byte now and then was never silent, and bytes were counted before the limit was looked at, so that one could take another along | small | the same with one that drips; two that fit alone and not together | corrected; passed, JVM |
 | F4 | An old answer whose handler never returns made every later silent push late, 25.0 seconds each time. That it is new was read from the diff | nothing is lost; until the process ends. Measured with the limit of iOS; 17 seconds on Android and 8 for a button are read | `an_old_answer_that_hangs_holds_the_others_up_for_its_own_time_and_no_longer` | @F4 |
 | F5 | Work of `carry_on` that the system had never begun was named at every sign-out, and "can still write" was said of it | shown with a carrier that never begins it; whether iOS leaves work like that: *not executed* | `a_sign_out_stops_what_carries_on_also_before_it_has_begun` | @F5 |
+| F6 | SCION035 warned about six right apps, two of them ordinary: `on_launch` that calls a helper. And it missed four wrong ones | a warning, and one at a right app teaches to pass over it | `a_right_app_is_left_alone_and_a_wrong_one_is_found_through_its_helpers`. It follows who calls whom now, and what `main` has run before the app does. Where two functions have one name or somebody unknown calls one, it says nothing | @F6 |
+| F7 | The example could leave somebody half signed in, when one of two writes failed | read | `enter` in `examples/notifications` signs out then | read |
+| N4 | No test reached a job service without an application | a planted fault that was not found | `runner_jvm_tests.rs` | @N4 |
 
 **A claim of the author's about the size was wrong.** The limit is also half of what is free on the phone, and it was said from reading that line
 that one video is enough on a phone with 400 MB free. It was said to be read and not run, and was passed on by the coordinator as a
@@ -285,7 +288,8 @@ that half, so photos of ordinary size arrive there. Only the 2 GB are reached in
 
 A first correction had the shares wait for each other's room. It passed, and was taken out again: that is a lot of new machinery for a small
 fault, in the one file where a correction had brought a new fault twice. **Open:** a share for which there is no room is taken and then lost.
-The log says so; neither the app nor the user hears it. That needs a call of its own.
+The log says so; neither the app nor the user hears it. That needs a call of its own. And 32 shares of apps that hang while
+they open a file still keep everybody else out for as long as they hang: it takes an app that means harm.
 
 **F0 was corrected by going back.** `signed_in` clears nothing any more for somebody who is gone already; it says what was left, once. What
 was made in the correction of M2 to clear it was the third correction in this area that took something from somebody. What has to be cleared
