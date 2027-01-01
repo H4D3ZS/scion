@@ -551,3 +551,47 @@ fn a_switch_does_not_bring_an_old_snapshot_back() {
     let mut again = rt.successor();
     assert_eq!(build(&mut again).state(), ["socks"], "an app that starts over starts from what was saved");
 }
+
+/// The builder may change what it has just made. It is built again over a value that nobody had changed, and may do it then as
+/// well: a list of payments that is brought up to the new day, and is counted up for it.
+#[test]
+fn a_builder_changes_what_it_made_when_it_is_built_again_as_well() {
+    /// How a number is kept, what it starts from in the first tree and in the second, what somebody made of it between, and
+    /// what it is once the second builder has counted it up.
+    type Case = (&'static str, fn(&UiContext<'_>, Signal<i32>), [i32; 2], Option<i32>, i32);
+    let cases: [Case; 5] = [
+        ("restored, and nobody touched it", |cx, n| cx.restores(n), [5, 5], None, 6),
+        ("over a suggestion, and nobody chose", |cx, n| cx.restores_over(n), [5, 7], None, 8),
+        ("what was chosen is what it starts from by now", |cx, n| cx.restores(n), [5, 7], Some(7), 8),
+        ("restored, and somebody changed it", |cx, n| cx.restores(n), [5, 5], Some(9), 10),
+        ("not restored", |_, _| {}, [5, 5], None, 6),
+    ];
+    for (name, keep, [first, second], chosen, expected) in cases {
+        for is_in_an_effect in [false, true] {
+            let build = |rt: &mut Runtime, start: i32, is_counted: bool| {
+                let n = rt.build(|cx| {
+                    let n = cx.use_state(start);
+                    keep(cx, n);
+                    if is_counted && is_in_an_effect {
+                        cx.use_effect(move || n.update(|n| *n += 1));
+                    } else if is_counted {
+                        n.update(|n| *n += 1);
+                    }
+                    cx.view(|_| {});
+                    n
+                });
+                rt.flush_mutations();
+                n
+            };
+            let mut rt = Runtime::new();
+            let n = build(&mut rt, first, false);
+            if let Some(chosen) = chosen {
+                n.set(chosen);
+            }
+            switch(&mut rt, true, |rt| _ = build(rt, second, true));
+            // The first run of an effect leaves alone what somebody had chosen and got back.
+            let expected = if is_in_an_effect && chosen == Some(9) { 9 } else { expected };
+            assert_eq!(n.get_untracked(), expected, "{name}, in an effect: {is_in_an_effect}");
+        }
+    }
+}

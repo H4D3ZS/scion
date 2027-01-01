@@ -638,18 +638,18 @@ impl SignalStore {
             };
             if way == Way::OverSuggestion {
                 // Nobody chose anything, so it is the suggestion of today.
-                return if slot.is_written { Vec::new() } else { self.give(signal.id, start) };
+                return if slot.is_written { Vec::new() } else { self.start_from(signal.id, start) };
             }
             let was = before.text(&*value);
             let Some(chosen) = was.filter(|_| before.is_touched(&*value, slot.is_written)) else {
                 if before.initial != initial {
                     self.root_or_screen(&scope).note_moved();
                 }
-                return self.give(signal.id, start);
+                return self.start_from(signal.id, start);
             };
             // What was chosen is what it starts from by now, such as a setting that was stored.
             if stands_for(&chosen) == initial {
-                return self.give(signal.id, start);
+                return self.start_from(signal.id, start);
             }
             if before.initial != initial {
                 self.does_not_fit(signal.id, &scope, "starts from something else than before");
@@ -697,6 +697,15 @@ impl SignalStore {
                 let is_new = slot.made_in.is_building() || self.root.is_building();
                 is_new && slot.given != Given::No && slot.kept.is_some() && slot.is_touched()
             })
+    }
+
+    /// Has `id` hold what it starts from, as in a tree that was handed nothing. Nobody else holds it then: the builder may go
+    /// on and [`update`](Signal::update) it, which takes an only owner.
+    fn start_from(&mut self, id: SignalId, start: Rc<dyn Any>) -> Vec<Rc<dyn Any>> {
+        if let Some(slot) = self.slots.get_mut(id) {
+            (slot.given, slot.start, slot.is_written) = (Given::No, None, false);
+        }
+        self.give(id, start)
     }
 
     /// Puts `value` into `id`. The caller drops what was there.

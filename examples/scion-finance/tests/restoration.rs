@@ -271,6 +271,39 @@ fn a_form_begun_before_midnight_is_the_same_form_after_it() {
     assert!(shows(&after, &label) && shows(&after, "Blue Bottle"), "{:?}", after.texts());
 }
 
+/// The same with the app running: nobody touches the phone, and the screen is built again by itself.
+#[test]
+fn a_form_that_is_open_at_midnight_keeps_what_is_typed() {
+    let _turn = alone();
+    let root = Scratch::new("restoration-open-at-midnight");
+    let next_day = Day::new(TODAY.year, TODAY.month, TODAY.day + 1);
+    for is_chosen in [false, true] {
+        let (mut h, app) = signed_up(&root);
+        go(&mut h, app, Route::TransactionForm(None));
+        assert!(h.enter("Merchant", "Blue Bottle") && h.enter("Amount", "6.50"));
+        let label = CalendarDate { year: 2026, month: 12, day: 1 }.display();
+        if is_chosen {
+            press(&mut h, "Date");
+            press(&mut h, &label);
+        }
+        set_today(next_day);
+        assert!(h.rt.needs_restyle());
+        let (vp, canvas) = (h.rt.viewport(), scion_finance::ui::theme_for(false).surface);
+        let h = Harness::mount(vp, canvas, |rt| {
+            *rt = h.rt.successor();
+            rt.build(|cx| {
+                let store = Store::at(cx, next_day, &*root);
+                mount(cx, store);
+            });
+        });
+        set_today(TODAY);
+        let texts = h.texts();
+        for typed in ["Blue Bottle", "6.50"].into_iter().chain(is_chosen.then_some(label.as_str())) {
+            assert!(texts.iter().any(|text| text == typed), "{typed}, chosen {is_chosen}: {texts:?}");
+        }
+    }
+}
+
 #[test]
 fn a_new_passcode_in_another_tab_stays_secret_when_the_phone_goes_dark() {
     let _turn = alone();

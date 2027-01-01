@@ -61,6 +61,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - What somebody typed is no longer lost at the switch to dark because of a component beside it: a code block whose "Copy" was tapped, a
   section of a diff that was closed, a figure that had rolled, or a page with a large title that was scrolled. It happened when there was one
   more or one fewer of them than before, as in a chat with a new answer.
+- An app no longer ends when it is built again over a value that nobody had changed and its builder, or an effect in it, calls `update()` on
+  that value. It was a panic with a message about `with()`, which had nothing to do with it. It needs a value that is restored or bound to a
+  control. `scion-finance`, open at midnight with nothing changed since it was opened, did it. `set()` was never affected.
 - A value comes back only where it is certain: the same line, as many of them, the same start. Elsewhere the screen starts afresh and
   `cx.started_afresh()` says so. **What it costs, counted in processor instructions in a build as an app ships, before this work against
   the released code — going dark with `cx.keyed`:** **The figures in this entry describe the version before the loops it names were
