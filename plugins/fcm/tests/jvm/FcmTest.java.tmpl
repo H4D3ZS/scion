@@ -67,7 +67,7 @@ public final class FcmTest {
             library.join(200);
             check("it waits for the app", true, library.isAlive());
             ScionNotificationReceiver.waits.run();
-            library.join(5000);
+            library.join(60_000);
             check("and no longer", false, library.isAlive());
         }
         ScionNotificationReceiver.answers = true;

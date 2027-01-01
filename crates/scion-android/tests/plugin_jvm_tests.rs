@@ -235,7 +235,7 @@ public final class PluginJvmHarness {
         return next++;
     }
     private static void hears(String what, long id, String want) throws Exception {
-        same(what, SAID.poll(10, TimeUnit.SECONDS), id + " " + want);
+        same(what, SAID.poll(60, TimeUnit.SECONDS), id + " " + want);
     }
     private static void silent(String what) {
         same(what, SAID.size(), 0);

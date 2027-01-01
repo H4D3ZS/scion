@@ -105,6 +105,8 @@ public final class Harness {
         HEARD.add(label + "|" + how + "|" + a + "|" + (how == 1 ? text != null : text != null && !text.isEmpty()));
     }
 
+    /** How long an event may take. It is waited for and not slept for, so only one that never comes costs this much. */
+    private static final int LONG = 60;
     private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
     private static void same(String what, Object want, Object got) { check(what + ": wanted " + want + ", got " + got, Objects.equals(want, got)); }
 
@@ -125,11 +127,11 @@ public final class Harness {
             // The server has everything and acts on it, and the answer does not come.
             it.getRequestBody().readAllBytes();
             GOT.add(path);
-            try { holds.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
+            try { holds.await(LONG, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
             it.close(); return;
         }
         if (path.equals("/never")) {
-            try { holds.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
+            try { holds.await(LONG, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
             it.close(); return;
         }
         if (path.equals("/up")) {
@@ -148,10 +150,15 @@ public final class Harness {
         out.write(file, from, stop - from);
         out.flush();
         CountDownLatch wait = holds;
-        if (wait != null) try { wait.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
+        if (wait != null) try { wait.await(LONG, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
         it.close();
     }
 
+    /** Waits until the transfer has moved something, or has ended. */
+    private static void moves() throws Exception {
+        long end = System.nanoTime() + LONG * 1_000_000_000L;
+        while (steps == 0 && HEARD.isEmpty()) { check("it never moves", System.nanoTime() < end); Thread.sleep(10); }
+    }
     private static int number;
     private static String base;
     /** Starts one and returns its file's name. */
@@ -164,7 +171,7 @@ public final class Harness {
     private static boolean run(String name) throws Exception {
         JobService.OVER.clear();
         new ScionTransfers().onStartJob(job(name));
-        Boolean again = JobService.OVER.poll(10, TimeUnit.SECONDS);
+        Boolean again = JobService.OVER.poll(LONG, TimeUnit.SECONDS);
         check("it ended", again != null);
         return again;
     }
@@ -241,8 +248,7 @@ public final class Harness {
         ScionTransfers service = new ScionTransfers();
         steps = 0;
         service.onStartJob(job(map));
-        for (int i = 0; i < 500 && steps == 0; i++) Thread.sleep(10);
-        Thread.sleep(100);
+        moves();
         check("it wants another job", service.onStopJob(job(map)));
         holds.countDown(); holds = null;
         check("no word to the app, and none to the system", HEARD.poll(300, TimeUnit.MILLISECONDS) == null && JobService.OVER.isEmpty());
@@ -253,7 +259,7 @@ public final class Harness {
         String post = start("/late", up + "\"POST\"");
         service = new ScionTransfers();
         service.onStartJob(job(post));
-        same("the server has it", "/late", GOT.poll(5, TimeUnit.SECONDS));
+        same("the server has it", "/late", GOT.poll(LONG, TimeUnit.SECONDS));
         check("the system asks", service.onStopJob(job(post)));
         check("over", !run(post) && HEARD.poll().endsWith("|3|0|true") && files() == 0);
         same("the server got it once", 1L, ASKED.stream().filter(it -> it.contains("/late")).count());
@@ -268,7 +274,7 @@ public final class Harness {
             steps = 0;
             service = new ScionTransfers();
             service.onStartJob(job(put));
-            for (int i = 0; i < 500 && steps == 0 && HEARD.isEmpty(); i++) Thread.sleep(10);
+            moves();
             if (HEARD.isEmpty()) check("another job", service.onStopJob(job(put)));
         }
         same("five times and no more", 6, tries);

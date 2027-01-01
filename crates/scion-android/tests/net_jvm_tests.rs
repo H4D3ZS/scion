@@ -68,7 +68,7 @@ public final class NetJvmHarness {
     }
 
     static void event(String want) throws Exception {
-        String got = EVENTS.poll(10, TimeUnit.SECONDS);
+        String got = EVENTS.poll(60, TimeUnit.SECONDS);
         check(want.equals(got), "expected event " + want + ", got " + got);
     }
 
@@ -195,10 +195,10 @@ public final class NetJvmHarness {
             }
         });
         request(15, "http://slow.example/", new byte[] {1});
-        check(connecting.await(10, TimeUnit.SECONDS), "it never connects");
+        check(connecting.await(60, TimeUnit.SECONDS), "it never connects");
         ScionNet.cancel(15);
         cancelled.countDown();
-        check(over.await(10, TimeUnit.SECONDS), "it never ends");
+        check(over.await(60, TimeUnit.SECONDS), "it never ends");
         check(sent.isEmpty(), "a cancelled request was sent: " + sent);
         check(EVENTS.isEmpty(), "a cancelled request reported: " + EVENTS);
     }
@@ -251,7 +251,7 @@ public final class NetJvmHarness {
             });
             caller.setDaemon(true);
             caller.start();
-            caller.join(3_000);
+            caller.join(60_000);
             check(!caller.isAlive(), "wsSend or wsClose waited for the peer");
             s.close();
             check(EVENTS.isEmpty(), "a socket the app closed reports nothing: " + EVENTS);

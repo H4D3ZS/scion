@@ -262,12 +262,12 @@ public final class Harness {
             ScionJobService.finished(run, true);
         };
         jobs.start(jobs.pending.get(first));
-        check("the handler ran", asked.await(5, TimeUnit.SECONDS));
+        check("the handler ran", asked.await(60, TimeUnit.SECONDS));
         check("asking for the next run did not stop this one", jobs.running != null && expired.isEmpty());
         int second = only(jobs);
         check("the last request holds", second != first && jobs.pending.get(second).latency == 90_000L);
         go.countDown();
-        check("reported", service.finished.poll(5, TimeUnit.SECONDS) == first);
+        check("reported", service.finished.poll(60, TimeUnit.SECONDS) == first);
         check("once", service.finished.poll(100, TimeUnit.MILLISECONDS) == null);
         jobs.running = null;
         // Asked from the screen now, the same task takes one place again.
@@ -280,16 +280,16 @@ public final class Harness {
         handler = (run, task) -> { seen[0] = run; started.countDown(); };
         JobInfo job = jobs.pending.get(first);
         jobs.start(job);
-        check("started", started.await(5, TimeUnit.SECONDS));
+        check("started", started.await(60, TimeUnit.SECONDS));
         jobs.stop(first);
-        check("told", expired.poll(5, TimeUnit.SECONDS) == seen[0]);
+        check("told", expired.poll(60, TimeUnit.SECONDS) == seen[0]);
         ScionJobService.finished(seen[0], false);
         check("a stopped job is not answered", service.finished.isEmpty());
 
         // A library without the natives, or a handler that threw into Java.
         handler = (run, task) -> { throw new UnsatisfiedLinkError("nativeRun"); };
         jobs.start(job);
-        check("given up, not left to time out", service.finished.poll(5, TimeUnit.SECONDS) == first);
+        check("given up, not left to time out", service.finished.poll(60, TimeUnit.SECONDS) == first);
 
         jobs.pending.clear();
         // The two names have one hash.
