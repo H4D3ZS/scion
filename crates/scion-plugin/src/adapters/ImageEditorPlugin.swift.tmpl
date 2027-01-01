@@ -1,6 +1,6 @@
 // iOS half of the `image-editor` plugin. `scion plugin add image-editor` writes it, and every Scion build of the app compiles it.
 //
-// Each call reads a picture and writes a new one into the app's temporary directory, the way it is seen: a photo
+// Each call reads a picture and writes a new one into the app's cache, the way it is seen: a photo
 // that a camera marked as turned is turned first. Sizes and places are in pixels, from the upper left corner. A
 // picture with transparent parts becomes a PNG, another a JPEG.
 //
@@ -73,12 +73,17 @@ public final class ScionPluginImageEditor: NSObject {
         guard let data = opaque ? picture.jpegData(compressionQuality: 0.92) : picture.pngData(), !data.isEmpty else {
             return call.fail("not_written", "iOS could not write the picture")
         }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(opaque ? "jpg" : "png")")
+        // A sign-out deletes this folder. Elsewhere the picture would stay for whoever comes next.
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("scion-taken")
+        let file = folder.appendingPathComponent("\(UUID().uuidString).\(opaque ? "jpg" : "png")")
         do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: file)
         } catch {
             return call.fail("not_written", error.localizedDescription)
         }
+        // Nobody waits any more, for example after a sign-out: then it runs at once.
+        call.onStop { try? FileManager.default.removeItem(at: file) }
         call.pass(["path": file.path, "width": Int(picture.size.width), "height": Int(picture.size.height)])
     }
 

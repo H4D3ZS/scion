@@ -85,7 +85,7 @@ pub fn install(provider: impl PhotoPicker + 'static) {
 
 /// Presents the photo picker. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn pick(options: PhotoPickerOptions, callback: PhotosPickCallback) {
-    let asked = super::taken::Asked::now();
+    let asked = super::asked::Asked::now();
     let callback: PhotosPickCallback = Box::new(move |answer| {
         callback(asked.answer(answer, |items: &Vec<PickedMedia>| items.iter().map(|item| item.path.clone()).collect()));
     });

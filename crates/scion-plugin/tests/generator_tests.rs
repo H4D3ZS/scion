@@ -370,3 +370,21 @@ fn all_plugins_compile_and_representatives_round_trip() {
     }
     run_cargo(&fixture, &test).unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// What an adapter of the catalogue makes for the app goes into the folder that a sign-out deletes, and into no other.
+#[test]
+fn every_file_that_an_adapter_makes_goes_with_a_sign_out() {
+    let folder = format!("\"{}\"", scion_platform::sdk::taken::FOLDER);
+    let mut makes_files = Vec::new();
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/adapters")).unwrap() {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        let places = ["getCacheDir()", "getExternalCacheDir()", "getFilesDir()", "createTempFile(", "cachesDirectory", "documentDirectory", "temporaryDirectory", "NSTemporaryDirectory"];
+        for line in source.lines().filter(|line| places.iter().any(|place| line.contains(place))) {
+            assert!(line.contains(&folder), "{}: this stays after a sign-out: {}", path.display(), line.trim());
+            makes_files.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    makes_files.sort();
+    assert_eq!(makes_files, ["ImageEditorPlugin.java.tmpl", "ImageEditorPlugin.swift.tmpl"]);
+}

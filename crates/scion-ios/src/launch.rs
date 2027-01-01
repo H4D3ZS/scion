@@ -61,9 +61,13 @@ fn install(is_launching: bool) {
     crate::restoration::install();
     // And the pictures that were loaded for the last person.
     crate::images::install();
-    // And the photos, videos and documents that the last person gave the app.
-    #[cfg(any(feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"))]
-    scion_platform::sdk::taken::install(scion_platform::sdk::filesystem::cache_dir());
+    // And the photos, videos and documents that the last person gave the app, or a plugin made for them.
+    match crate::images::caches() {
+        Some(caches) => scion_platform::sdk::taken::install(caches),
+        None => scion_core::forgets(scion_platform::sdk::taken::PART, || {
+            Err(scion_core::Failure::NotExecuted("the system names no home for the app".to_owned()))
+        }),
+    }
     // The handler of a silent push may have a widget drawn again, which is a plugin's.
     crate::embed::plugins::install();
     #[cfg(feature = "sdk-transfers")]

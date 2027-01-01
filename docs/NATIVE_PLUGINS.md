@@ -45,6 +45,12 @@ scion plugin add device-power        # one of them
 | `blocked` | Something is missing first: a permission, an entitlement, an account |
 | `inconclusive` | It was sent, and nothing says how it ended. **A purchase that is pending or timed out is this, never `fail`** |
 
+**A file that your plugin makes for the app belongs into the folder `scion-taken` of the app's cache**, under a name that no other has: on
+Android `new File(context().getCacheDir(), "scion-taken")`, on iOS the same folder in `.cachesDirectory`, each made if it is not there. A sign-out
+deletes it. **What a plugin writes elsewhere stays for whoever uses the phone next**, and no part of Scion can tell it from a file of the app.
+That goes for a plugin that somebody else wrote too: look where it writes. If the call is over when the file is written, delete it
+(`call.onStop`): who asked for it may have signed out. `ImageEditorPlugin` is the example.
+
 ## Call it, and test it
 
 ```rust

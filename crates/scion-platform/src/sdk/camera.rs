@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub use super::SdkError;
-use super::taken::Asked;
+use super::asked::Asked;
 pub use crate::qr::QR_SCANNER_SLOT;
 
 /// `PlatformView` slot name for the live camera preview (`cx.platform_view(CAMERA_PREVIEW_SLOT)`).

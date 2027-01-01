@@ -108,13 +108,18 @@ public final class ImageEditorPlugin extends ScionPlugin {
 
     private void save(Call call, Bitmap picture) throws JSONException, IOException {
         boolean clear = picture.hasAlpha();
-        File file = new File(context().getCacheDir(), UUID.randomUUID() + (clear ? ".png" : ".jpg"));
+        // A sign-out deletes this folder. Elsewhere the picture would stay for whoever comes next.
+        File folder = new File(context().getCacheDir(), "scion-taken");
+        folder.mkdirs();
+        File file = new File(folder, UUID.randomUUID() + (clear ? ".png" : ".jpg"));
         try (FileOutputStream out = new FileOutputStream(file)) {
             if (!picture.compress(clear ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, 92, out)) {
                 call.fail("not_written", "Android could not write the picture");
                 return;
             }
         }
+        // Nobody waits any more, for example after a sign-out: then it runs at once.
+        call.onStop(file::delete);
         call.pass(new JSONObject().put("path", file.getPath()).put("width", picture.getWidth()).put("height", picture.getHeight()).toString());
     }
 

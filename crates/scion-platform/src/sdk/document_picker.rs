@@ -70,7 +70,7 @@ pub fn install(provider: impl DocumentPickerProvider + 'static) {
 
 /// Presents the document picker. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn pick(options: DocumentPickerOptions, callback: PickCallback) {
-    let asked = super::taken::Asked::now();
+    let asked = super::asked::Asked::now();
     let callback: PickCallback = Box::new(move |answer| {
         callback(asked.answer(answer, |items: &Vec<PickedDocument>| items.iter().filter_map(|item| item.local_path.clone()).collect()));
     });

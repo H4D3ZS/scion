@@ -1,6 +1,7 @@
-//! Files that the camera and the pickers make for an app: photos, videos, and copies of pictures and documents. They lie in
+//! Files that the camera, the pickers and plugins make for an app: photos, videos, and copies of pictures and documents. They lie in
 //! the app's cache. What a host in Rust puts there has a folder of its own, so that two of one name are two files; the Android
-//! runner gives every file a name that no other has.
+//! runner gives every file a name that no other has. **A plugin puts a file that it makes for the app into [`FOLDER`]** in the cache,
+//! under a name that no other has. What it puts elsewhere stays after a sign-out.
 //!
 //! **They are the app's.** It copies what it wants to keep, and deletes a file once it has used it. Nothing else deletes them,
 //! with two exceptions: the system, when it needs room, and a sign-out ([`scion_core::signed_out`]), which deletes all of
@@ -16,23 +17,24 @@ use std::sync::{Mutex, PoisonError};
 
 use scion_core::Failure;
 
-use super::SdkError;
-
-/// The folder in the cache, for what [`place`] and [`take_in`] put there.
+/// The folder in the cache, for what [`place`] and [`take_in`] put there, and for what a plugin makes.
 pub const FOLDER: &str = "scion-taken";
 
 /// What a sign-out calls them.
-pub const PART: &str = "photos, videos and documents that were taken or picked";
+pub const PART: &str = "photos, videos and documents that were taken, picked or made by a plugin";
 
 /// Counts the sign-outs.
-static SIGN_OUTS: AtomicU64 = AtomicU64::new(0);
+pub(super) static SIGN_OUTS: AtomicU64 = AtomicU64::new(0);
 
 /// The cache folder of the app, as its host has said it.
 static CACHE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-fn cache() -> PathBuf {
+pub(super) fn cache() -> PathBuf {
     let said = CACHE.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    said.unwrap_or_else(super::filesystem::cache_dir)
+    #[cfg(feature = "sdk-filesystem")]
+    return said.unwrap_or_else(super::filesystem::cache_dir);
+    #[cfg(not(feature = "sdk-filesystem"))]
+    said.unwrap_or_else(std::env::temp_dir)
 }
 
 /// Has a sign-out delete the files. `cache` is the cache folder of the app. For a platform host, at every start of a process, also
@@ -77,47 +79,13 @@ pub fn take_in(file: &Path, name: &str) -> std::io::Result<PathBuf> {
     Ok(dest)
 }
 
-/// A question for a file, and under which sign-in it was asked.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Asked(u64);
-
-impl Asked {
-    pub(crate) fn now() -> Self {
-        Self(SIGN_OUTS.load(Ordering::SeqCst))
-    }
-
-    /// `answer`, unless who asked has signed out. Then its `files` are deleted, as far as they are ours.
-    pub(crate) fn answer<T>(
-        self,
-        answer: Result<T, SdkError>,
-        files: impl FnOnce(&T) -> Vec<PathBuf>,
-    ) -> Result<T, SdkError> {
-        if self.0 == SIGN_OUTS.load(Ordering::SeqCst) {
-            return answer;
-        }
-        let cache = cache();
-        let ours = files(&answer?).into_iter().filter(|file| is_ours(&cache, file));
-        let stays: Vec<_> = ours.filter_map(|file| delete(&file).err()).collect();
-        Err(SdkError::Failed(match &stays[..] {
-            [] => "who asked for it has signed out since, and the file is deleted".to_owned(),
-            [why, ..] => format!("who asked for it has signed out since, and the file could not be deleted: {why}"),
-        }))
-    }
-}
-
-/// Whether `file` was made by a host of this framework, now or in an earlier version.
-fn is_ours(cache: &Path, file: &Path) -> bool {
-    let Ok(inside) = file.strip_prefix(cache) else { return false };
-    inside.iter().next().and_then(|first| first.to_str()).is_some_and(|first| first == FOLDER || is_named(first))
-}
-
 /// Names directly in the cache: the Android runner's, and those that earlier versions gave on iOS. What was picked on iOS had its
 /// own name there and cannot be told from the app's files.
-fn is_named(name: &str) -> bool {
+pub(super) fn is_named(name: &str) -> bool {
     name == "scion-documents" || ["scion-photo-", "scion-video-", "scion-media-"].iter().any(|start| name.starts_with(start))
 }
 
-fn delete(path: &Path) -> std::io::Result<()> {
+pub(super) fn delete(path: &Path) -> std::io::Result<()> {
     let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
     gone.or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })
 }

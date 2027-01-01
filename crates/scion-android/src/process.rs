@@ -2,12 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use jni::objects::{JObject, JValue};
-#[cfg(any(
-    feature = "sdk-notifications", feature = "sdk-transfers", feature = "sdk-app-group",
-    feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"
-))]
-use jni::objects::JString;
+use jni::objects::{JObject, JString, JValue};
 use jni::{jni_sig, jni_str};
 use scion_core::Failure;
 
@@ -34,8 +29,7 @@ pub(crate) fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::R
     scion_platform::storage::person::Person::of_this_app().install();
     // And the pictures that were loaded for the last person.
     forget_pictures(env, app);
-    // And the photos, videos and documents that they gave the app.
-    #[cfg(any(feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"))]
+    // And the photos, videos and documents that they gave the app, or a plugin made for them.
     forget_taken(env, app);
     // The handler of a push or a task may call a plugin. It returns no error, like the one above.
     crate::plugins::install_without_a_screen(env, app);
@@ -82,9 +76,8 @@ fn forget_pictures(env: &mut jni::Env<'_>, app: &JObject<'_>) {
     });
 }
 
-/// Has a sign-out delete what the camera and the pickers gave the app, and end a video that is still recorded. It returns
+/// Has a sign-out delete what the camera, the pickers and plugins gave the app, and end a video that is still recorded. It returns
 /// no error, like [`forget_pictures`].
-#[cfg(any(feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"))]
 fn forget_taken(env: &mut jni::Env<'_>, app: &JObject<'_>) {
     let cache = (|| -> jni::errors::Result<_> {
         let folder = env.call_method(app, jni_str!("getCacheDir"), jni_sig!("()Ljava/io/File;"), &[])?.l()?;

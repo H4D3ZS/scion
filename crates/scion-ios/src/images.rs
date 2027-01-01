@@ -131,9 +131,13 @@ fn bundled(name: &str) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
+/// The cache of the app.
+pub(crate) fn caches() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches"))
+}
+
 fn disk_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Caches/scion-images"))
+    Some(caches()?.join("scion-images"))
 }
 
 fn disk_path(url: &str) -> Option<PathBuf> {

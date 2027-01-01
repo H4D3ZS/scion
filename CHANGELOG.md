@@ -180,6 +180,10 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - **A sign-out ends every sound of `sdk::audio`**, also a track that plays in the background: if your app plays music for everybody, play it
   again. Nobody could stop it afterwards, because the handle was in the app that had ended. It no longer waits for a file that is being
   prepared. An `AudioBackend` of your own needs `stop_all`.
+- **If your app has the plugin `image-editor`, run `scion plugin add image-editor --force`.** The pictures it makes stayed after a sign-out, in the
+  cache on Android and in the temporary directory on iOS. They go now, but the adapter is a file in your app, and **an update of Scion does
+  not change it**. Pictures that are there already have random names, cannot be told from your files, and stay. A plugin of your own is covered
+  when it writes into the folder that [NATIVE_PLUGINS.md](docs/NATIVE_PLUGINS.md) names, and not otherwise.
 - On iOS, two picked files of one name are two files. The second took the place of the first. A document that could not be copied with
   `copy_to_cache` is an error; the app was given the path in the system's inbox instead.
 - **If you store the `uri` of a document that was picked with `copy_to_cache` on iOS, look at this.** The document is moved out of the system's
