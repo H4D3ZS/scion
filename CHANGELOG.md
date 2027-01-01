@@ -177,6 +177,15 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   into a recycled cell 2,597 → 128 µs (`benchmarks/perf/app`, three rounds under the build lock; the counts were the
   same in every round). Whether a list that scrolls takes longer is *inconclusive*: slower in one round, faster in
   another.
+- On Android a flick has the speed of its finger, and a drag ends with the finger that began it. The speed was measured
+  in the space of the view, which moves with the finger, so a flick of 1,500 pixels a second was reported as nearly
+  none: a sheet closed only when it was dragged far, and a flicked card stopped dead. It is measured on the screen now.
+  **What that made reachable, and it is open in this release: a sheet closed by a flick cannot be opened again.** In the
+  Finance lab's "New goal", a flick closes the sheet, and tapping the button that opens it then leaves only a grey
+  rectangle — the sheet counts as open and is out of sight, and restarting the app is the way out. Seen twice on an
+  emulator, the second time from a fresh start; the Travel lab's "Add to a list" does come back after a flick and why
+  the two differ is not yet known. **The fault is older than the fix**: before it, a flick did not close the sheet at
+  all, so this path could not be reached. Closing by dragging far is unaffected.
 - What a row becomes can depend on what was shown before it, in one case that is still open in this release. A row has
   given way; the window then changes so that a style rule such as `.on_landscape(|s| s.wrap(true))` makes that same row
   wrap. That row wraps as the rule says — but a row **inside** it does not give way, and reaches out of its box, in one
