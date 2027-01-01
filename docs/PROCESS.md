@@ -155,8 +155,20 @@ It does not know everything:
   where an upload needs a second person.
 - Whoever can push can block: a list of approvers from somebody who is in none, or who was taken off, lets nobody approve until its commit is taken out of the
   history. Let `scion check` run before a branch is merged.
-- The very first list of approvers is believed, because nothing comes before it. Look at who is in it: `scion check` names them. A copy of the project in
-  another directory has to have the whole chain, or begins with a list of its own. Make the first list once, on the main branch: two first lists exclude each other.
+- The very first list of approvers is believed, because nothing comes before it. Look at who is in it: `scion check` names them.
+  Make the first list once, on the main branch: two first lists exclude each other.
+- **A copied project is not told apart from the one it was copied from.** Projects that were begun separately are: the first entry has a random word in it. A copy takes the word with it.
+  - *Inside one repository* (`cp -r one two`): as soon as one of them signs, the other fails with "it is gone", and can sign nothing more. That can be the original. Leave
+    `docs/sdlc/approvals` out of the copy before its first commit, and begin a list of its own. If it is committed already, do all of this in one commit: bring every entry that the copy
+    has signed since over to the original, with its `.sig`; `git mv` the copy to another name; take `docs/sdlc/approvals` out of it. Then begin a list there. The message says only to bring the
+    entry over, and that alone helps until the next signature. Moving the copy alone leaves both stuck if it had signed something.
+  - *A fork by somebody on the list:* nothing to do, also when the two are merged later. But once the fork has fetched the first repository, a rejection there stops its release of the same number.
+  - *A fork, or a repository made from a template, by somebody who is not on the list:* they can approve nothing and cannot begin a list, because the history has the old one. Somebody on the
+    list adds them, or they begin a new repository without `docs/sdlc/approvals` in its first commit. Keep that directory out of a template. `scion new` writes none.
+  - A first list that somebody wrote by hand without `begins` is valid. Two of those with the same words in one repository are one chain, as a copy is.
+- **Whoever can push can also begin again, and that shows less than switching this off.** The project moved to another name without its approvals, with a copy of it left somewhere else, is a new
+  project with a first list of its own, and `scion check` passes. It takes no more rights than an edit of `scion.toml`. But that is a line in a diff, and here only the names in the list tell.
+  Look at them when a project was moved.
 - It is switched off by an edit of `scion.toml`, as a build script is by an edit of the script. That is a line in a diff that somebody has to read.
 - "The source as it is" is what Git has or would take, what lies in the repositories beside it that a manifest or `.cargo/config.toml` leads to. A file that Git ignores is
   not seen, nor what a program reads from elsewhere by itself, nor the settings of Cargo in your home directory.

@@ -90,6 +90,66 @@ Done once, by hand. It is no test of the suite. A release record of the first ve
 Fourteen guards were taken out of the program one after another. For twelve a test failed, as it has to. For two none did: an entry put where another project could be, and a test of the
 same name that was the only one to run. Both tests are sharper now. Beside the second there was a fault: a test in `lib.rs` could not count once another file had one of its name.
 
+After the second reading it was done again with 46 guards, among them the two rules about a rejected release. What counts is a test with a name that fails: not a build that breaks, a run
+that hangs or a fault that was never planted.
+
+| Run | Tree | Faults | Result |
+|---|---|---|---|
+| `sdlc-faults` | `d578c7a3` | 1 to 12 | all found by a named test. A full disk ended the run in the 13th |
+| `sdlc-faults2` | `d578c7a3` | 13 to 17 | three found, **two not**. A full disk ended the run in the 18th |
+| `sdlc-faults3` | `e9004f0f` | 15, 16, 18 to 45 | 29 found, **one not** |
+| `sdlc-faults4` | `0d63fa8e` and documents | 29, 46 | both found |
+
+So each of the 46 is found by a named test. None broke the build, hung or was never planted.
+
+The program is the same in all of them; between them only tests changed. The three that were not found were faults of the tests:
+
+- **15, of two approvals one is for an older text.** The test caught it only when a random hash sorted one file before the other. That it was caught before was luck. Both orders are tried now.
+- **16, a later list of approvers is taken for the first.** The test never reached the line it is about, because what came before the list was itself not read.
+- **29, the answer of any test of that name counts.** The harness is asked for one test by its whole name, and its answer is looked at once more. The first hid that the second was gone. It is
+  the second that holds when a project has a harness of its own. Number 46 takes out the first.
+
+For each of the six faults of the two new rules, 39 to 44, exactly one test failed, and it is the one about that rule: `rejected_work_under_another_number_is_approved_knowingly` for 39, 40 and 44,
+`a_rejection_on_another_branch_stops_the_release` for 41, 42 and 43.
+
+The two runs that a full disk ended say nothing about the faults they did not reach. 29 faults in the third run took 1.2 GiB together, so the faults were not what took 16 GiB in
+the second. What did is not known.
+
+### A copied chain
+
+The random word in the first entry tells two projects apart that were begun separately. Whether it does so for a copy was asked by the coordinator, and tried by hand with throwaway keys.
+
+| Case | Seen |
+|---|---|
+| `cp -r one two`, committed, nobody has signed since | both pass |
+| The same, then `two` signs | `one` fails, and can sign nothing more |
+| The entry brought over, as the message says | passes until the next signature, then the other fails |
+| The approvals taken out of the copy after it was committed | refused at that path |
+| The committed copy moved to another name without its approvals, a list of its own. Nobody had signed since, or only the original | both pass |
+| The same, but the copy had signed | both fail, and neither can sign |
+| The same, with what the copy had signed brought over to the original | both pass, also after both signed again |
+| A fork by somebody on the list, both go on, then merged | passes |
+| The same, after it fetched a rejection of a release with the same number | its release is stopped |
+| A fork or a template, by somebody who is not on the list | can approve nothing and begin no list |
+| The same in a new repository without the approvals in its first commit | passes |
+| Two first lists by hand without `begins`, one person, the same words | taken for one chain |
+
+Nothing passed because of it. All of it is in the guide. **One case is a change and no confirmation:** a copy whose approvals were left out before its first commit, with a list of its own by the same
+person with the same key. The program before the random word (`b7f69251`) refused it, because both first lists were the same text. The program now (`d578c7a3`) accepts it. The refusal was a fault and never a rule, and
+neither program was published. All other cases gave the same with both.
+
+### Which tree each check was of
+
+| Check | Tree |
+|---|---|
+| The 486 unit tests of `scion-cli`, `sdlc_approvals`, `learning_loop_tests`, `project_docs_tests`, `ship_tests` | `e9004f0f`, on the public head `75051481` |
+| Lint of `scion-cli`, `sdlc_records`, `rsi_limits`, `p0_hidden_dependencies`, `p5_layer_rejections`, `c4_layer_rules`, `a8_separation`, `p0_receipt`, `skills_tests` | `0d63fa8e` and documents, one test more than `e9004f0f` |
+| The walk through the six ways | `d578c7a3`, the same program |
+| Lint of the whole workspace | `b7f69251`, on the public head `196ed387`. Inherited, not run again |
+
+Since the last line, `sdlc/chain.rs`, `sdlc/command.rs` and tests of `scion-cli` changed here, all in the crate that was linted again, and a sheet of `scion-ui` changed on the public head. The hashes are
+those of the work before it was put on the public branch.
+
 ### A new app is verified on every tab
 
 `scion new` declares its tabs, so `scion verify` opens each. The first run found **46 blocking findings on the Explore tab** of every new app: the title of a `ProductCard` opens the
@@ -136,6 +196,7 @@ Each finding of SCION026 and SCION027 now ends with what to do instead.
 |---|---|
 | not executed | A third independent reading. Until it has been, the guide says not to rely on an approval |
 | not executed | `scion verify` on nine tabs of the starter templates: Search, Bag and Account of `commerce`, Explore, Inbox and Profile of `social`, Activity, Accounts and Settings of `dashboard`. A signal chooses the tab there and no router, so only the first tab of each can be opened. A router is the next change, and what the nine show then is reported here |
+| not executed | A `scion ship` of a project with records that is not a dry run |
 | not executed | Signing on Windows and Linux, and with a hardware key. OpenSSH 10.0 on macOS with a key in a file only |
 | for the owner | Which key approves. Until there is one, everything that waits for a signature is *open* and holds nothing up |
 | known limits | In the guide, under "What this does not do": who can rewrite the history, who has a shell on the computer that checks, the first list of approvers, and that whoever can push can block |
