@@ -257,6 +257,23 @@ The finger's part of `a6ea55d5` was published alone, as `e69ae721`. Checked on t
 
 More that the reader measured: the first start ever, 7.0 ms for Finance and 5.7 ms for Travel of Rust; and a release after an edit takes 15 s instead of 9 with `lto = "fat"` for hello-lippie, 41 instead of 28 for Finance.
 
+### The sheet that Scion draws itself
+
+Android and a browser have no sheet of the system here, so `BottomSheet` is drawn by Scion, also through `mount_native`. On iOS that is so for `BottomSheet::mount` alone. The two labs were tried with it on an emulator (by the workstream of the labs, with a runner from before `e69ae721`, and again with a newer one). What they found, and what became of it:
+
+| What a person sees | Why | State |
+|---|---|---|
+| The sheet lies under the tabs, and nothing above it goes dark | `cx.overlay` is laid out and mounted in the place it is called from, on every host. Called over the tabs it covers the window, called in a screen it does not | open. The overlay is to stay its caller's child in the tree of the app, and get its frame and its native parent from the root. Hung at the root of that tree, what is typed in a private box is written to the disk, which a test shows |
+| A slow drag leaves it out of sight and open | its heights are measured by the window, and it is only as high as what is in it | open, comes with the first |
+| A box is left that takes every tap | Android asked where the sheet had been laid out, and not where it is drawn | corrected. The decision runs on the JVM, and without the correction the test says "the sheet was dragged down, and a tap where it was is still taken for one on it". On a device *not executed* |
+| Back leaves the page, and the sheet stays | nobody told Back of the sheet | corrected: it closes the foremost one that a tap beside it closes. On the JVM; on a device *not executed* |
+| Closed by a flick, it opens out of sight, until the app is started again | a finger that lets go closes the sheet, and the engine still brings it to the nearest height, where it was when it was opened again | corrected. Without the correction: "after 150 points at 1875 it is open, 272 points below its place". Headless |
+| Its last row is under the buttons of the system | it has no room for them at its foot, as the one for UIKit has | open, comes with the first |
+
+The fifth came to one sheet and not to another for no other reason than their heights. In a window of 850 points the halfway mark of one is at 136 points and that of the other at 170, and the flick was 150 long. It is older than `e69ae721`: a slow drag of more than 382 points led there too. With that correction a flick does.
+
+The lightbox and the product detail of `scion-ui` close on a tap beside their content, and told the host that they do not. Back left the page beneath them, and by reading Escape did nothing in a browser. Corrected, headless. They had been taken for two that only the app can judge, because the word was read and not the line below it. Behind it is that the hosts do not agree: iOS gives VoiceOver's gesture to whatever a tap does, Android and the browser go by a flag. That is open. The rule is to be that Back, Escape and that gesture do what a tap beside the content does. It widens a hazard that is there today on one host for one gesture: an app whose tap closes nothing, and that has no button to close, holds its user there.
+
 ## 10. The clock of an app that rests
 
 | Why there are no frames | What is right | Until now |
