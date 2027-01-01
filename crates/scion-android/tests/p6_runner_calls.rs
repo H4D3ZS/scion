@@ -41,6 +41,7 @@ const FRAMEWORK: &[(&str, &str, &str)] = &[
     ("getRefreshRate", "()F", "android.view.Display"),
     ("getResources", "()Landroid/content/res/Resources;", "android.view.View"),
     ("getTextSize", "()F", "android.widget.TextView"),
+    ("i", "(Ljava/lang/String;Ljava/lang/String;)I", "android.util.Log"),
     ("isShown", "()Z", "android.view.View"),
     ("size", "()I", "java.util.List"),
 ];
@@ -112,15 +113,16 @@ fn arguments(code: &str, at: usize) -> Vec<&str> {
     found
 }
 
-/// Every `env.call_method(object, name, signature, ..)` Rust makes, as `name` -> signatures. The
-/// name and the signature are the second and third arguments, however they are written; one built at
+/// Every `env.call_method(object, name, signature, ..)` and `env.call_static_method(class, name, signature, ..)` Rust makes, as
+/// `name` -> signatures. The name and the signature are the second and third arguments, however they are written; one built at
 /// run time has no string there and is left out.
 fn calls() -> BTreeMap<String, BTreeSet<String>> {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for source in sources(&repo().join("crates/scion-android/src"), "rs") {
         let code = flat(&source);
-        for (at, _) in code.match_indices("call_method(") {
-            let arguments = arguments(&code, at + "call_method".len());
+        let (of_objects, of_classes) = (code.match_indices("call_method("), code.match_indices("call_static_method("));
+        for (at, call) in of_objects.chain(of_classes) {
+            let arguments = arguments(&code, at + call.len() - 1);
             let [_, name, signature, ..] = arguments.as_slice() else { continue };
             let name = between(name, 0, '"', '"');
             let signature = between(signature, 0, '"', '"');
@@ -182,8 +184,9 @@ fn declarations(java: &[String], name: &str) -> Vec<(String, Vec<String>)> {
         let code = flat(source);
         for (at, _) in code.match_indices(&format!(" {name}(")) {
             let Some(parameters) = between(&code, at, '(', ')') else { continue };
-            // A declaration has a body; a call has `;` or an operator after it.
-            if !code[at + name.len() + 1..].split(')').nth(1).is_some_and(|rest| rest.trim_start().starts_with('{')) {
+            // A declaration has a body, after what it throws; a call has `;` or an operator after it.
+            let is_body = |rest: &str| rest.trim_start().starts_with('{') || rest.trim_start().starts_with("throws ");
+            if !code[at + name.len() + 1..].split(')').nth(1).is_some_and(is_body) {
                 continue;
             }
             let Some(returns) = code[..at].split_whitespace().last() else { continue };
