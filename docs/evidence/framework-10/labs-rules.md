@@ -199,7 +199,7 @@ What is said about it:
 ### The first audit of `scion-go` and `scion-remote`
 
 Both have a `build_app` now, through which the phone starts them too. They declare no routes, so this is **their first screen only**, in 24 looks, at
-`e75e6823`. Both **failed**. Nothing was repaired.
+`e75e6823`. Both **failed**.
 
 | | `scion-go` | `scion-remote` |
 |---|---|---|
@@ -207,7 +207,18 @@ Both have a `build_app` now, through which the phone starts them too. They decla
 | Smaller than 44 points for a finger | 114: 71 of them by 2 points, and the lowest is 22 high | 243: between 30 and 40 high |
 | One control over another | 26 | none |
 
-- **The pale words have one cause:** both apps take the amber `F59E0B` as their accent and write with it on white. Only the light looks are red.
+- **The pale words had one cause, and it is corrected:** both apps took the amber `F59E0B` as their accent and wrote with it on white. In the light look
+  it is `7F5205` now, the same hue and darker. By calculation:
+
+  | | before | now |
+  |---|---|---|
+  | On white | 2.15:1 | 6.75:1 |
+  | On its own soft tint over white, where most of these words stand | 1.85:1 | 4.97:1 |
+
+  The audit does not count that tint (see below). A tone that just passes on white would have been green there and about 3.6:1 for a reader.
+  A test counts it. The Motion tab of `scion-go`, which no audit opens, wrote white on the amber itself; that is corrected as well.
+- **The small controls stay as they are.** How large a control of a tool for developers has to be is a decision, and not one for an audit. The one that a
+  person would notice is 22 points high.
 - **The 26 are not a fault of the app, by reading.** The buttons are scrolled out below the end of their scroller, which cuts them off above the tabs. The
   audit compares where controls were laid out and does not know that edge. That is a third gap of the audit, and this one is too strict.
 
@@ -218,6 +229,9 @@ Both have a `build_app` now, through which the phone starts them too. They decla
 - The tint of a half-transparent fill with no picture under it does not count.
 
 Both can pass words that nobody can read, and both are open.
+
+One more gap of the audit goes the other way. **It calls a control covered that is only scrolled out of sight:** it compares where controls were laid out
+and does not know that a scroller cuts off what lies beyond its edge. A check that finds faults where there are none costs its readers' trust.
 
 ## Seen in the native pictures, and open
 
