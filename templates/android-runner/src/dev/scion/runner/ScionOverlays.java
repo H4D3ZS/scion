@@ -12,23 +12,12 @@ import java.util.Map;
 
 /** The layers over a page, such as a sheet: which one the Back button closes, and where a tap reaches what is behind its content. */
 final class ScionOverlays {
-    private static final class Layer {
-        final View view;
-        final boolean closes;
-
-        Layer(View view, boolean closes) {
-            this.view = view;
-            this.closes = closes;
-        }
-    }
-
     /** In the order they came to the front. */
-    private final LinkedHashMap<Long, Layer> layers = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, View> layers = new LinkedHashMap<>();
 
-    /** {@code closes}: a tap beside its content closes it, and so does Back. */
-    void present(long id, View view, boolean closes) {
+    void present(long id, View view) {
         layers.remove(id);
-        layers.put(id, new Layer(view, closes));
+        layers.put(id, view);
     }
 
     void forget(long id) {
@@ -36,15 +25,14 @@ final class ScionOverlays {
     }
 
     /**
-     * The layer that Back closes: the foremost that shows, if it closes at all. One that {@code page} lies over, the page that Back
-     * would leave, does not count: nobody sees it.
+     * The layer that Back is for: the foremost that shows, or null. One that {@code page} lies over, the page that Back would
+     * leave, does not count: nobody sees it.
      */
-    Long toClose(View page) {
+    Long front(View page) {
         Long front = null;
-        for (Map.Entry<Long, Layer> entry : layers.entrySet()) {
-            Layer layer = entry.getValue();
-            if (layer.view.isShown() && !liesUnder(layer.view, page)) {
-                front = layer.closes ? entry.getKey() : null;
+        for (Map.Entry<Long, View> layer : layers.entrySet()) {
+            if (layer.getValue().isShown() && !liesUnder(layer.getValue(), page)) {
+                front = layer.getKey();
             }
         }
         return front;

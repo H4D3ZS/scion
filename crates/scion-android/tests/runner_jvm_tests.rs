@@ -1133,20 +1133,19 @@ public class Harness {
         ViewGroup root = new ViewGroup(0, 0, 400, 800), pages = all(root), beneath = all(pages), page = all(pages);
         ViewGroup old = all(beneath), own = all(page), app = all(root);
         ScionOverlays open = new ScionOverlays();
-        open.present(1, old, true); open.present(2, own, true); open.present(3, app, true);
-        check(open.toClose(page) == 3, "the foremost closes first");
+        open.present(1, old); open.present(2, own); open.present(3, app);
+        check(open.front(page) == 3, "the foremost closes first");
         app.visibility = View.GONE;
-        check(open.toClose(page) == 2, "then the sheet of the page");
+        check(open.front(page) == 2, "then the sheet of the page");
         own.visibility = View.GONE;
-        check(open.toClose(page) == null, "the sheet beneath the page is not seen, and Back is for the page");
-        check(open.toClose(null) == 1, "without a page over it, it is");
+        check(open.front(page) == null, "the sheet beneath the page is not seen, and Back is for the page");
+        check(open.front(null) == 1, "without a page over it, it is");
         page.visibility = View.GONE;
-        check(open.toClose(null) == 1, "nor when that page is gone");
+        check(open.front(null) == 1, "nor when that page is gone");
         page.visibility = own.visibility = View.VISIBLE;
-        open.present(2, own, false);
-        check(open.toClose(page) == null, "what does not close beside its content is not closed by Back, nor is what lies under it");
+        check(open.front(page) == 2, "the sheet of the page again");
         open.forget(2); open.forget(1);
-        check(open.toClose(page) == null, "what is gone is forgotten");
+        check(open.front(page) == null, "what is gone is forgotten");
         System.out.println("OK");
     }
 }"#),

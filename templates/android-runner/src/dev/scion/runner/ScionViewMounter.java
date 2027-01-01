@@ -459,21 +459,25 @@ public final class ScionViewMounter {
 
     /** Whether pressing or swiping Back stays inside the app (false lets Android preview home). */
     public boolean canHandleBack() {
-        return overlayToClose() != null || predictiveBackView() != null || !routeStack.isEmpty();
+        return overlays.front(backView()) != null || predictiveBackView() != null || !routeStack.isEmpty();
     }
 
-    /** What closes the sheet or dialog over the page, as a tap beside it does, or null. Back is for that first. */
-    private Long overlayToClose() {
-        Long id = overlays.toClose(backView());
-        View view = id == null ? null : views.get(id);
-        return view instanceof ScionFrameLayout ? ((ScionFrameLayout) view).tap : null;
-    }
-
-    /** Handles the system's Back: closes what is open over the page, or else leaves the page. */
+    /**
+     * Handles the system's Back. What is open over the page has it first, and the page stays. It does what a tap beside it does,
+     * which may be more than to close: a picture flies back. Where no tap closes it, Back does by itself. With neither of them it
+     * wants an answer, and nothing happens.
+     */
     public boolean handleBackPress() {
-        Long close = overlayToClose();
-        if (close != null) {
-            activity.dispatchClick(close);
+        Long front = overlays.front(backView());
+        if (front != null) {
+            View view = views.get(front);
+            Long tap = view instanceof ScionFrameLayout ? ((ScionFrameLayout) view).tap : null;
+            Long back = swipeHandlers.get(front);
+            if (tap != null) {
+                activity.dispatchClick(tap);
+            } else if (back != null) {
+                activity.dispatchSwipe(back, 1);
+            }
             return true;
         }
         // A visible predictive-back screen commits by delivering its Swipe handler.
@@ -1111,10 +1115,10 @@ public final class ScionViewMounter {
                 }
                 case OP_PRESENT_OVERLAY: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    boolean closes = opcodes[oi++] != 0;
+                    oi++; // Whether a tap beside its content closes it: then a tap is bound to it.
                     View view = views.get(id);
                     if (view != null) {
-                        overlays.present(id, view, closes);
+                        overlays.present(id, view);
                         view.bringToFront();
                         view.setElevation(dpToPx(24f));
                         if (view instanceof ScionFrameLayout) {
@@ -2184,7 +2188,7 @@ public final class ScionViewMounter {
 
     /** The page that a Back gesture moves. None while something is open over it: that closes, and the page stays. */
     private View predictiveBackView() {
-        return overlayToClose() == null ? backView() : null;
+        return overlays.front(backView()) == null ? backView() : null;
     }
 
     private View backView() {

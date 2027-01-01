@@ -1522,3 +1522,16 @@ fn the_state_of_the_app_goes_into_the_bundle_and_comes_out_before_it_is_built() 
     let given = init.find("runtime.restore_state(&left)").expect("the app gets it");
     assert!(given < init.find("builder(&mut runtime)").expect("the app is built"));
 }
+
+/// Who has Back while something is open over the page. Which one is in front is decided in `ScionOverlays`, which the JVM runs; this
+/// reads off the source in which order what is bound to it is asked.
+#[test]
+fn back_does_what_a_tap_beside_an_open_layer_does_and_waits_for_one_that_wants_an_answer() {
+    let mounter = java("ScionViewMounter");
+    let back = section(&mounter, "public boolean handleBackPress()", "View back = predictiveBackView();");
+    let at = |what: &str| back.find(what).unwrap_or_else(|| panic!("`{what}` is not in {back}"));
+    assert!(at("activity.dispatchClick(tap)") < at("activity.dispatchSwipe(back, 1)"), "a tap may do more than close");
+    assert!(back[at("activity.dispatchSwipe(back, 1)")..].contains("}\n            return true;"), "with neither of them the page stays");
+    assert!(mounter.contains("return overlays.front(backView()) != null || "), "the system asks the app first");
+    assert!(mounter.contains("return overlays.front(backView()) == null ? backView() : null;"), "and the page does not move meanwhile");
+}
