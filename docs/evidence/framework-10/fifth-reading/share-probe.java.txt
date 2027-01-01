@@ -1,0 +1,11 @@
+package dev.scion.runner;
+import android.content.*; import android.net.Uri; import java.io.*; import java.util.*; import java.util.concurrent.*;
+public final class Harness { static final LinkedBlockingQueue<String> HEARD=new LinkedBlockingQueue<>();
+ static Uri holds(String n,int bytes,CountDownLatch go,CountDownLatch full){ Uri u=Uri.parse("content://com.other.files/"+n); ContentResolver.FILES.put(u.toString(),new InputStream(){ int left=bytes; public int read(){return -1;}
+  public int read(byte[] b,int at,int len) throws IOException{ if(left==0){ full.countDown(); try{go.await();}catch(InterruptedException e){} return -1;} int k=Math.min(len,left); left-=k; return k; } }); return u; }
+ public static void main(String[] a) throws Exception { Context app=new Context(); ContentResolver.name="f"; ScionShared.mostBytes=10_000_000; CountDownLatch go=new CountDownLatch(1); int given=0;
+  for(int i=0;i<20;i++){ CountDownLatch full=new CountDownLatch(1); ScionShared.patienceMs=0; Intent in=new Intent(Intent.ACTION_SEND); in.putExtra(Intent.EXTRA_STREAM,holds("h"+i,9_000_000,go,full)); if(ScionShared.receive(app,in)&&full.await(10,TimeUnit.SECONDS))given++; }
+  long named=0; File box=new File("no_backup/scion_shared/received"); for(File f:box.listFiles()) for(File p:f.listFiles()) named+=p.length();
+  Process p=new ProcessBuilder("/usr/sbin/lsof","-nP","+L1","-a","-p",""+ProcessHandle.current().pid()).redirectErrorStream(true).start(); long held=0; int files=0;
+  for(String l:new String(p.getInputStream().readAllBytes()).split("\n")) if(l.contains("0-f")){ files++; for(String w:l.trim().split("\\s+")) if(w.equals("9000000")) held+=9_000_000; }
+  System.out.println("limit 10000000; shares that brought 9 MB each: "+given+"; bytes with a name in the inbox: "+named+"; deleted files still open: "+files+", bytes they hold: "+held); System.exit(0); } }

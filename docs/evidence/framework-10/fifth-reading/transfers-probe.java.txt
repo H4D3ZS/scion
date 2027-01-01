@@ -1,0 +1,42 @@
+package dev.scion.runner;
+import android.app.job.*; import android.content.Context; import com.sun.net.httpserver.*;
+import java.io.*; import java.net.*; import java.nio.file.*; import java.util.*; import java.util.concurrent.*;
+public final class Harness {
+  static final LinkedBlockingQueue<String> HEARD=new LinkedBlockingQueue<>(); static byte[] fetched;
+  static void event(String l,int how,long a,long b,String t){ if(how==0)return; try{ if(how==1&&t!=null){fetched=Files.readAllBytes(Paths.get(t));} }catch(IOException e){throw new AssertionError(e);} HEARD.add(how+"|"+a+"|"+t); }
+  static byte[] file=new byte[300_000]; static volatile CountDownLatch half; static volatile CountDownLatch sent=new CountDownLatch(1); static volatile int posts, body;
+  static String base; static int n;
+  static String start(String path,String more){ String name=""+(++n); String r=ScionTransfers.start("{\"name\":\""+name+"\",\"label\":\"L"+name+"\",\"url\":\""+base+path+"\",\"headers\":[],\"wifi\":false"+more+"}"); if(r!=null)throw new AssertionError(r); return name; }
+  static JobParameters job(String name){ for(JobInfo j:Context.JOBS.jobs.values()) if(j.extras.getString("scion.transfer","").equals(name)) return new JobParameters(j.extras); throw new AssertionError(); }
+  public static void main(String[] x) throws Exception {
+    new Random(7).nextBytes(file);
+    HttpServer s=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+    s.setExecutor(Executors.newCachedThreadPool(r->{Thread t=new Thread(r);t.setDaemon(true);return t;}));
+    s.createContext("/",it->{ if(it.getRequestMethod().equals("POST")){ posts++; try{ body+=it.getRequestBody().readAllBytes().length; it.sendResponseHeaders(201,-1);}catch(IOException e){} it.close(); return; }
+      // No ETag: an ordinary server whose files have no name for their version.
+      it.sendResponseHeaders(200,file.length); OutputStream o=it.getResponseBody(); CountDownLatch h=half;
+      if(h!=null){ half=null; o.write(file,0,150_000); o.flush(); sent.countDown(); try{h.await();}catch(InterruptedException e){} o.write(file,150_000,150_000);} else o.write(file); it.close(); });
+    s.start(); base="http://127.0.0.1:"+s.getAddress().getPort();
+    ScionJobService.attach(new Context());
+    // 1. A POST whose job is taken back before its connection is there.
+    Files.write(Paths.get("photo"),file);
+    CountDownLatch a=new CountDownLatch(1); ArrayDeque<CountDownLatch> waits=new ArrayDeque<>(List.of(a)); CountDownLatch in=new CountDownLatch(1);
+    ProxySelector.setDefault(new ProxySelector(){ public List<Proxy> select(URI u){ CountDownLatch w; synchronized(waits){w=waits.poll();} if(w!=null){ in.countDown(); try{w.await();}catch(InterruptedException e){} } return List.of(Proxy.NO_PROXY);} public void connectFailed(URI u,SocketAddress q,IOException e){} });
+    String post=start("/up",",\"from\":\"photo\",\"method\":\"POST\"");
+    ScionTransfers t=new ScionTransfers(); t.onStartJob(job(post)); in.await(); // it is connecting
+    System.out.println("1 stop asks for another job: "+t.onStopJob(job(post))); a.countDown();
+    System.out.println("1 app hears: "+HEARD.poll(5,TimeUnit.SECONDS)+"; server: posts="+posts+" body bytes="+body+"; job file kept: "+new File("scion_transfers/"+post+".json").exists());
+    // 2. A download that still connects when its job is taken back; two more jobs; then it goes on.
+    HEARD.clear(); CountDownLatch b=new CountDownLatch(1); synchronized(waits){waits.add(b);}
+    String map=start("/map",""); ScionTransfers A=new ScionTransfers(); A.onStartJob(job(map)); while(!waits.isEmpty())Thread.sleep(5); A.onStopJob(job(map));
+    JobService.OVER.clear(); long at=System.nanoTime(); new ScionTransfers().onStartJob(job(map));
+    System.out.println("2 second job: again="+JobService.OVER.poll(90,TimeUnit.SECONDS)+" after "+(System.nanoTime()-at)/1_000_000_000L+" s");
+    CountDownLatch h=new CountDownLatch(1); half=h; sent=new CountDownLatch(1);
+    new ScionTransfers().onStartJob(job(map)); System.out.println("2 third job moves while the first is alive: "+sent.await(5,TimeUnit.SECONDS)); Thread.sleep(500);
+    File part=new File("scion_transfers/"+map+".part"); System.out.println("2 part before the first goes on: "+part.length());
+    b.countDown(); Thread.sleep(1500); System.out.println("2 part after: "+part.length());
+    h.countDown(); String heard=HEARD.poll(10,TimeUnit.SECONDS); int wrong=-1; if(fetched!=null){wrong=0; for(int i=0;i<Math.min(file.length,fetched.length);i++) if(file[i]!=fetched[i])wrong++;}
+    System.out.println("2 app hears: "+heard+"; length "+(fetched==null?-1:fetched.length)+" of "+file.length+", wrong bytes "+wrong);
+    System.exit(0);
+  }
+}
