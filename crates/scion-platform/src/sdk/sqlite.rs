@@ -295,6 +295,21 @@ mod tests {
         assert!(db.execute("INSERT INTO stops VALUES (2, 'nowhere')", &[]).is_err());
     }
 
+    /// As many as before, and another one.
+    #[test]
+    fn a_step_that_repairs_one_row_and_breaks_another_is_refused() {
+        let db = Database::open_in_memory().unwrap();
+        db.migrate(&[TRIPS]).unwrap();
+        db.execute("PRAGMA foreign_keys=OFF", &[]).unwrap();
+        db.execute("INSERT INTO trips VALUES (1, 'Lisbon'), (2, 'Porto')", &[]).unwrap();
+        db.execute("INSERT INTO stops VALUES (1, 'Belem'), (77, 'nowhere')", &[]).unwrap();
+        let step = "DELETE FROM stops WHERE name = 'nowhere'; DELETE FROM trips WHERE id = 1";
+        assert!(db.migrate(&[TRIPS, step]).is_err());
+        assert_eq!(count(&db, "trips"), Some(SqlValue::Integer(2)));
+        // A table that gets another name brings its old fault along, and that is no new one.
+        db.migrate(&[TRIPS, "ALTER TABLE stops RENAME TO places"]).unwrap();
+    }
+
     #[test]
     fn a_step_that_fails_leaves_nothing_of_itself_and_a_later_version_is_refused() {
         let db = Database::open_in_memory().unwrap();

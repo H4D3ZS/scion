@@ -131,3 +131,89 @@ fn ended_after_every_step_the_app_comes_back_as_it_was() {
         assert!(missing.is_empty() && new.is_empty(), "{name}:\n  gone: {missing:#?}\n  new: {new:#?}");
     }
 }
+
+/// The app that is there, built again because the phone went dark or light.
+fn switched(h: Harness, root: &Path) -> (Harness, App) {
+    let height = h.rt.viewport().height;
+    switched_in(h, root, height)
+}
+
+/// The same in a window that has another height by then.
+fn switched_in(h: Harness, root: &Path, height: f32) -> (Harness, App) {
+    let mut before = h.rt;
+    let vp = Viewport { dark_mode: !before.viewport().dark_mode, height, ..before.viewport() };
+    before.set_viewport(vp);
+    assert!(before.needs_restyle());
+    let mut app = None;
+    let h = Harness::mount(vp, theme_for(vp.dark_mode).surface, |rt| {
+        *rt = before.successor();
+        app = Some(rt.build(|cx| {
+            let store = Store::at(cx, TODAY, root);
+            mount(cx, store)
+        }));
+    });
+    (h, app.expect("the app"))
+}
+
+/// The sun sets after each step. No screen empties itself for that, and the test names every one that does.
+#[test]
+fn a_switch_to_dark_after_every_step_costs_nothing() {
+    let root = Scratch::new("restoration-every-dark");
+    {
+        let mut rt = Runtime::new();
+        let store = rt.build(|cx| Store::at(cx, TODAY, &*root));
+        store.update_traveller(|me| me.onboarded = true);
+    }
+    let (mut h, mut app) = launch(&root, None);
+    let mut emptied = Vec::new();
+    for (name, step) in PLANNING {
+        step(&mut h, app);
+        settle(&mut h);
+        let (before, route) = (shown(&h), h.rt.enter(|| app.router.current()));
+        (h, app) = switched(h, &root);
+        settle(&mut h);
+        assert_eq!(h.rt.enter(|| app.router.current()), route, "{name}: another screen");
+        let after = shown(&h);
+        let gone: Vec<_> = before.iter().filter(|line| !after.contains(line)).collect();
+        let new: Vec<_> = after.iter().filter(|line| !before.contains(line)).collect();
+        if !gone.is_empty() || !new.is_empty() {
+            emptied.push(format!("{route:?}, {name}:\n  gone: {gone:#?}\n  new: {new:#?}"));
+        }
+    }
+    assert!(emptied.is_empty(), "{} of {} steps:\n{}", emptied.len(), PLANNING.len(), emptied.join("\n"));
+}
+
+/// What stands in the fields that are on the screen.
+fn typed(h: &Harness) -> Vec<String> {
+    let fields = h.rt.nodes().filter(|(id, node)| node.kind == WidgetKind::TextInput && !h.hidden(*id));
+    fields.filter_map(|(_, node)| node.text.clone().filter(|text| !text.is_empty())).collect()
+}
+
+/// The sun sets after each step, and the window has another height each time. A list has other rows on the screen then, so only what
+/// somebody typed is compared.
+#[test]
+fn a_switch_to_dark_in_another_window_costs_nothing_that_was_typed() {
+    let root = Scratch::new("restoration-every-window");
+    {
+        let mut rt = Runtime::new();
+        let store = rt.build(|cx| Store::at(cx, TODAY, &*root));
+        store.update_traveller(|me| me.onboarded = true);
+    }
+    let (mut h, mut app) = launch(&root, None);
+    let mut emptied = Vec::new();
+    for (name, step) in PLANNING {
+        step(&mut h, app);
+        settle(&mut h);
+        let (before, route) = (typed(&h), h.rt.enter(|| app.router.current()));
+        let height = if h.rt.viewport().height > 750.0 { 620.0 } else { 812.0 };
+        (h, app) = switched_in(h, &root, height);
+        settle(&mut h);
+        assert_eq!(h.rt.enter(|| app.router.current()), route, "{name}: another screen");
+        let after = typed(&h);
+        let gone: Vec<_> = before.iter().filter(|line| !after.contains(line)).collect();
+        if !gone.is_empty() {
+            emptied.push(format!("{route:?}, {name}:\n  gone: {gone:#?}"));
+        }
+    }
+    assert!(emptied.is_empty(), "{} of {} steps:\n{}", emptied.len(), PLANNING.len(), emptied.join("\n"));
+}
