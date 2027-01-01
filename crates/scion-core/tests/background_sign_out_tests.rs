@@ -28,12 +28,16 @@ fn a_sign_out_stops_what_carries_on_also_before_it_has_begun() {
 
     let (began, has_begun) = mpsc::channel();
     let (left, has_left) = mpsc::channel();
+    let (ends_now, may_end) = mpsc::channel::<()>();
     background::carry_on("export", "Exporting Mia's orders", "", move |task| {
         began.send(()).unwrap();
         while !task.is_expired() {
             std::thread::yield_now();
         }
+        // It has heard it and has said how it went, and still writes the line that it was at.
+        task.finish(false);
         left.send(()).unwrap();
+        may_end.recv_timeout(Duration::from_secs(30)).unwrap();
     })
     .unwrap();
     background::carry_on("later", "Mia's photos", "", |_| panic!("it had not begun")).unwrap();
@@ -48,5 +52,15 @@ fn a_sign_out_stops_what_carries_on_also_before_it_has_begun() {
     let run = later.lock().unwrap().take().unwrap();
     run();
     assert_eq!(*ends.lock().unwrap(), ["export false", "later false"]);
+    // An app that tries again, as it is told to, hears of the one that still writes, and not of the other.
+    let still = signed_out().left;
+    let work = still.iter().find(|part| part.what.contains("goes on")).expect("its thread has not ended");
+    assert!(work.why.message().contains("Exporting Mia's orders") && !work.why.message().contains("Mia's photos"));
+    ends_now.send(()).unwrap();
+    let until = std::time::Instant::now() + wait;
+    while signed_out().left.iter().any(|part| part.what.contains("goes on")) {
+        assert!(std::time::Instant::now() < until, "its thread has ended, and it is still named");
+        std::thread::yield_now();
+    }
     assert!(signed_out().left.iter().all(|part| !part.what.contains("goes on")), "nothing is left of it");
 }
