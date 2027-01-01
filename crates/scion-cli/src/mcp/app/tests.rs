@@ -256,6 +256,11 @@ fn a_crate_beside_the_app_is_source_of_the_app() {
         write(file, "");
         write("Cargo.toml", "[workspace]\nmembers = [\"apps/shop\", \"crates/shared\", \"crates/other\"]\nresolver = \"3\"\n");
     }
+    // Where Cargo cannot resolve the project, more is looked at and not less.
+    fs::remove_file(dir.path().join("Cargo.lock")).unwrap();
+    let source = Source::of(&dir.path().join("apps/shop"));
+    write("crates/shared/src/lib.rs", "// edited");
+    assert!(source.has_changed(), "{:?}", source.places);
 }
 
 #[test]

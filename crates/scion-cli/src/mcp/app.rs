@@ -520,8 +520,16 @@ impl Source {
     /// The source of the app at `root`: its directory, and every crate beside it that it is built with, with the manifest and the
     /// lockfile of its workspace. A crate that two apps share is source of both.
     fn of(root: &Path) -> Self {
-        let asked = crate::lockfile::cargo().args(["metadata", "--offline", "--format-version", "1"]).current_dir(root).output();
-        let metadata: Value = asked.ok().and_then(|out| serde_json::from_slice(&out.stdout).ok()).unwrap_or_default();
+        let ask = |more: &[&str]| -> Value {
+            let asked = crate::lockfile::cargo().args(["metadata", "--offline", "--format-version", "1"]).args(more).current_dir(root).output();
+            asked.ok().and_then(|out| serde_json::from_slice(&out.stdout).ok()).unwrap_or_default()
+        };
+        let mut metadata = ask(&[]);
+        // Cargo wants the crates of every platform for that, and one may never have been downloaded. Then every member counts.
+        let all = metadata["resolve"].is_null();
+        if all {
+            metadata = ask(&["--no-deps"]);
+        }
         let mut places = vec![root.canonicalize().unwrap_or_else(|_| root.to_path_buf())];
         // From the app on: another member of the workspace is not in it.
         let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
@@ -533,8 +541,12 @@ impl Source {
             at += 1;
         }
         let packages = list(&metadata["packages"]);
-        let beside = packages.iter().filter(|package| package["source"].is_null() && built_with.contains(&package["id"]));
-        for dir in beside.filter_map(|package| Path::new(package["manifest_path"].as_str()?).parent()) {
+        let beside = packages.iter().filter(|package| package["source"].is_null() && (all || built_with.contains(&package["id"])));
+        let dirs = beside.flat_map(|package| {
+            let needs = package["dependencies"].as_array().into_iter().flatten().filter_map(|need| need["path"].as_str().map(Path::new));
+            needs.chain(package["manifest_path"].as_str().and_then(|manifest| Path::new(manifest).parent()))
+        });
+        for dir in dirs {
             if !places.iter().any(|place| dir.starts_with(place)) {
                 places.push(dir.to_path_buf());
             }

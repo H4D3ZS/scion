@@ -35,9 +35,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   in the browser, is not held. **On Linux and Windows nothing holds them**: point the app at a test server, or start
   the server with `--read-only`, which runs nothing. `network` in the first answer says which it is.
 - `open_app` builds again after an edit of any crate that the app is built with, also of one beside it in its workspace. It looked only
-  below `--root`, and answered from the old build without a word. **One limit is left: where Cargo cannot list all the crates the app
-  uses — for instance when the crates of another platform were never fetched — an edit beside the app can still be missed. A repair
-  for that is written and not yet released.**
+  below `--root`, and answered from the old build without a word.
 - `scion verify` and `native_picture` tap nothing and are not held: what a screen requests as it opens goes out, as before.
 - `scion verify --gate` runs the tests of the app, `scion check --strict` and `scion verify`, and gives one short answer. A check that
   could not look at everything, for example on a computer without the Android SDK, is `not executed` with the reason, and the whole has
