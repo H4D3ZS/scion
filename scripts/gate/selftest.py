@@ -464,9 +464,9 @@ def main():
           f"the file of removed units says {names!r}, expected one line for pkg-stale and none for pkg-fresh")
 
     direct, missing, nocmd = cannot_start()
-    judge(direct[0] == 2 and "execute bit" in direct[1] and missing[0] == 2 and "cannot be read" in missing[1]
+    judge(direct[0] == 2 and "execute bit" in direct[1] and missing[0] == 2 and "is not there" in missing[1]
           and nocmd[0] == 2 and "not a command" in nocmd[1],
-          "a job whose command cannot be started is refused at once, and says which of the three reasons it is",
+          "a job whose command cannot be started is refused at once, and says which one thing is wrong",
           f"the three refusals were {direct!r}, {missing!r}, {nocmd!r}")
 
     told, wrote_pid, was_alive, went = detached()[:4]

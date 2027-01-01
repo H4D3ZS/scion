@@ -36,10 +36,13 @@ case $starts in
 esac
 case $starts in
   */*|.*)
+    # Say which of the two it is. The first version named both and left the reader to find out, which a workstream
+    # asked about within the hour: "is not there, or has no execute bit" costs a look that the script already took.
+    [ -e "$starts" ] || { echo "cannot start: $starts is not there"; exit 2; }
     if [ -n "$read_only" ]; then
-      [ -r "$starts" ] || { echo "cannot start: $starts is not there, or cannot be read"; exit 2; }
+      [ -r "$starts" ] || { echo "cannot start: $starts cannot be read"; exit 2; }
     else
-      [ -x "$starts" ] || { echo "cannot start: $starts is not there, or has no execute bit"; exit 2; }
+      [ -x "$starts" ] || { echo "cannot start: $starts has no execute bit: chmod +x it, or run it with bash"; exit 2; }
     fi ;;
   *) command -v "$starts" >/dev/null || { echo "cannot start: $starts is not a command on this machine"; exit 2; } ;;
 esac
