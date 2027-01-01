@@ -90,6 +90,8 @@ pub fn has_cranelift_backend() -> bool {
 /// Runs the incremental `scion dev` build + package + watch loop using the shared
 /// [`ScionCargoRunner`] artifact directory with zero Xcode DerivedData and zero Gradle.
 pub fn run_dev(opts: &DevOptions) -> Result<(), String> {
+    let sources = &opts.project_root;
+    let opts = &DevOptions { project_root: directory_of(&opts.package, sources)?, ..opts.clone() };
     // Android and its linker are only built with the default backend.
     let use_cranelift = opts.platform == "ios" && opts.mac.is_none() && has_cranelift_backend();
     println!(
@@ -109,10 +111,10 @@ pub fn run_dev(opts: &DevOptions) -> Result<(), String> {
 
     println!("[scion dev] watching source files for incremental reloads (Ctrl+C to stop)...");
     let mut explained: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut last_mtime = latest_source_mtime(&opts.project_root);
+    let mut last_mtime = latest_source_mtime(sources);
     loop {
         std::thread::sleep(Duration::from_millis(250));
-        let current = latest_source_mtime(&opts.project_root);
+        let current = latest_source_mtime(sources);
         if current > last_mtime {
             last_mtime = current;
             let t0 = Instant::now();
@@ -138,6 +140,56 @@ pub fn run_dev(opts: &DevOptions) -> Result<(), String> {
                 }
             }
         }
+    }
+}
+
+/// The directory whose `scion.toml` and `assets/` the app `package` is packaged with, for a command run in `found`. In a
+/// workspace that is the package's own, not the one the command was typed in: the app would be built under another name
+/// and with the pictures of another.
+///
+/// # Errors
+/// When `package` is not in the project at `found`, or the two disagree about which `scion.toml` is the app's.
+fn directory_of(package: &str, found: &Path) -> Result<PathBuf, String> {
+    let at = found.display();
+    let metadata = crate::release_audit::cargo_metadata(found).ok_or_else(|| {
+        format!("Cargo cannot read the project at {at}, so nothing says where the package `{package}` is: `cargo metadata --no-deps` there shows why")
+    })?;
+    let packages: Vec<(&str, &Path)> = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|each| Some((each["name"].as_str()?, Path::new(each["manifest_path"].as_str()?).parent()?)))
+        .collect();
+    let (_, own) = packages
+        .iter()
+        .find(|(name, _)| *name == package)
+        .ok_or_else(|| format!("the package `{package}` is not in the project at {at}: name one that is, or the project with `--dir`"))?;
+    let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
+    if same(own, found) {
+        return Ok(found.to_path_buf());
+    }
+    let described = |dir: &Path| dir.join("scion.toml").is_file();
+    match (described(own), described(found)) {
+        (true, false) => Ok(own.to_path_buf()),
+        (true, true) => Err(format!(
+            "the package `{package}` has a scion.toml in {own}, and the project at {at} has another: run this with `--dir {own}`",
+            own = own.display(),
+        )),
+        (false, true) => {
+            let meant = ScionToml::load(found).ok().and_then(|toml| toml.get("dev.package"));
+            let other = packages.iter().find(|(_, dir)| same(dir, found)).map(|(name, _)| *name);
+            match other {
+                Some(other) if meant.as_deref() != Some(package) => Err(format!(
+                    "the package `{package}` has no scion.toml in {}, and the one of the project at {at} is that of `{other}`: \
+                     give `{package}` its own, or name it as `package` under `[dev]` in the project's",
+                    own.display(),
+                )),
+                _ => Ok(found.to_path_buf()),
+            }
+        }
+        // Nothing names the app here, so its name is the same from both. Its pictures are not.
+        (false, false) if own.join(crate::app_assets::DIR).is_dir() => Ok(own.to_path_buf()),
+        (false, false) => Ok(found.to_path_buf()),
     }
 }
 
@@ -345,4 +397,56 @@ pub fn perf_overlay_requested(project_root: &Path) -> bool {
         .ok()
         .and_then(|t| t.get("dev.perf_overlay"))
         .is_some_and(|v| v == "true")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_is_packaged_as_itself_from_every_directory_of_its_workspace() {
+        let dir = crate::temp_dir::TempDirGuard::new("directory_of").unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let krate = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        write("Cargo.toml", "[workspace]\nmembers = [\"apps/*\"]\nresolver = \"3\"\n");
+        // Put together here: `scion check` takes a whole name in the source for a file that has to be there.
+        let asset = |file: &str| format!("{}/{file}", crate::app_assets::DIR);
+        write(&asset("mascot.webp"), "of the repository");
+        write("apps/travel/Cargo.toml", &krate("travel"));
+        write("apps/travel/src/lib.rs", "");
+        write("apps/travel/scion.toml", "[app]\nname = \"Travel\"\nbundle_id = \"dev.example.travel\"\n");
+        write(&format!("apps/travel/{}", asset("lisbon.jpg")), "of the app");
+        write("apps/plain/Cargo.toml", &krate("plain"));
+        write("apps/plain/src/lib.rs", "");
+
+        for from in ["", "apps/travel", "apps/plain"] {
+            let project = directory_of("travel", &dir.path().join(from)).unwrap();
+            for platform in [ShipPlatform::Ios, ShipPlatform::Android] {
+                let app = app_options(platform, "travel", &project).unwrap();
+                assert_eq!(app.resolved_bundle_id(), "dev.example.travel", "from `{from}`");
+            }
+            assert_eq!(crate::app_assets::list(&project).unwrap(), [asset("lisbon.jpg")], "from `{from}`");
+        }
+
+        // Two that claim to be the app's: both are named, and neither is taken.
+        let refusal = |package: &str| directory_of(package, dir.path()).unwrap_err();
+        write("scion.toml", "[app]\nname = \"Shop\"\n");
+        let error = refusal("travel");
+        assert!(error.contains("`travel`") && error.contains("apps/travel`") && error.contains(&dir.path().display().to_string()), "{error}");
+        // A file for the whole workspace speaks for an app without one, until it is that of another package.
+        assert_eq!(directory_of("plain", dir.path()).unwrap(), dir.path());
+        write("Cargo.toml", &format!("{}[workspace]\nmembers = [\"apps/*\"]\n", krate("shop")));
+        write("src/lib.rs", "");
+        let error = refusal("plain");
+        assert!(error.contains("`plain`") && error.contains("`shop`"), "{error}");
+        write("scion.toml", "[app]\nname = \"Shop\"\n[dev]\npackage = \"plain\"\n");
+        assert_eq!(directory_of("plain", dir.path()).unwrap(), dir.path());
+
+        let error = refusal("absent");
+        assert!(error.contains("`absent`") && error.contains(&dir.path().display().to_string()), "{error}");
+    }
 }
