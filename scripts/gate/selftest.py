@@ -9,6 +9,8 @@
 4. Jobs that wait for the lock run in the order they came, a reserved one goes next although it came later, and one that waits
    for somebody while it holds the lock is ended.
 5. The parts of the gate are the whole of it, and in-parts.sh passes when each of them did, and not when one did not.
+6. reclaim.sh, against folders of different ages: it takes the stale build units and the stale harnesses, spares the fresh
+   ones, shared-deps and every other project's folder, and names what it removed and whose folder it is.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -89,6 +91,35 @@ def full_disk(command, when, room="0"):
         done = subprocess.run([str(h / "checkout/scripts/gate/run.sh"), "t", *command], cwd=h, env=env(h, FULL=when, CARGO_EXIT="1" if when == "failed" else "0", SCION_GATE_ROOM=room),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         return done.returncode, done.stdout
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+def reclaimed():
+    """What the real reclaim.sh deletes in a home of its own, and what it leaves. Everywhere else in this file the script is
+    a stand-in that only echoes, which proves that run.sh calls it and nothing about what it does. It deletes from a folder
+    every workstream builds in, so what it spares is worth a test of its own. Asked for on 1 January by the workstream whose
+    own job had the same line."""
+    h = home(False)
+    try:
+        own = h / ".cargo/targets/scion-test"
+        write(h / "tools/cargo", f'#!/bin/bash\n[ "$1" = metadata ] && exec echo \'{{"build_directory":"{own}","target_directory":"{own}"}}\'\nexit 0\n')
+        write(h / "tools/pgrep", "#!/bin/bash\nexit 1\n")  # No compiler runs here, so that guard cannot decide the case.
+        # The script reads Cargo's answer through `python3`, and in this home that is a stand-in which parses nothing: with
+        # it the script only ever says "Cargo does not say where it builds". This one is the real interpreter.
+        write(h / "tools/python3", f'#!/bin/bash\nexec {sys.executable} "$@"\n')
+        stale, fresh = time.time() - 7200, time.time()
+        made = {"scion-test/debug/build/pkg-stale/out": stale, "scion-test/debug/build/pkg-fresh/out": fresh,
+                "scion-test/debug/incremental/a-1": stale, "shared-deps": stale,
+                "scion-verify-harness-stale": stale, "scion-verify-harness-fresh": fresh,
+                "adder-stale": stale, "scion-perf-stale": stale}
+        for where in made:
+            (h / ".cargo/targets" / where).mkdir(parents=True, exist_ok=True)
+        for where, when in sorted(made.items(), key=lambda kv: -len(kv[0])):  # Children before parents.
+            os.utime(h / ".cargo/targets" / where, (when, when))
+        done = subprocess.run([str(h / "checkout/scripts/gate/reclaim.sh"), "--locked", "60"], cwd=h, env=env(h),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        return {where for where in made if (h / ".cargo/targets" / where).exists()}, done.stdout
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -311,6 +342,14 @@ def main():
         (got, much), (_, enough) = full_disk(suite, when, "1000000"), full_disk(suite, when)
         judge(got == want and "reclaim --locked 60" in much and "reclaim --" not in enough, f"too little room after exit {want}: it makes room for the next one, and exits {got}",
               f"too little room after exit {want}: exit {got}\n{much[-800:]}")
+    left, said = reclaimed()
+    spared = {"scion-test/debug/build/pkg-fresh/out", "shared-deps", "scion-verify-harness-fresh", "adder-stale", "scion-perf-stale"}
+    judge(left == spared, "the cleanup takes the stale units and the stale harness, and spares the fresh ones, shared-deps and every other project's folder",
+          f"the cleanup left {sorted(left)}, expected {sorted(spared)}\n{said[-600:]}")
+    judge("scion-verify-harness-stale" in said and "scion-test" in said and "every workstream builds in" in said,
+          "it names what it removed outside the folder, and whose folder it is",
+          f"the cleanup does not say what it took or whose folder it is:\n{said[-600:]}")
+
     print(f"selftest: FAILED, {len(faults)}" if faults else "selftest: passed")
     return 1 if faults else 0
 
