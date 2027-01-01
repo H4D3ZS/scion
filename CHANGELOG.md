@@ -84,6 +84,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   | 4,000 | 209.5 million | 148.2 million | **−29 %** |
   | 8,000 | 744.8 million | 406.0 million | **−45 %** |
 
+  Each figure in this entry was measured in **one process per commit**, so read every whole per cent as "about": they are good to
+  roughly ±3 %, and ±4 % for leaving a screen. A later tool runs each program in eight processes in turn and takes the lowest count,
+  which brings the scatter under 0.5 %; the figures below predate it. **−28 % and "two to three times" stand at that tolerance.**
   In time at 8,000 rows, quickest of five runs: **38.5 ms against 77.8**. Building changes by +2, −27 and −37 % at those three sizes.
   **Leaving is dearer at every size: +17, +31 and +49 %, at 8,000 rows 13.3 ms against 8.8.** A **plain** list is cheaper to build
   (−41 to −67 %) and to go dark (**−28 % at 1,000 rows and −71 % at 8,000**). To leave, it takes two to three times the instructions,
