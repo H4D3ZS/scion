@@ -16,19 +16,23 @@
 # GiB. On a fall of more than `--fall` GiB between two samples it also writes, as comment lines, the size of
 # each place that is large enough to be the cause. A `du` of all of them every five seconds would cost more
 # than the jobs it watches; on a fall it costs nothing that matters, and a fall is the only moment anyone
-# reads. Append only: the file is evidence, so nothing here truncates it.
+# reads. A fall is measured against the most room seen in the last quarter of an hour, so that a slow decline is
+# caught as well as a sudden one, and no more than one look is taken every two minutes. Append only: the file is
+# evidence, so nothing here truncates it. Only one recorder may write a file; a second refuses.
 #
 # It names no job it cannot see. A machine with no job holding the lock records `none`, which is a fact and
 # not an absence of one.
 set -u
 
 out=; once=; every=${SCION_SPACE_EVERY:-5}; fall=${SCION_SPACE_FALL:-2}; last=${SCION_SPACE_LAST:-}
+window=${SCION_SPACE_WINDOW:-900}; cooldown=${SCION_SPACE_COOLDOWN:-120}; hi=; hi_at=0; looked=0
 while [ $# -gt 0 ]; do
   case $1 in
     --once) once=1 ;;
     --every) every=$2; shift ;;
     --fall) fall=$2; shift ;;
     --last) last=$2; shift ;;
+    --window) window=$2; shift ;;
     -*) echo "space.sh: unknown option $1" >&2; exit 2 ;;
     *) out=$1 ;;
   esac
@@ -43,6 +47,21 @@ shared=${SCION_SPACE_SHARED:-$HOME/.cargo/targets/scion-9a7cab63}
 read -ra places <<<"${SCION_SPACE_DIRS:-$HOME/.cargo/targets $HOME/.scion/cache $HOME/.scion-swarm /private/tmp}"
 
 mkdir -p "$(dirname "$out")"
+# One recorder at a time. Two of them ran on 1 January after a restart and their lines tore each other's in the record,
+# which the fifth reading found: rows of three fields, and a row reading "works". A torn record is worse than none,
+# because somebody reads it as evidence.
+mine=$out.recorder
+if [ -z "$once" ]; then
+  if [ -s "$mine" ] && kill -0 "$(cat "$mine")" 2>/dev/null; then
+    echo "a recorder is already writing $out as pid $(cat "$mine"); stop that one first" >&2
+    exit 2
+  fi
+  echo $$ > "$mine"
+  # The second trap must exit. A handler that only tidies up leaves the loop running, so the recorder could not be
+  # stopped with a signal at all — found when the selftest tried to end it and waited ten seconds for nothing.
+  trap 'rm -f "$mine"' EXIT
+  trap 'rm -f "$mine"; exit 143' INT TERM
+fi
 [ -s "$out" ] || printf 'time\tfree_gib\tholder\tshared_gib\n' >> "$out"
 
 free_gib() { df -k "$HOME" | awk 'NR==2{printf "%.1f", $4 / 1048576}'; }
@@ -65,7 +84,14 @@ while :; do
   size=$(du -sk "$shared" 2>/dev/null | awk '{printf "%d", $1 / 1048576}')
   printf '%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$free" "$holder" "${size:-?}" >> "$out"
 
-  if [ -n "$last" ] && [ "${last%%.*}" -gt "$(( ${free%%.*} + fall ))" ]; then
+  # A fall is measured against the most room seen in the last `window` seconds, not against the sample before. The first
+  # version compared neighbours, and the fifth reading caught what that misses: the room went from 25.9 to 16.7 GiB over
+  # half an hour on 1 January without two neighbouring samples ever differing by two, so not one look was taken.
+  now=$(date +%s)
+  if [ -z "$hi" ] || [ "${free%%.*}" -gt "${hi%%.*}" ] || [ $(( now - hi_at )) -gt "$window" ]; then hi=$free; hi_at=$now; fi
+  [ -n "$last" ] && [ "${last%%.*}" -gt "$(( ${free%%.*} + fall ))" ] && hi=$last  # --last forces one, for the selftest.
+  if [ "${hi%%.*}" -gt "$(( ${free%%.*} + fall ))" ] && [ $(( now - looked )) -ge "$cooldown" ]; then
+    looked=$now; last=$hi
     {
       printf '# %s  fell %s -> %s GiB while %s held the lock\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$last" "$free" "$holder"
       for d in "${places[@]}"; do

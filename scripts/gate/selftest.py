@@ -13,8 +13,9 @@
    ones, shared-deps and every other project's folder, and names what it removed and whose folder it is.
 7. detached.sh writes the pid of its job before the job runs anything, and says so, so that a job which was killed can be
    told from one that is still waiting: the pid is there and no end mark is.
-8. space.sh, against a stand-in process tree: one sample names the job that holds the lock and not the one waiting for it,
-   and a fall makes it write how far the room fell and the size of each place that could be holding it.
+8. space.sh, against a stand-in process tree and a stand-in disk: one sample names the job that holds the lock and not the
+   one waiting for it; a fall, sudden or a gigabyte at a time, makes it write the size of each place that could hold the
+   room; and a second recorder on one file refuses rather than tearing the first one's rows.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -178,6 +179,34 @@ def spaced():
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         return out.read_text() if out.exists() else "", done.stdout
     finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+def slow_fall():
+    """A fall of two gigabytes taken one at a time. The first recorder compared each sample with the one before, so a room that
+    went from 25.9 to 16.7 GiB over half an hour on 1 January never set off one look; the fifth reading found that. `df` here
+    gives a gigabyte less each time it is asked. Also: a second recorder on one file must refuse, because two of them tore each
+    other's rows in that same record."""
+    h = home(False)
+    try:
+        write(h / "tools/df", '#!/bin/bash\nn=$(cat /tmp/scion-selftest-df 2>/dev/null || echo 30)\n'
+                              'echo $(( n - 1 )) > /tmp/scion-selftest-df\n'
+                              'echo "Filesystem 1024-blocks Used Available Capacity Mounted"\n'
+                              'echo "/dev/fake 999999999 1 $(( n * 1048576 )) 1% /"\n')
+        (h / "cache").mkdir(parents=True, exist_ok=True)
+        Path("/tmp/scion-selftest-df").write_text("30")
+        out, where = h / "slow.tsv", {**env(h), "SCION_SPACE_DIRS": str(h / "cache")}
+        first = subprocess.Popen([str(h / "checkout/scripts/gate/space.sh"), "--every", "1", "--fall", "2",
+                                  "--window", "60", str(out)], cwd=h, env=where,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.2)
+        second = subprocess.run([str(h / "checkout/scripts/gate/space.sh"), "--every", "1", str(out)], cwd=h, env=where,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+        time.sleep(4)
+        first.terminate(); first.wait(timeout=10)
+        return out.read_text() if out.exists() else "", second.returncode, second.stdout
+    finally:
+        Path("/tmp/scion-selftest-df").unlink(missing_ok=True)
         shutil.rmtree(h, ignore_errors=True)
 
 
@@ -429,6 +458,14 @@ def main():
           and all("MB" in line for line in looked[1:]),
           "on a fall it writes how far the room fell, whose job was running, and the size of each place that could hold it",
           f"the recorder's look after a fall says {looked!r}, expected a first line and one per place")
+
+    creeping, refused, complaint = slow_fall()
+    judge(any(line.startswith("#") and "fell" in line for line in creeping.splitlines()),
+          "a room that falls a gigabyte at a time is looked into as well as one that falls at once",
+          f"a fall of a gigabyte per sample set off no look; the record was:\n{creeping[-600:]}")
+    judge(refused == 2 and "already writing" in complaint,
+          "a second recorder on the same file refuses, instead of tearing the first one's rows",
+          f"the second recorder exited {refused} saying {complaint!r}")
 
     print(f"selftest: FAILED, {len(faults)}" if faults else "selftest: passed")
     return 1 if faults else 0
