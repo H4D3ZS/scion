@@ -11,6 +11,9 @@
 #   finished  an end mark is there
 #   LOST      no process, no end mark: it was killed, or it was never started
 #
+# The state comes from whether a process is there, never from the pid file: a job started before the pid file existed
+# shows `-` in that column and is not in trouble.
+#
 # Reads only. Prints nothing to the logs and touches no job.
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); . "$here/env.sh"
