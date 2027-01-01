@@ -140,6 +140,19 @@ impl AudioBackend for IosAudio {
         }
     }
 
+    fn stop_all(&self) -> Result<(), SdkError> {
+        let players = std::mem::take(&mut state().lock().unwrap_or_else(PoisonError::into_inner).players);
+        for player in players.into_values() {
+            // SAFETY: as in `stop`: out of the map, so nobody else has the pointer that `play` retained.
+            unsafe {
+                let player = player as *mut AnyObject;
+                let _: () = msg_send![player, stop];
+                let _: () = msg_send![player, release];
+            }
+        }
+        Ok(())
+    }
+
     fn set_volume(&self, id: SoundId, volume: f32) {
         if let Some(&p) = state().lock().unwrap_or_else(PoisonError::into_inner).players.get(&id.0) {
             // SAFETY: `p` is a live AVAudioPlayer pointer we retained.

@@ -269,7 +269,7 @@ pub fn install_all() {
     #[cfg(feature = "sdk-document-picker")]
     scion_platform::sdk::document_picker::install(AndroidDocumentPicker);
     #[cfg(feature = "sdk-audio")]
-    scion_platform::sdk::audio::install(AndroidAudio);
+    scion_platform::sdk::audio::install(AndroidAudio::new());
     #[cfg(feature = "sdk-media-library")]
     scion_platform::sdk::media_library::install(AndroidMediaLibrary);
     #[cfg(feature = "sdk-photos")]
@@ -1234,7 +1234,23 @@ fn call_string_1s(method: &str, arg: &str) -> Option<String> {
 
 #[cfg(feature = "sdk-audio")]
 /// Android audio backend (`MediaPlayer` playback, `MediaRecorder` capture).
-pub struct AndroidAudio;
+pub struct AndroidAudio {
+    /// `ScionSounds`, or why there is none. Looked up once, in a call from Java: a thread attached from Rust sees no app classes.
+    sounds: Result<Global<jni::objects::JClass<'static>>, String>,
+}
+
+#[cfg(feature = "sdk-audio")]
+impl AndroidAudio {
+    fn new() -> Self {
+        let sounds = JavaVM::singleton().and_then(|vm| {
+            vm.attach_current_thread(|env| {
+                let class = env.find_class(jni::jni_str!("dev/scion/runner/ScionSounds"))?;
+                env.new_global_ref(&class)
+            })
+        });
+        Self { sounds: sounds.map_err(crate::plugins::reason) }
+    }
+}
 
 #[cfg(feature = "sdk-audio")]
 impl scion_platform::sdk::audio::AudioBackend for AndroidAudio {
@@ -1269,6 +1285,18 @@ impl scion_platform::sdk::audio::AudioBackend for AndroidAudio {
             env.call_method(host, JNIString::new("scionAudioStop"), jni_sig!("(I)V"), &[JValue::Int(id.0 as i32)])?;
             Ok(())
         });
+    }
+    /// Not through the host: a sound in the background goes on without an activity.
+    fn stop_all(&self) -> Result<(), scion_platform::sdk::audio::SdkError> {
+        use scion_platform::sdk::audio::SdkError;
+        let sounds = self.sounds.as_ref().map_err(|why| SdkError::Failed(why.clone()))?;
+        let ended = JavaVM::singleton()
+            .and_then(|vm| vm.attach_current_thread(|env| env.call_static_method(sounds, jni::jni_str!("endAll"), jni_sig!("()Z"), &[])?.z()));
+        match ended {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SdkError::Failed("Android did not end one of them".into())),
+            Err(error) => Err(SdkError::Failed(crate::plugins::reason(error))),
+        }
     }
     fn set_volume(&self, id: scion_platform::sdk::audio::SoundId, volume: f32) {
         tell_host("audio::set_volume", |env, host| {

@@ -1637,3 +1637,14 @@ fn a_sign_out_knows_every_name_that_the_runner_gives_in_the_cache() {
         assert!(rule.contains(&format!("\"{name}\"")), "`{name}` stays after a sign-out: say it in `sdk::taken`");
     }
 }
+
+/// A sign-out ends the sounds of the process without an activity, so it does not go through the host. Rust looks the class up once, in
+/// a call from Java, and calls the method by this name.
+#[test]
+fn a_sign_out_ends_the_sounds_without_an_activity() {
+    assert!(java("ScionSounds").contains("    static boolean endAll() {"));
+    let sdk = repo_file("crates/scion-android/src/sdk/mod.rs");
+    let all = section(&sdk, "fn stop_all(&self)", "\n    }\n");
+    assert!(all.contains("jni_str!(\"endAll\"), jni_sig!(\"()Z\")") && !all.contains("with_host") && !all.contains("tell_host"));
+    assert!(section(&sdk, "impl AndroidAudio {", "\n}\n").contains("dev/scion/runner/ScionSounds"));
+}

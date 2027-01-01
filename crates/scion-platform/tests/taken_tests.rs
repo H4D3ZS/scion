@@ -220,6 +220,9 @@ impl audio::AudioBackend for Microphone {
     fn pause(&self, _: audio::SoundId) {}
     fn resume(&self, _: audio::SoundId) {}
     fn stop(&self, _: audio::SoundId) {}
+    fn stop_all(&self) -> Result<(), SdkError> {
+        Ok(())
+    }
     fn set_volume(&self, _: audio::SoundId, _: f32) {}
     fn start_recording(&self, _: &Path) -> Result<(), SdkError> {
         self.0.store(true, Ordering::SeqCst);
