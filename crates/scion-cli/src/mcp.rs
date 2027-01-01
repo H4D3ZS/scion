@@ -1,6 +1,8 @@
 //! `scion mcp` — JSON-RPC 2.0 stdio Model Context Protocol (MCP) server driving a live
 //! headless `scion-core` + `scion-layout` runtime for Codex, Claude Code, and ACP clients.
 
+mod app;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
@@ -18,6 +20,8 @@ use crate::verify::{
 };
 use crate::{context_native, context_scope, intelligence, task_context};
 use crate::workspace::Workspace;
+
+pub use app::serve_app;
 
 /// Returns `true` if `host` is a loopback address (`127.0.0.1`, `::1`, or `localhost`).
 ///
@@ -70,8 +74,13 @@ pub struct McpServer {
     /// Project the workspace tools (`search`, `patch_apply`, `scion_check`, `scion_verify`)
     /// operate on; `None` leaves only the live-runtime tools available.
     workspace: Option<Workspace>,
-    /// What no answer may repeat: the passwords and tokens in this process's environment.
+    /// What no answer may repeat: the passwords and tokens in this process's environment, and what was typed into a masked field.
     secrets: Vec<String>,
+    /// In the process of a user's app: how it is built.
+    own: Option<app::Own>,
+    /// In the server: the process of the user's app, once a tool asked for it, and where it keeps its data.
+    running: Option<app::Running>,
+    app_data: Option<crate::temp_dir::TempDirGuard>,
 }
 
 impl Default for McpServer {
@@ -118,6 +127,9 @@ impl McpServer {
             measurer,
             workspace: None,
             secrets: redact::environment_secrets(),
+            own: None,
+            running: None,
+            app_data: None,
         }
     }
 
@@ -283,7 +295,7 @@ impl McpServer {
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "tools": all_tool_definitions(self.workspace.as_ref().is_some_and(Workspace::is_read_only))
+                    "tools": all_tool_definitions(self.workspace.as_ref().is_some_and(Workspace::is_read_only), self.has_project())
                 }
             })),
             "tools/call" => {
@@ -298,16 +310,22 @@ impl McpServer {
                 let before = self.tree_before_event(name, &args);
                 match self.dispatch_tool(name, &args) {
                     Ok(mut payload) => {
+                        if self.own.is_some() && payload["tree"].is_object() {
+                            payload["tree"] = self.seen_tree(payload["tree"].take());
+                        }
                         if let Some(before) = before {
                             payload = compact::changes_only(&before, payload);
                         }
+                        let png = payload.as_object_mut().and_then(|fields| fields.remove(app::PNG));
                         redact::hide_known(&mut payload, &self.secrets);
-                        let text = payload.to_string();
+                        redact::hide_known(&mut payload, &self.masked_texts());
+                        let mut content = vec![json!({ "type": "text", "text": payload.to_string() })];
+                        content.extend(png.map(|data| json!({ "type": "image", "data": data, "mimeType": "image/png" })));
                         Some(json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": {
-                                "content": [{ "type": "text", "text": text }],
+                                "content": content,
                                 "structuredContent": payload,
                                 "isError": false
                             }
@@ -316,6 +334,7 @@ impl McpServer {
                     Err(err) => {
                         let mut text = Value::String(err);
                         redact::hide_known(&mut text, &self.secrets);
+                        redact::hide_known(&mut text, &self.masked_texts());
                         Some(json!({
                             "jsonrpc": "2.0",
                             "id": id,
@@ -344,12 +363,25 @@ impl McpServer {
             name,
             "tap_node" | "type_text" | "focus_node" | "submit_input" | "long_press_node" | "swipe_node" | "trigger_refresh"
         );
-        (event && args.get("tree").and_then(Value::as_bool) != Some(true)).then(|| self.tool_inspect_tree())
+        // The user's app compares in its own process.
+        let asks = event && !self.has_project() && args.get("tree").and_then(Value::as_bool) != Some(true);
+        // In an app of the user's, what comes up is new, whole and with its words, and what goes away is removed.
+        asks.then(|| if self.own.is_some() { self.seen_tree(self.tool_inspect_tree()) } else { self.tool_inspect_tree() })
     }
 
     fn dispatch_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        if self.has_project() && app::handles(name) {
+            return self.call_app(name, args);
+        }
+        if let Some(answer) = self.call_own(name, args) {
+            return answer;
+        }
         match name {
-            "inspect_tree" => Ok(compact::drop_empty(self.tool_inspect_tree())),
+            "inspect_tree" => {
+                let tree = compact::drop_empty(self.tool_inspect_tree());
+                let all = self.own.is_none() || args.get("all").and_then(Value::as_bool) == Some(true);
+                Ok(if all { tree } else { self.seen_tree(tree) })
+            }
             "get_signals" => Ok(self.tool_get_signals()),
             "get_stores" => Ok(self.tool_get_stores()),
             "get_viewport" => Ok(self.tool_get_viewport()),
@@ -388,6 +420,9 @@ impl McpServer {
     }
 
     fn flush_runtime_and_layout(&mut self) -> usize {
+        if self.own.is_some() {
+            return self.settle();
+        }
         let core_ops = self.runtime.flush_mutations();
         let layout_ops = if self.runtime.is_layout_dirty() || !core_ops.is_empty() {
             self.layout.compute(&mut self.runtime, &mut self.measurer)
@@ -405,15 +440,8 @@ impl McpServer {
             }
             return Err(format!("node_id {raw_id} not found in active arena"));
         }
-        if let Some(tag) = args.get("tag").and_then(Value::as_str) {
-            if let Some((id, _)) = self
-                .runtime
-                .nodes()
-                .find(|(_, node)| node.tag.as_deref() == Some(tag))
-            {
-                return Ok(id);
-            }
-            return Err(format!("no node found with tag '{tag}'"));
+        if let Some(name) = args.get("tag").and_then(Value::as_str) {
+            return self.node_called(name);
         }
         if let (Some(x), Some(y)) = (
             args.get("x").and_then(Value::as_f64),
@@ -425,6 +453,27 @@ impl McpServer {
                 .ok_or_else(|| format!("no visible node hit at ({x}, {y})"));
         }
         Err("specify `node_id`, `tag`, or (`x`, `y`)".to_string())
+    }
+
+    /// The node with this `tag`, or else this `test_id`, label or text. One that can be seen comes before one that is hidden.
+    fn node_called(&self, name: &str) -> Result<NodeId, String> {
+        let asks: [fn(&UiNode) -> Option<&str>; 4] =
+            [|node| node.tag.as_deref(), |node| node.test_id.as_deref(), |node| node.a11y_label.as_deref(), UiNode::shown_text];
+        let viewport = self.runtime.viewport();
+        for of in asks {
+            let found: Vec<NodeId> = self.runtime.nodes().filter(|(_, node)| of(node) == Some(name)).map(|(id, _)| id).collect();
+            let seen: Vec<NodeId> = found.iter().copied().filter(|id| !crate::verify::hidden_in_tree(&self.runtime, *id, &viewport)).collect();
+            let candidates = if seen.is_empty() { found } else { seen };
+            match candidates[..] {
+                [] => {}
+                [id] => return Ok(id),
+                _ => {
+                    let ids: Vec<String> = candidates.iter().take(8).map(|id| node_id_to_u64(*id).to_string()).collect();
+                    return Err(format!("{} nodes are called '{name}'; pass the `node_id` of one: {}", candidates.len(), ids.join(", ")));
+                }
+            }
+        }
+        Err(format!("no node has the tag, test_id, label or text '{name}'"))
     }
 
     fn tool_inspect_tree(&self) -> Value {
@@ -466,6 +515,8 @@ impl McpServer {
             "node_id": node_id_to_u64(id),
             "kind": format!("{:?}", node.kind),
             "tag": node.tag,
+            "test_id": node.test_id,
+            "label": node.a11y_label,
             "parent_id": node.parent.map(node_id_to_u64),
             "children": node.children.iter().copied().map(node_id_to_u64).collect::<Vec<_>>(),
             "text": node.shown_text(),
@@ -595,12 +646,23 @@ impl McpServer {
     }
 
     fn tool_tap_node(&mut self, args: &Value) -> Result<Value, String> {
-        let id = self.resolve_target_node(args)?;
-        if !self.runtime.tap(id) {
-            return Err(format!(
-                "node {} has no Tap handler bound and is not a switch that is enabled",
-                node_id_to_u64(id)
-            ));
+        let meant = self.resolve_target_node(args)?;
+        if self.own.is_some() && crate::verify::hidden_in_tree(&self.runtime, meant, &self.runtime.viewport()) {
+            return Err(format!("node {} is hidden, so nobody can tap it", node_id_to_u64(meant)));
+        }
+        // A finger on the text of a row taps the row. A control that is off keeps the tap to itself.
+        let mut id = meant;
+        while !self.runtime.tap(id) {
+            let node = self.runtime.get_node(id);
+            match node.filter(|node| node.control.is_none()).and_then(|node| node.parent) {
+                Some(parent) => id = parent,
+                None => {
+                    return Err(format!(
+                        "node {} has no Tap handler bound and is not a switch that is enabled, and neither is anything around it",
+                        node_id_to_u64(meant)
+                    ));
+                }
+            }
         }
         let mutation_count = self.flush_runtime_and_layout();
         Ok(json!({
@@ -817,6 +879,12 @@ impl McpServer {
     fn tool_scion_verify(&self, args: &Value) -> Result<Value, String> {
         let ws = self.workspace()?;
         let screen = args.get("screen").and_then(Value::as_str);
+        if args.get("gate").and_then(Value::as_bool) == Some(true) {
+            if ws.is_read_only() {
+                return Err("workspace is read-only: scion_verify runs the app".to_string());
+            }
+            return Ok(crate::gate::to_json(&crate::gate::run(ws.root())?));
+        }
         let full = if is_framework_checkout(ws.root()) {
             serde_json::to_value(run_verify_hello_lippie_on_screen(screen))
                 .map_err(|e| e.to_string())?
@@ -1114,9 +1182,22 @@ const DEFAULT_SEARCH_RESULTS: usize = 50;
 /// request, and a refused tool is only context spent.
 const WRITING_TOOLS: &[&str] = &["patch_apply", "scion_verify", "scion_ios_deploy"];
 
-fn all_tool_definitions(read_only: bool) -> Value {
+/// `project` is whether the UI tools are about an app of the user's.
+fn all_tool_definitions(read_only: bool, project: bool) -> Value {
     let mut tools = tool_definitions();
     if let Some(list) = tools.as_array_mut() {
+        if project {
+            // `scion_verify` is about the project; the audit of the reference app is not.
+            list.retain(|t| t["name"] != "run_verify");
+            if let Some(tree) = list.iter_mut().find(|t| t["name"] == "inspect_tree") {
+                tree["description"] = json!("The nodes on the screen of your app, which every UI tool drives: id, kind, tag, test_id, label, text, snapped frame. It is built and started when it is first asked for. `all` adds the hidden ones.");
+                tree["inputSchema"]["properties"] = json!({ "all": { "type": "boolean" } });
+            }
+            list.extend(app::tool_definitions());
+            if read_only {
+                list.retain(|t| !app::handles(t["name"].as_str().unwrap_or_default()));
+            }
+        }
         list.push(task_context::tool_definition());
         list.extend(intelligence::tool_definitions());
         if read_only {
@@ -1130,7 +1211,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "inspect_tree",
-            "description": "The nodes of the built-in reference app, which every UI tool drives (never your project): id, kind, tag, text, visibility, snapped frame.",
+            "description": "The nodes of the built-in reference app, which every UI tool drives here (your app with `--root`): id, kind, tag, text, visibility, snapped frame.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
@@ -1176,7 +1257,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "tap_node",
-            "description": "Tap a node (or turn a switch) by `node_id`, `tag`, or (`x`, `y`) hit-test coordinates and flush reactive + layout diffs. Returns the `changed` nodes; pass `tree: true` for the whole tree (every event tool accepts it).",
+            "description": "Tap a node (or turn a switch) by `node_id`, `tag` (or a test_id, label or text), or (`x`, `y`). Returns the `changed` nodes; pass `tree: true` for the whole tree (every event tool accepts it).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1189,7 +1270,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "type_text",
-            "description": "Set the text of a TextInput, or a slider to the number in `text`, by `node_id` or `tag`, and flush diffs.",
+            "description": "Set the text of a TextInput, or a slider to the number in `text`, by `node_id` or `tag`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1301,10 +1382,10 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "scion_verify",
-            "description": "Run `scion verify` for the project root (the app's `build_app`; the reference app inside the framework checkout) and return the tiered report with failing scenarios in full and passing scenarios by name. Runs the app, so it is refused under --read-only.",
+            "description": "Run `scion verify` for the project root (in a checkout of Scion, the reference app): failing scenarios in full, passing ones by name. `gate` adds the tests and `scion check`: one short answer that ends a task. Refused under --read-only.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "screen": { "type": "string" } },
+                "properties": { "screen": { "type": "string" }, "gate": { "type": "boolean" } },
                 "additionalProperties": false
             }
         },
@@ -1342,7 +1423,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "scion_imports",
-            "description": "Return the compile-verified Scion import map (every name resolves), or only the lines containing `query`, so generated code imports the right symbols.",
+            "description": "Return the compile-verified Scion import map (every name resolves), or only the lines containing `query`.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "query": { "type": "string" } },

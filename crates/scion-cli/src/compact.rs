@@ -13,6 +13,15 @@ pub fn drop_empty(mut tree: Value) -> Value {
     tree
 }
 
+/// `value` without the fields that say nothing.
+#[must_use]
+pub fn without_nulls(mut value: Value) -> Value {
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|_, v| !v.is_null());
+    }
+    value
+}
+
 /// Replaces the `tree` of an event tool's `result` with the nodes that differ from `before`.
 #[must_use]
 pub fn changes_only(before: &Value, mut result: Value) -> Value {

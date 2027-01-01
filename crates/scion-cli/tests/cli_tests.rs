@@ -1304,6 +1304,78 @@ fn cargo_build_directory(root: &Path) -> Option<PathBuf> {
     metadata["build_directory"].as_str().map(PathBuf::from)
 }
 
+/// `scion mcp` in a new app, over its standard input and output as an editor starts it: from launch to a change that is built, seen
+/// and audited. Slow, because it builds the app: `cargo test -p scion-cli --test cli_tests mcp_drives -- --ignored`.
+#[test]
+#[ignore = "slow: builds a scaffolded app twice"]
+fn mcp_drives_a_scaffolded_app_to_a_verified_change() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::Stdio;
+
+    let tmp = unique_temp_dir("mcp_project");
+    let res = scaffold_project(&tmp, "driven-app").expect("scaffold project");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_scion"))
+        .args(["mcp", "--root"])
+        .arg(&res.root)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("SCION_TEST_PASSWORD", "correct-horse-battery")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("scion mcp");
+    let (mut ask, mut answers) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
+    let mut call = |name: &str, args: Value| -> Result<Value, String> {
+        let request = json!({ "jsonrpc": "2.0", "id": name, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        writeln!(ask, "{request}").unwrap();
+        let mut line = String::new();
+        answers.read_line(&mut line).unwrap();
+        assert!(!line.contains("correct-horse-battery"), "{line}");
+        let answer: Value = serde_json::from_str(&line).expect("one JSON answer a line");
+        let result = &answer["result"];
+        if result["isError"] == true { Err(result["content"][0]["text"].as_str().unwrap().to_owned()) } else { Ok(result["structuredContent"].clone()) }
+    };
+    let home = "crates/features/home/src/screens/home.rs";
+
+    // It is built when it is first asked for.
+    let tree = call("inspect_tree", json!({})).unwrap();
+    assert!(tree.to_string().contains("Taps: 0"), "{tree}");
+    let tapped = call("tap_node", json!({ "tag": "increment" })).unwrap();
+    assert!(tapped["changed"].to_string().contains("Taps: 1") && tapped["stale"].is_null(), "{tapped}");
+    let opened = call("open_app", json!({ "route": "explore" })).unwrap();
+    assert_eq!(opened["shown"], json!(["explore"]), "{opened}");
+    assert!(opened["built_in_secs"].is_null(), "nothing changed, so nothing was built: {opened}");
+    let audit = call("audit_screen", json!({})).unwrap();
+    assert_eq!(audit["passed"], true, "{audit}");
+
+    // A mistake names its file and line, and the app that runs goes on.
+    let patch = |old: &str, new: &str, at: usize| json!({ "diff": format!("--- a/{home}\n+++ b/{home}\n@@ -{at},1 +{at},1 @@\n-{old}\n+{new}\n") });
+    let source = fs::read_to_string(res.root.join(home)).unwrap();
+    let (at, line) = source.lines().enumerate().find(|(_, line)| line.contains("app_bar(cx, ")).unwrap();
+    let (at, wrong, right) = (at + 1, "        app_barr(cx, \"Orders\", theme);", "        app_bar(cx, \"Orders\", theme);");
+    call("patch_apply", patch(line, wrong, at)).unwrap();
+    assert!(call("inspect_tree", json!({})).unwrap()["stale"].is_string());
+    let error = call("open_app", json!({})).unwrap_err();
+    assert!(error.contains(&format!("{home}:{at}:")) && error.contains("app_barr") && error.contains("goes on"), "{error}");
+    assert!(call("get_viewport", json!({})).is_ok());
+
+    call("patch_apply", patch(wrong, right, at)).unwrap();
+    let opened = call("open_app", json!({ "route": "home" })).unwrap();
+    assert!(opened["state"] == "kept" && opened["shown"] == json!(["home"]), "{opened}");
+    let tree = call("inspect_tree", json!({})).unwrap().to_string();
+    assert!(tree.contains("Orders") && !tree.contains("\"stale\""), "{tree}");
+    let audit = call("audit_screen", json!({})).unwrap();
+    assert_eq!(audit["passed"], true, "{audit}");
+
+    // The task ends with one question: the tests, the check and every screen.
+    let gate = call("scion_verify", json!({ "gate": true })).unwrap();
+    assert!(gate["passed"] == true && gate["stages"].as_array().unwrap().len() == 3, "{gate}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 /// `scion new` then `scion check --strict` and `scion verify` in the scaffolded workspace: the
 /// commands an agent runs mean the same thing in a user project as in the framework checkout.
 /// Slow (compiles the scaffold and its verify harness), so opt-in:

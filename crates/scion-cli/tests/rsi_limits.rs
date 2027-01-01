@@ -189,7 +189,7 @@ fn no_mcp_tool_releases_or_approves() {
         let forbidden = ["ship", "release", "upload", "publish", "approve", "accept", "evaluate", "merge", "review"];
         assert!(!forbidden.iter().any(|word| name.contains(word)), "{name}");
     }
-    for source in ["mcp.rs", "intelligence.rs"] {
+    for source in ["mcp.rs", "mcp/app.rs", "gate.rs", "intelligence.rs"] {
         let text = fs::read_to_string(repo().join("crates/scion-cli/src").join(source)).unwrap();
         for module in ["ship::", "release::", "proposal::", "receipts::"] {
             assert!(!text.contains(&format!("crate::{module}")), "{source} reaches {module}");

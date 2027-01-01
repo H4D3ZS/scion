@@ -310,6 +310,8 @@ COMMANDS:
                                         Route::every_route (--all-screens: fail when it declares
                                         none; --screen: only that one; --reference: hello-lippie;
                                         --summary: failing scenarios in full, passing ones by name)
+    verify --gate [--dir <path>]        The tests of the app, `scion check` and every declared screen, with one
+                                        short answer: what each found, and why where it failed
     verify --native [--dir <path>] [--screen <route>] [--look <name,...>] [--out <dir>]
            [--device mac|sim] [--baseline <dir> [--write-baseline]] [--summary]
                                         The same screens in the real UIKit host on this Mac, or on
@@ -1173,6 +1175,22 @@ fn cmd_verify(args: &[String]) -> ExitCode {
     let project_root = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    if has_flag(args, "--gate") {
+        if let Some(other) = args.iter().find(|arg| arg.starts_with("--") && !matches!(arg.as_str(), "--gate" | "--dir")) {
+            eprintln!("error: --gate runs everything, and {other} belongs to `scion verify` alone");
+            return ExitCode::FAILURE;
+        }
+        return match scion_cli::gate::run(&project_root) {
+            Ok(stages) => {
+                print!("{}", scion_cli::gate::render(&stages));
+                if scion_cli::gate::passed(&stages) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if has_flag(args, "--native") {
         return cmd_verify_native(args, &project_root);
     }

@@ -341,7 +341,8 @@ impl Routes {
     }
 }
 
-fn name_of(route: &DeclaredRoute) -> String {
+/// What a declared route is called: its id, with its state when that is not `content`.
+pub(crate) fn name_of(route: &DeclaredRoute) -> String {
     match route.state {
         ScreenState::Content => route.id.clone(),
         state => format!("{} [{}]", route.id, state.name()),

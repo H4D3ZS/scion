@@ -811,13 +811,15 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion clean [path]` — remove a project's local `target/` (keeps `target/ship`)
 - `scion ai test [--package <name>]` — runs the project's AI tests. `--with-local-ai` (also of `scion ship` and `scion build`) is unsupported and refused: there is no on-device model to build in
 - `scion gc [--max-age-days 7] [--dry-run]` — prune `~/.scion/cache/target` & unavailable simulators
-- `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:
+- `scion mcp` — JSON-RPC 2.0 stdio MCP server. The UI tools drive the app at `--root`, compiled and run headless in a process of its own (the hello-lippie demo in a checkout of Scion, where `open_app`, `audit_screen` and `native_picture` are absent and `run_verify` is there):
+  - `open_app` (`route`, `fresh`): build it, or build it again after an edit with the screen and the entered state kept, and open a route by its id or a link
+  - `audit_screen`: what `scion verify` says of the screen as it is, with the place in the source; `native_picture` (`route`, `look`): a picture in UIKit on a Mac
   - `inspect_tree`: returns every node's `node_id`, `kind`, `tag`, `text`, `value` (sliders and switches), `hidden`, snapped `frame`, `content_size`
   - `get_signals`: returns live signal count, dirty nodes, clock timestamp, and reactive text values
   - `get_stores`: returns registered BLoC stores, debug state snapshots, and bounded transition history; a release build of the CLI has neither and answers `status: unsupported` with the reason
   - `get_viewport` / `set_viewport`: read or resize viewport, dark mode, font scale, and keyboard height
   - `advance_clock`: fast-forward `VirtualClock` by `ms` milliseconds in 0ms
-  - `tap_node`: tap a node or turn a switch by `node_id`, `tag`, or `(x, y)` hit-test
+  - `tap_node`: tap a node or turn a switch by `node_id`, `tag` (in every tool a tag, `test_id`, label or text), or `(x, y)` hit-test
   - `type_text`: set a field's text, or a slider to a number, by `node_id` or `tag`
   - `run_verify`: run the full autonomous layout + parity audit and return JSON
   - `search`: read-only substring search over whitelisted text files under `--root` (skips `target/`, `.git/`, symlinks; 50 hits unless `max_results` asks for up to 200). Credentials are masked before it matches, so a masked value cannot be searched for
