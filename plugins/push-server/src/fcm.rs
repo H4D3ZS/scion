@@ -321,13 +321,16 @@ mod tests {
 
     use super::*;
 
-    /// A service account with a key that exists for this test alone.
+    /// A service account with a key that exists for this test alone. Only a computer without the tool skips: one that is there and
+    /// makes no key is a failure.
     fn account() -> Option<Account> {
         let made = Command::new("openssl").args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"]).output();
-        let Some(made) = made.ok().filter(|made| made.status.success()) else {
-            eprintln!("skipped: no openssl to make a key with");
+        let Ok(made) = made else {
+            assert!(std::env::var_os("SCION_REQUIRE_OPENSSL").is_none(), "SCION_REQUIRE_OPENSSL is set and there is no openssl to make a key with");
+            eprintln!("skipping: no openssl to make a key with (SCION_REQUIRE_OPENSSL=1 makes this a failure)");
             return None;
         };
+        assert!(made.status.success(), "openssl made no key: {}", String::from_utf8_lossy(&made.stderr));
         let key = String::from_utf8(made.stdout).unwrap();
         let file = json!({ "project_id": "shop-1", "client_email": "push@shop-1.example", "private_key": key });
         Some(Account::new(&file.to_string()).unwrap())

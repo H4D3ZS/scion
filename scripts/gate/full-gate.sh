@@ -100,7 +100,7 @@ step python3 scripts/run-tests.py --min 3 -- -p scion-cli --test release_tests -
 step python3 scripts/run-tests.py --min 6 -- -p scion-cli --test native_verify -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --lib verify::native -- --ignored
 step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit
-step cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push
+step cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push,sdk-transfers --test mac_push
 step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_answers
 # Added 2026-12-30 with the native halves of the plugins: Scion's own commands compile their Swift, Java and Kotlin, and an
 # app on this Mac gets answers from them. Gradle and the two Java tests below load pinned libraries from Google and Maven.

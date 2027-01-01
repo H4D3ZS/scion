@@ -95,7 +95,8 @@ test = false
 name = "mac_push"
 harness = false
 test = false
-required-features = ["sdk-background-push"]
+# Both, so that a run which would leave a part out is an error and not a shorter test.
+required-features = ["sdk-background-push", "sdk-transfers"]
 
 [[test]]
 name = "mac_answers"

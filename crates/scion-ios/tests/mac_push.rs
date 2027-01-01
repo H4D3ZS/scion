@@ -81,7 +81,6 @@ fn main() {
     assert_eq!(*was_main.lock().unwrap(), Some(false), "the handler may wait, so it is not on the main thread");
     assert_eq!(heard.lock().unwrap()[2..], ["{\"nid\":\"n-1\"}", "{\"nid\":\"bug\"}"]);
     // The background session of another library. iOS waits for its answer, and our session never ends with it.
-    #[cfg(feature = "sdk-transfers")]
     {
         let times = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&times);
