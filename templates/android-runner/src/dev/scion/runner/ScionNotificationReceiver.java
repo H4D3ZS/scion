@@ -6,8 +6,11 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONObject;
 
 /**
@@ -89,8 +92,21 @@ public final class ScionNotificationReceiver extends BroadcastReceiver {
         }
     }
 
+    /** The buttons that were pressed in this process, by notification and the time it was made. The last ones are enough. */
+    private static final Set<String> PRESSED = Collections.newSetFromMap(new LinkedHashMap<String, Boolean>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > 64;
+        }
+    });
+
     private void answer(Context context, Intent intent, boolean isButton, String id) {
         String button = text(intent, ScionLaunch.EXTRA_BUTTON);
+        // The notification goes with the first press, but a second can be on its way already. With a key of its own the server
+        // could not tell it from another order.
+        if (isButton && !PRESSED.add(id + "\n" + button + "\n" + intent.getLongExtra(ScionLaunch.EXTRA_POSTED, 0))) {
+            return;
+        }
         String said = ScionLaunch.typed(intent);
         String link = text(intent, ScionLaunch.EXTRA_LINK);
         String payload = text(intent, ScionLaunch.EXTRA_PAYLOAD);

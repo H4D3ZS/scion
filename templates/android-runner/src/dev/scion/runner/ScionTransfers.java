@@ -259,11 +259,12 @@ public final class ScionTransfers extends JobService {
             end(context, name, label, UNKNOWN, 0, "it was interrupted while it was sent");
             return false;
         }
-        // What came to stay is no waste.
+        // What came to stay is no waste. Further than ever, and not than the last time: a server that always begins again can
+        // break off at another place each time.
         if (part.length() > asked.optLong("had") && !asked.optString("same").isEmpty()) {
             put(asked, "wasted", 0);
+            put(asked, "had", part.length());
         }
-        put(asked, "had", part.length());
         int wasted = asked.optInt("wasted");
         boolean isOld = System.currentTimeMillis() - asked.optLong("began") >= PATIENCE_MS;
         if (isOld || wasted >= MOST_WASTED) {
@@ -368,7 +369,10 @@ public final class ScionTransfers extends JobService {
                 asked.put("same", tag != null && !tag.startsWith("W/") ? tag : "");
                 write(context, name, asked);
             }
-            begins(context, name, asked, true);
+            if (!goesOn) {
+                // One that goes on costs nobody anything again, also when nothing comes. The seven days are its end.
+                begins(context, name, asked, true);
+            }
             long length = connection.getContentLengthLong();
             long all = length < 0 ? -1 : had + length;
             try (InputStream in = connection.getInputStream(); FileOutputStream out = new FileOutputStream(part, goesOn)) {
@@ -388,6 +392,9 @@ public final class ScionTransfers extends JobService {
 
     private static int send(Context context, String name, JSONObject asked, Run run, String label) throws IOException {
         File from = new File(asked.optString("from"));
+        if (!from.canRead()) {
+            throw new IllegalArgumentException("the file is gone, or this app may not read it");
+        }
         HttpURLConnection connection = open(asked, run);
         try {
             connection.setRequestMethod(asked.optString("method"));

@@ -308,6 +308,14 @@ public final class Harness {
     }
 
     public static void main(String[] args) throws Exception {
+        // A wait that nobody ends is a failure, and not a test that runs for ever.
+        Thread end = new Thread(() -> {
+            try { Thread.sleep(150_000); } catch (InterruptedException e) { return; }
+            for (Map.Entry<Thread, StackTraceElement[]> one : Thread.getAllStackTraces().entrySet()) if (one.getKey().getName().equals("main")) System.err.println("it hangs at " + Arrays.toString(one.getValue()));
+            System.exit(1);
+        });
+        end.setDaemon(true);
+        end.start();
         // A thread that is still there must not keep a failed run alive.
         Thread.currentThread().setUncaughtExceptionHandler((thread, e) -> { e.printStackTrace(); System.exit(1); });
         Context app = new Context();
@@ -410,6 +418,25 @@ public final class Harness {
         receiver.onReceive(app, now.gone.intent);
         same("swiped away", "response now  null app://orders/42 {\"order\":42} on disk", HEARD.poll(LONG, TimeUnit.SECONDS));
         same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
+
+        // Pressed twice before the system has taken it away: one order, and not two with two names.
+        ScionNotifications.schedule(note("pay", after(0), buttons));
+        Intent pressed = SHOWN.shown.get("pay").actions.get(1).does.intent;
+        receiver.onReceive(app, pressed);
+        receiver.onReceive(app, pressed);
+        check("pressed", HEARD.poll(LONG, TimeUnit.SECONDS).startsWith("response pay"));
+        same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
+        for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
+        check("once", HEARD.poll(200, TimeUnit.MILLISECONDS) == null && ScionAnswers.folder(app).list().length == 0);
+        // The same button of the next notification is another press.
+        Thread.sleep(2);
+        ScionNotifications.schedule(note("pay", after(0), buttons));
+        receiver.onReceive(app, SHOWN.shown.get("pay").actions.get(1).does.intent);
+        check("again", HEARD.poll(LONG, TimeUnit.SECONDS).startsWith("response pay"));
+        same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
+        for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
+        ALARMS.forget();
+        SHOWN.shown.clear();
 
         // One that waits. The process ends, and the alarm finds it all the same.
         same("kept", null, ScionNotifications.schedule(note("later", after(5), "")));
@@ -540,6 +567,10 @@ public final class Harness {
         android.system.Os.SAID.clear();
         try { ScionStart.load(app, "no_such_library"); throw new AssertionError("loaded"); } catch (UnsatisfiedLinkError e) { check("it was asked for", String.valueOf(e).contains("no_such_library")); }
         same("the folder", Context.DIR.getPath(), android.system.Os.SAID.get("SCION_APP_DATA_DIR"));
+        // A host that loads it in `attachBaseContext` has no application yet.
+        android.system.Os.SAID.clear();
+        ScionStart.load(new Context() { @Override public Context getApplicationContext() { return null; } }, null);
+        same("the folder all the same", Context.DIR.getPath(), android.system.Os.SAID.get("SCION_APP_DATA_DIR"));
         ScionStart.apart("a test", () -> { throw new IllegalStateException("nobody catches it"); });
 
         // As many wait as iOS keeps, and the next one is refused in words.

@@ -51,7 +51,8 @@ public final class ScionJobService extends JobService {
 
     /** Gives {@link #schedule} the application it schedules for. */
     static void attach(Context context) {
-        app = context.getApplicationContext();
+        Context application = context.getApplicationContext();
+        app = application == null ? context : application;
     }
 
     /** The application, once something of the app has started. */

@@ -17,7 +17,8 @@ final class ScionStart {
 
     /** Loads {@code library}, unless a host app has done it: then it is {@code null}. A second call does nothing. */
     static void load(Context context, String library) {
-        Context app = context.getApplicationContext();
+        // There is none yet in `attachBaseContext` of a host's application.
+        Context app = context.getApplicationContext() == null ? context : context.getApplicationContext();
         ScionJobService.attach(app);
         try {
             Os.setenv("SCION_APP_DATA_DIR", app.getFilesDir().getPath(), true);
