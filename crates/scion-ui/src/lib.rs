@@ -55,6 +55,7 @@ pub mod brownfield;
 pub mod composer;
 pub mod charts;
 pub mod markdown;
+mod money;
 pub mod native;
 pub mod router_host;
 pub mod validate;
@@ -78,6 +79,7 @@ pub mod prelude {
     pub use crate::charts::{
         ChartBar, DonutSegment, LineSeries, bar_chart, donut_chart, line_chart,
     };
+    pub use crate::money::money;
     pub use crate::fit::{Fit, edge_to_edge, fixed_place, in_room, row_or_column, title_that_fits, two_columns};
     pub use crate::icon::{Icon, chevron_back, chevron_forward};
     pub use crate::validate::{Field, Form, Rule};

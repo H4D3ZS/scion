@@ -573,6 +573,9 @@ pub fn card<'a>(
 
 /// A centered empty / intro state: symbol, headline, supporting line, then any `extra`
 /// children (typically a [`button`] call-to-action).
+///
+/// It is the error state too, called `ErrorState` or `error_state` elsewhere: say what did not work, and give a button that
+/// tries again.
 pub fn empty_state<'a>(
     cx: &'a mut UiContext<'_>,
     icon: impl Into<String>,
