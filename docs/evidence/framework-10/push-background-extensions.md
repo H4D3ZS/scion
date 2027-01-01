@@ -92,7 +92,7 @@ stand-ins for Android. **No phone has seen any of it.** What an emulator has see
 | m2 | Tokens in `Debug` | in the tests of `push-server` and of the generator | headless |
 | m3 | Line breaks in headers | `what_apple_would_refuse_is_refused_here` | headless |
 | m4 | A push while the app is open lost its channel and tag | with C6 | headless, JVM |
-| m5 | "Up to ten minutes late" | the guide names no limit. Measured in three runs: up to 1 second awake, and 1 to 13 in the deep sleep | emulator |
+| m5 | "Up to ten minutes late" | the guide names no limit. Measured in six runs: up to 2 seconds awake, and 1 to 13 in the deep sleep | emulator |
 | m6 | An embedding app could not pass on silent pushes | `scion_embed_background_push`, `scion_embed_will_present` | compiled |
 | m7 | A share that failed left its files | the extension deletes them; `received` deletes what is older than an hour | compiled, headless |
 
@@ -183,7 +183,7 @@ correction of point 9.**
 | point 12 | no test | `a_second_tap_leaves_no_answer_behind`, which compares source text | passed, source text |
 | point 15 | no test | `mac_push`: the delegate is given the session of another library | passed, catalyst |
 
-Each of these tests was seen to fail with its fault put back, and to pass without it: 23 faults in Java and 26 in Rust, over all three readings.
+Each of these tests was seen to fail with its fault put back, and to pass without it: 32 faults in Java and 43 in Rust, the author's own, over all four readings.
 The one in which two threads race was put back six times and found six times.
 
 **Major 2, part B: not begun.** Every sign-out without a screen skips what a screen named, also one that a silent push calls; `left` names "the
@@ -210,19 +210,18 @@ yes.
 ## On an Android emulator, 1 January 2027
 
 Google's own image without Play, Android 16 (API 36), three buttons for the navigation. **Tier: emulator.** The run that counts has the package
-**`7efc676927607db2…`** (SHA-256), built from `6fefdd3e` on `2f5cb281` with the runner of the same sources. Two runs before it had earlier
-packages (`0fd42248…`, `97d2da55…`), and passed; they say nothing about this one. **It counts for a head with this runner and with these Rust
-sources, and for no other**: the digests in `scion.lock` answer for the runner alone.
+**`74a45c28ed177a7a…`** (SHA-256), built from `44c9c091` on `529b88a5` with the runner of the same sources. What came after it in this series is
+the command line tool and this record, and neither is in the package. **It counts for a head with this runner and with these Rust sources, and
+for no other**: the digests in `scion.lock` answer for the runner alone. Four runs before it had earlier packages and say nothing about this
+one. One of them failed two checks: the shade had not opened, and the script took a notification that was there for one that had not come.
+Why it stayed closed was not found; the script looks now.
 
-`scripts/android-notifications.sh`, all fifteen parts: **86 checks, 84 passed and 2 failed**, both in `taps` and for
-one reason: the shade had not opened, and the script took a notification that was there, its symbol is in the picture, for one that had not
-come. Why it stayed closed was not found; a banner that takes the swipe was tried and is not it. The script looks now whether the shade is
-open, and tries again. `taps` ran three times after that with the same package: 10 of 10 each time. What a hand does and an eye reads went through the device
+`scripts/android-notifications.sh`, all fifteen parts: **86 checks, 0 failed.** What a hand does and an eye reads went through the device
 tools, also the starts with extras; `adb` installed, set the clock, restarted, ended processes and read files.
 
 | Part | What was seen | State |
 |---|---|---|
-| `answers` | A typed answer arrives with the app closed, and one that opens the app has its text. A handler of twelve seconds ends and is not called unresponsive. An answer whose process was ended is given again after 115 seconds, and its handler comes to its end | passed |
+| `answers` | A typed answer arrives with the app closed, and one that opens the app has its text. A handler of twelve seconds ends and is not called unresponsive. An answer whose process was ended is given again after 114 seconds, and its handler comes to its end | passed |
 | `whose` | After a start by the icon it is still the next person's phone; a push for the one before is dropped and opens nothing | passed |
 | `transfers` | A `POST` whose job was stopped and whose process was killed reached the server once; an upload no job is long enough for ended after five beginnings | passed |
 | `many` | The 65th reminder is refused. Android has 64 alarms, none after a force stop, and 64 again after the next start | passed |
@@ -233,10 +232,10 @@ tools, also the starts with extras; `adb` installed, set the clock, restarted, e
 | `reminders` | It comes at its time, its button is heard, and it comes again tomorrow | passed |
 | `clock` | What a set clock went past is shown; half past eight is another moment in another time zone | passed |
 | `stop` | The alarm is gone after a force stop and is back after the next start | passed |
-| `taps` | Warm, cold, and behind the sign-in | 2 checks failed by the script, then passed three times |
+| `taps` | Warm, cold, and behind the sign-in | passed |
 | `leave` | An export of twelve seconds ends with the app out of sight | passed |
 | `restart` | The reminder is set again, the requested work is still requested, and it runs with no screen | passed |
-| `late` | With the process ended: 1 second late awake, and 9 in the deep sleep (0 and 1, and 0 and 13 in the runs before) | passed |
+| `late` | With the process ended: 2 seconds late awake, and 6 in the deep sleep | passed |
 
 Nothing crashed. No part needs Google Play services.
 
@@ -271,15 +270,15 @@ small one, and the correction of M2 had brought a major one.**
 
 | | Fault | Size | Held by | State |
 |---|---|---|---|---|
-| F0 | **New, major**: after a name said in `on_launch`, the next `signed_in` signed out again, and what the new person had saved by then was deleted. From a thread without a screen it did so every time, and lost the name while it answered `Ok` | needs an app that names somebody else in `on_launch`, which the guide forbids and once advised, and that saves the new session before it calls `signed_in` | `what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost`: the three cases of the reader | @F0 |
+| F0 | **New, major**: after a name said in `on_launch`, the next `signed_in` signed out again, and what the new person had saved by then was deleted. From a thread without a screen it did so every time, and lost the name while it answered `Ok` | needs an app that names somebody else in `on_launch`, which the guide forbids and once advised, and that saves the new session before it calls `signed_in` | `what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost`: the three cases of the reader | corrected; passed, headless |
 | F1 | New: a file that opened after its share had lost its place was never closed | one open file each time, until the garbage collector takes it | `shared.txt`, "what opens too late is closed" | corrected; passed, JVM |
 | F2 | A share that had stalled kept its room, also after the minute in which it would lose its place. What came after it and did not fit was lost | needs shares that stall, and what waits for the app, to come within one more of **2 GB**. Shown with a limit of 100,000 bytes | twenty photos after one that stalls | corrected; passed, JVM |
 | beside F2 | An app that gives a byte now and then was never silent, and bytes were counted before the limit was looked at, so that one could take another along | small | the same with one that drips; two that fit alone and not together | corrected; passed, JVM |
-| F4 | An old answer whose handler never returns made every later silent push late, 25.0 seconds each time. That it is new was read from the diff | nothing is lost; until the process ends. Measured with the limit of iOS; 17 seconds on Android and 8 for a button are read | `an_old_answer_that_hangs_holds_the_others_up_for_its_own_time_and_no_longer` | @F4 |
-| F5 | Work of `carry_on` that the system had never begun was named at every sign-out, and "can still write" was said of it | shown with a carrier that never begins it; whether iOS leaves work like that: *not executed* | `a_sign_out_stops_what_carries_on_also_before_it_has_begun` | @F5 |
-| F6 | SCION035 warned about six right apps, two of them ordinary: `on_launch` that calls a helper. And it missed four wrong ones | a warning, and one at a right app teaches to pass over it | `a_right_app_is_left_alone_and_a_wrong_one_is_found_through_its_helpers`. It follows who calls whom now, and what `main` has run before the app does. Where two functions have one name or somebody unknown calls one, it says nothing | @F6 |
+| F4 | An old answer whose handler never returns made every later silent push late, 25.0 seconds each time. That it is new was read from the diff | nothing is lost; until the process ends. Measured with the limit of iOS; 17 seconds on Android and 8 for a button are read | `an_old_answer_that_hangs_holds_the_others_up_for_its_own_time_and_no_longer` | corrected; passed, headless |
+| F5 | Work of `carry_on` that the system had never begun was named at every sign-out, and "can still write" was said of it | shown with a carrier that never begins it; whether iOS leaves work like that: *not executed* | `a_sign_out_stops_what_carries_on_also_before_it_has_begun` | corrected; passed, headless |
+| F6 | SCION035 warned about six right apps, two of them ordinary: `on_launch` that calls a helper. And it missed four wrong ones | a warning, and one at a right app teaches to pass over it | `a_right_app_is_left_alone_and_a_wrong_one_is_found_through_its_helpers`. It follows who calls whom now, and what `main` has run before the app does. Where two functions have one name or somebody unknown calls one, it says nothing | corrected in two steps: the first version let a start through that comes too late, which its own tests found; passed |
 | F7 | The example could leave somebody half signed in, when one of two writes failed | read | `enter` in `examples/notifications` signs out then | read |
-| N4 | No test reached a job service without an application | a planted fault that was not found | `runner_jvm_tests.rs` | @N4 |
+| N4 | No test reached a job service without an application | a planted fault that was not found | `runner_jvm_tests.rs` | corrected; the fault is found as it was planted, JVM |
 
 **A claim of the author's about the size was wrong.** The limit is also half of what is free on the phone, and it was said from reading that line
 that one video is enough on a phone with 400 MB free. It was said to be read and not run, and was passed on by the coordinator as a
@@ -298,7 +297,12 @@ late is part B, with a note on the disk, and only for what the screens had named
 **What held none of it.** The reader put 45 faults into the code that was handed in: 30 were found by a test that names them, 2 by one that only
 ended in an exception, and **13 were not found**. The code was right at those places and nothing would have noticed if it had stopped to be.
 Six are in the runner (J5, J7, J8, J9, J11, J13): all six are found now, two as they were planted (J8, J11) and four adapted to the lines as
-they are, which is not the same evidence. N4, C3, P7, P8, E2 and E3 have a test each now: @REST. What P3 was about is gone.
+they are, which is not the same evidence. N4 is found as it was planted. C3, P7, P8, E2 and E3 are found too, by tests of the author and with faults that say the same as the reader's. What P3 was about is gone.
+
+**One fault had stopped being found, and the author had written that all were.** All 32 in Java were put back once more before this was handed
+in, and "what came further counts as waste" passed: since a download that goes on costs nothing, the test of it did not reach that line any
+more. A server that begins again each time reaches it, and is in `transfers.txt` now; the fault is found there. The code was right.
+
 `examples/notifications/tests/unreadable.rs` holds what the example's commit was named after, and had no test for.
 
 The test had a fault of its own: the files of its stand-in were in a map that threads read while it was written, and a ninth share came in
