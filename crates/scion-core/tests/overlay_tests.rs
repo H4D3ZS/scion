@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use scion_core::{ContainerKind, MutationOp, NodeId, Runtime, Signal};
+use scion_core::{ContainerKind, EventKind, EventPayload, MutationOp, NodeId, PanEvent, Runtime, Signal, SwipeDirection};
 
 fn written(rt: &Runtime) -> String {
     String::from_utf8_lossy(&rt.snapshot_state(|_| None).to_bytes()).into_owned()
@@ -157,4 +157,60 @@ fn an_overlay_that_comes_late_is_attached_at_its_place() {
             }
         }
     }
+}
+
+/// What a host sends for the system's way back closes an overlay, also one that a tap outside leaves open. A gesture that
+/// begins, or is given up, arrives at the same handler and closes nothing.
+#[test]
+fn the_way_back_closes_an_overlay_and_a_gesture_given_up_does_not() {
+    for dismiss_on_backdrop in [true, false] {
+        let mut rt = Runtime::new();
+        let (open, overlay) = rt.build(|cx| {
+            let open = cx.use_state(true);
+            (open, cx.overlay(open, dismiss_on_backdrop, |_| {}).id())
+        });
+        rt.flush_mutations();
+        let back = rt.get_node(overlay).unwrap().event_handlers[&EventKind::Swipe];
+        for given_up in [EventPayload::Pan(PanEvent::Began), EventPayload::Pan(PanEvent::Ended { vx: 0.0, vy: 0.0 })] {
+            rt.dispatch_event(back, given_up);
+            assert!(rt.enter(|| open.get_untracked()));
+        }
+        rt.dispatch_event(back, EventPayload::Swipe(SwipeDirection::Right));
+        assert!(!rt.enter(|| open.get_untracked()), "dismiss_on_backdrop: {dismiss_on_backdrop}");
+    }
+}
+
+/// One that requires an answer has nothing for a host to close it with, whatever was asked before. Its button still does,
+/// and it goes with the screen that opened it.
+#[test]
+fn an_overlay_that_requires_an_answer_is_closed_by_the_app_alone() {
+    let mut rt = Runtime::new();
+    let (there, open, button) = rt.build(|cx| {
+        let (there, open) = (cx.use_state(true), cx.use_state(true));
+        let button = Rc::new(Cell::new(None));
+        let out = Rc::clone(&button);
+        cx.dynamic(ContainerKind::VStack, move || there.get(), move |cx, there| {
+            let out = Rc::clone(&out);
+            cx.view(move |cx| {
+                if *there {
+                    cx.overlay(open, true, move |cx| {
+                        out.set(Some(cx.button("Accept").on_tap(move || open.set(false)).id()));
+                    })
+                    .requires_answer();
+                }
+            })
+        });
+        (there, open, button)
+    });
+    rt.flush_mutations();
+    let overlay = overlays(&rt)[0];
+    assert!(rt.get_node(overlay).unwrap().event_handlers.is_empty());
+    assert!(!rt.tap(overlay));
+    assert!(rt.enter(|| open.get_untracked()));
+    assert!(rt.tap(button.get().unwrap()));
+    assert!(!rt.enter(|| open.get_untracked()));
+    open.set(true);
+    there.set(false);
+    rt.flush_mutations();
+    assert_eq!(overlays(&rt), []);
 }

@@ -3300,6 +3300,9 @@ impl<'a> UiContext<'a> {
     ///
     /// The overlay's visibility is driven reactively by the `visible` signal; when
     /// `dismiss_on_backdrop` is set, tapping the backdrop sets `visible` to `false`.
+    ///
+    /// Android's Back does the same for the overlay that was opened last, whatever `dismiss_on_backdrop`
+    /// says. For one that the user has to answer, see [`NodeBuilder::requires_answer`].
     pub fn overlay(
         &mut self,
         visible: Signal<bool>,
@@ -3320,6 +3323,12 @@ impl<'a> UiContext<'a> {
         }
         .reactive(move |patch| {
             patch.set_hidden(!visible.get());
+        })
+        // The system's way back. The same event tells of a gesture that begins or is given up, which closes nothing.
+        .on_event(EventKind::Swipe, move |payload| {
+            if matches!(payload, EventPayload::Swipe(_)) {
+                visible.set(false);
+            }
         });
         if dismiss_on_backdrop {
             builder.on_tap(move || visible.set(false))
@@ -4603,8 +4612,8 @@ impl<'a> NodeBuilder<'a> {
         self.on_event(EventKind::LongPress, move |_| callback())
     }
 
-    /// Binds a directional swipe callback. Hosts send it only for the system back gesture, not for
-    /// a swipe on this node; use [`Self::on_pan_motion`] for that.
+    /// Binds a directional swipe callback. Hosts send it for the system back gesture, and iOS for a
+    /// card that is dragged down and away, and never for a swipe on this node; use [`Self::on_pan_motion`] for that.
     #[deprecated(note = "hosts send it only for the system back gesture; use `on_pan_motion`, and `on_pan` for where it ends")]
     pub fn on_swipe(self, callback: impl Fn(SwipeDirection) + 'static) -> Self {
         self.on_event(EventKind::Swipe, move |payload| {
@@ -4612,6 +4621,33 @@ impl<'a> NodeBuilder<'a> {
                 callback(direction);
             }
         })
+    }
+
+    /// Has neither Android's Back nor a tap outside close this [`overlay`](UiContext::overlay), so that the
+    /// user has to answer it. Give it a button that sets its signal. It still goes when its screen does.
+    ///
+    /// ```
+    /// use scion_core::{EventKind, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let asks = rt.create_signal(true);
+    /// let overlay = rt.build(|cx| {
+    ///     cx.overlay(asks, false, move |cx| {
+    ///         cx.button("Accept").on_tap(move || asks.set(false));
+    ///     })
+    ///     .requires_answer()
+    ///     .id()
+    /// });
+    /// assert!(!rt.get_node(overlay).unwrap().event_handlers.contains_key(&EventKind::Swipe));
+    /// ```
+    pub fn requires_answer(self) -> Self {
+        let Some(node) = self.runtime.nodes.get_mut(self.id).filter(|node| node.is_overlay) else { return self };
+        let outside = std::mem::take(&mut node.overlay_dismiss_on_backdrop).then_some(EventKind::Tap);
+        for event in [Some(EventKind::Swipe), outside].into_iter().flatten() {
+            if let Some(closes) = node.event_handlers.remove(&event) {
+                self.runtime.event_handlers.remove(&closes);
+            }
+        }
+        self
     }
 
     /// Binds a pull-to-refresh callback on a `ScrollView` / `LazyList` (`UIRefreshControl`,

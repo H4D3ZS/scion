@@ -445,6 +445,11 @@ fn cases() -> Cases {
     builder(c, "on_submit", field, |n| n.on_submit(|| hear("submit")));
     builder(c, "on_long_press", view, |n| n.on_long_press(|| hear("long press")));
     builder(c, "on_swipe", view, |n| n.on_swipe(|_| hear("swipe")));
+    let asks: Base = |cx| {
+        let open = cx.create_signal(true);
+        cx.overlay(open, true, |_| {})
+    };
+    builder(c, "requires_answer", asks, |n| n.requires_answer());
     builder(c, "on_pan", view, |n| n.on_pan(|_| hear("pan")));
     builder(c, "on_navigation", web, |n| n.on_navigation(|event| hear(event.url)));
     let scroller: Base = |cx| cx.scroll_view(ScrollAxis::Vertical, |_| {});
