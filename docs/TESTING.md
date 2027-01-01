@@ -197,7 +197,15 @@ checkout must be clean.
   first after ten minutes, which in a deep queue made every job first and told none of them apart.
 - **It is never piped.** `full-gate.sh | tee log` exits with the status of `tee`. Only a last line
   `full-gate: passed` is a pass; the script warns when its output is a pipe.
-- **A full disk is not a failed test.** It ends the run with exit 75 and says so.
+- **A full disk is not a failed test.** It ends the run with exit 75 and says so. It still writes a log, and that
+  log is what misleads: the storage note is *appended* after the command returns (`run.sh`), so a log ending in
+  `STORAGE EXHAUSTED (exit 75)` may be a run that got a long way or a job the guard turned away before it compiled
+  anything. The first line tells them apart — a job that never started has `scion storage guard: refused:` as line 1
+  and twelve lines in all. **Read the line that states the verdict, not the last line and not the file's existence.**
+  On 1 January four jobs ended this way within two minutes and one tool read the logs as four results. The surer
+  witness is the `.done` file a job's caller writes beside its log: `exit=75` there is no result either. A *missing*
+  `.done` proves nothing on its own, because not every caller writes one and the names need not match — it means the
+  job was killed partway only for a name whose owner guarantees the file.
 - **One run is not a result.** A candidate passes when independent rounds, cold and warm, pass on the same
   commit, run by somebody other than who built it.
   `scripts/gate/round.sh <name> <worktree> <commit>` runs one, and `watch.py` beside it decides from outside whether
