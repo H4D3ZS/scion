@@ -95,7 +95,8 @@ def full_disk(command, when, room="0"):
 
 def in_turn():
     """The order in which jobs ran that came while the lock was held, when the caller of the second was killed as it waited; and
-    whether a job runs at all behind an older one that lives and never comes."""
+    whether a younger job waits for an older one that is alive and asking, and goes once that one has fallen silent for a minute
+    instead of waiting for it for ever."""
     h = home(False)
     jobs, tickets = [], h / ".scion-gate/queue"
     try:
@@ -119,9 +120,14 @@ def in_turn():
         (h / "go").touch()
         for one in jobs:
             one.wait(timeout=60)
-        (tickets / f"1.{os.getpid():07d}").touch()  # This process is alive and older than all, and wants nothing.
-        job("g", f"echo g >> '{h}/order'", SCION_GATE_PATIENCE="2").wait(timeout=60)
-        return (h / "order").read_text().split()
+        older = tickets / f"1.{os.getpid():07d}"
+        older.touch()  # This process is alive and older than all of them, and has just asked.
+        last = job("g", f"echo g >> '{h}/order'")
+        time.sleep(5)  # Several attempts' worth: a job that gives way comes back about once a second.
+        waited = "g" not in (h / "order").read_text().split()  # The older one is asking, so g's turn has not come.
+        os.utime(older, (time.time() - 120, time.time() - 120))  # Now it has been silent for two minutes.
+        last.wait(timeout=60)
+        return (h / "order").read_text().split(), waited
     finally:
         for one in jobs:
             try:
@@ -269,8 +275,11 @@ def main():
     judge(ends == [(0, "full-gate: passed"), (1, "full-gate: FAILED;")], "one part after the other: it passes when all did, and fails when a step of one failed",
           f"one part after the other: {ends}\n{good.result()[2][-900:]}")
 
-    order = "".join(in_turn())
-    judge(order == "acdefg", "jobs run in the order they came, not without their caller, and not never", f"jobs that came as a to g, b without its caller, ran as {order}")
+    ran, waited = in_turn()
+    order = "".join(ran)
+    judge(order == "acdefg" and waited,
+          "jobs run in the order they came, not without their caller, and an older one that is alive is waited for while it asks and stepped over once it has fallen silent",
+          f"jobs that came as a to g, b without its caller, ran as {order}; the younger one gave way while the older was still asking: {waited}")
 
     went, spent, late, after = reserved()
     judge(went == ["b", "a", "c"] and spent and late == 0 and after == "d",

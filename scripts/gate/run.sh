@@ -25,16 +25,18 @@ if [ "${SCION_GATE_HELD:-}" != 1 ]; then
   else echo "neither lockf nor flock is here, so nothing would keep two builds apart"; exit 2; fi
   # macOS keeps the order of those who wait, and still never woke one that waited for an hour while others ran. So each draws
   # a ticket that sorts by its arrival, asks again every ten seconds, and gives the lock back while an older one waits.
-  mkdir -p "$dir/queue"; patience=${SCION_GATE_PATIENCE:-60}
+  mkdir -p "$dir/queue"
   export SCION_GATE_HELD=1 SCION_GATE_TICKET=$dir/queue/$(date +%s).$(printf %07d $$)
   : > "$SCION_GATE_TICKET"; trap 'rm -f "$SCION_GATE_TICKET"' EXIT
   child=; trap '[ -z "$child" ] || python3 "$here/idle.py" --end $child; exit 143' TERM INT HUP  # Who stops this stops the job.
   while :; do
-    [ $patience = 0 ] && export SCION_GATE_FIRST=1  # The older one has not come for a minute.
+    # Say so on every attempt. A ticket nobody has touched for a minute is one that is not asking, and the scan below
+    # steps over it: that is what keeps an older job which is alive but silent from holding up everybody behind it.
+    touch "$SCION_GATE_TICKET"
     "${lock[@]}" "$dir/cargo.lock" "$here/run.sh" "$name" "$@" & child=$!
     wait $child; code=$?; child=
     [ -e "$SCION_GATE_TICKET" ] || exit $code  # Its turn had come.
-    [ $code = $gave_way ] && { patience=$((patience - 1)); /bin/sleep 1; }
+    [ $code = $gave_way ] && /bin/sleep 1
   done
 fi
 if [ -n "${SCION_GATE_TICKET:-}" ]; then
@@ -42,15 +44,21 @@ if [ -n "${SCION_GATE_TICKET:-}" ]; then
   waits "$SCION_GATE_TICKET" || exit $gave_way
   # One job may be reserved to go next: every other waiter gives the lock back until that one has had it. The file holds a job's
   # name or the beginning of one (`echo so3- > $SCION_GATE_HOME/reserved`), and it lapses after fifteen minutes, so a job that
-  # never comes cannot starve the machine. Whoever has waited ten minutes calls itself first below, and in a deep queue that
-  # makes everybody first and tells nobody apart; this does, and the reserved job is first as well while it lasts.
+  # never comes cannot starve the machine. With the order below holding on its own the reservation is a tool for the coordinator
+  # to put one job in front, not a cure for a queue that had become a lottery.
   reserved=
   if [ -s "$dir/reserved" ] && [ -n "$(find "$dir/reserved" -mmin -15 2>/dev/null)" ]; then
     case $name in "$(cat "$dir/reserved" 2>/dev/null)"*) reserved=1; SCION_GATE_FIRST=1;; *) exit $gave_way;; esac
   fi
+  # Arrival decides, and nothing else: the names sort by the second they were drawn. An older ticket is waited for when its
+  # caller is alive AND it has asked within the minute. One that is alive but silent is stepped over rather than waited for --
+  # a job can hold its ticket while it does something else, and before this it could stop the whole machine by doing so.
+  # SCION_GATE_FIRST stays as what is set by hand; what is gone is a job calling ITSELF first after ten minutes, which made
+  # every job in a deep queue first and told none of them apart (one job waited over an hour behind it, another an hour fifty).
   for older in "$dir"/queue/*; do
     [ "$older" = "$SCION_GATE_TICKET" ] && break
     waits "$older" || { rm -f "$older"; continue; }
+    [ -n "$(find "$older" -mmin -1 2>/dev/null)" ] || continue  # Alive, and not asking.
     [ "${SCION_GATE_FIRST:-}" = 1 ] || exit $gave_way
   done
   [ -n "$reserved" ] && rm -f "$dir/reserved"  # It has the lock; the reservation is spent.

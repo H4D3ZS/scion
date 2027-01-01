@@ -176,11 +176,16 @@ checkout must be clean.
 - **It is run through the lock:** `scripts/gate/run.sh <log-name> scripts/gate/full-gate.sh`. Builds of all checkouts on a
   machine share Cargo's files and its memory, so they wait for each other. The log is in `~/.scion-gate/logs/`
   (`SCION_GATE_HOME` moves it).
+- **Jobs run in the order they came.** Each draws a ticket named for the second it arrived, and touches that ticket
+  before every attempt. A waiter gives the lock back while an older ticket is still asking, and steps over one whose
+  caller is alive but has gone quiet for a minute — a job may hold a ticket while it does something other than ask, and
+  it must not be able to stop the machine by doing so. Nothing else confers a turn; `SCION_GATE_FIRST=1` puts a job in
+  front by hand.
 - **One job may be reserved to go next.** `echo <a log-name or its beginning> > ~/.scion-gate/reserved`, and every other
   waiter gives the lock back until that one has had it; the reservation is spent when it takes the lock and lapses after
-  fifteen minutes, so a job that never comes cannot starve the machine. It exists because waiting itself used to confer
-  the privilege: a waiter calls itself first after ten minutes, and in a deep queue that makes everybody first and tells
-  nobody apart.
+  fifteen minutes, so a job that never comes cannot starve the machine. It is for putting one job in front of an order
+  that holds — not a cure for one that does not. Waiting used to confer the turn by itself: a waiter called *itself*
+  first after ten minutes, which in a deep queue made every job first and told none of them apart.
 - **It is never piped.** `full-gate.sh | tee log` exits with the status of `tee`. Only a last line
   `full-gate: passed` is a pass; the script warns when its output is a pipe.
 - **A full disk is not a failed test.** It ends the run with exit 75 and says so.
