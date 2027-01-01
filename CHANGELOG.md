@@ -98,8 +98,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   kept, and what is said before the app is up never takes its place. `push::person()` says who it is.
 - **Breaking**: `ScionHost.loadNativeLibrary` takes a context. A host app writes `ScionHost.loadNativeLibrary(this, "my_app")` in
   `Application.onCreate`, in the place of its own `System.loadLibrary("my_app")`, which still compiles and is wrong. On Android, an app's files are known before anything of it runs, `on_launch`
-  included. A `POST` is sent once — though a reading of the branch found that one which never reached the server at all can end as
-  "may have arrived" and be dropped instead of tried again, which is being repaired — a transfer has an end, 64
+  included. A `POST` is sent once, and one that never left is tried again; a transfer has an end, 64
   notifications wait at most, and an exception on a thread of the runner no longer ends the app.
 - Each module of the system finds the others in an app that was started without a screen. A sign-out stops what `carry_on` runs.
   **This is true of the system's own modules and not of plugins on Android**, where a handler of a push, a task or a transfer that calls a

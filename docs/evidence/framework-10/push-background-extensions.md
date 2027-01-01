@@ -125,7 +125,7 @@ The last column is the best that has seen the corrected code. **No phone has see
 | 2 | Another name at a start took the place of the one kept, and got their answers | the same test over process starts | yes, six times of six | headless |
 | 3 | A number in `scion_for` was for everybody | the test of a push for somebody else, in `whom.rs` | yes | headless |
 | 4 | What `carry_on` carries went on after the sign-out | `a_sign_out_stops_what_carries_on_also_before_it_has_begun` | yes | headless |
-| 5 | Android: a `POST` was sent twice | "the server got it once" | yes | emulator |
+| 5 | Android: a `POST` was sent twice | "the server got it once" | yes | emulator; **one that had never left was dropped**, see [the fifth reading](#after-the-fifth-reading-of-1-january-2027) |
 | 6 | Android: a transfer without end | "five times and no more"; the file in its place is found on the disk by the next run | yes, four faults | emulator |
 | 7 | Android: 500 waiting notifications ended the app at every start | a limit of 64, and Android's own refusal is caught | yes, two faults | emulator |
 | 8 | Android: in a closed app one module did not find the other | `push_is_the_last_to_be_installed` compares source text; part `closed` of the script | no | emulator |
@@ -173,7 +173,7 @@ correction of point 9.**
 | M2 | A name said in `on_launch` signed the last person out, left what a screen names with `cx.forgets`, and the log said that it was cleared | the log, the guide and the next `signed_in` say what is left. **In part**: see below. Its first correction was wrong: see [F0](#after-the-fourth-reading-of-1-january-2027) | passed, headless |
 | M3 | A sign-out that was tried again named nothing while the work of `carry_on` still wrote | `a_sign_out_stops_what_carries_on_also_before_it_has_begun`: named until its thread has ended, also after it said that it is done | passed, headless |
 | M4 | A host app on Android was not told where to load the library, and lost silent pushes while it was closed | both guides say `Application.onCreate`, with the lines. Loading it in `attachBaseContext` no longer throws | the loading passed, JVM; the guides are words |
-| 5 to 7 | Transfers: one that was nearly there was given up, one went on for seven days, and one whose file is gone too | `transfers.txt`, with the servers of the reader | passed, JVM |
+| 5 to 7 | Transfers: one that was nearly there was given up, one went on for seven days, and one whose file is gone too | `transfers.txt`, with the servers of the reader | passed, JVM; **two could write one file**, see [the fifth reading](#after-the-fifth-reading-of-1-january-2027) |
 | 8 | An old answer lost its time when something else had woken the app | `who_asks_second_waits_for_the_answer_that_is_being_given_again` | passed, headless |
 | 9 | A button pressed twice was given twice | `notifications.txt` | passed, JVM |
 | 10 | The phone registered by itself after everybody had signed out | `a_registration_that_could_not_end_is_ended_by_a_later_start` | passed, headless |
@@ -272,7 +272,7 @@ small one, and the correction of M2 had brought a major one.**
 |---|---|---|---|---|
 | F0 | **New, major**: after a name said in `on_launch`, the next `signed_in` signed out again, and what the new person had saved by then was deleted. From a thread without a screen it did so every time, and lost the name while it answered `Ok` | needs an app that names somebody else in `on_launch`, which the guide forbids and once advised, and that saves the new session before it calls `signed_in` | `what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost`: the three cases of the reader | corrected; passed, headless |
 | F1 | New: a file that opened after its share had lost its place was never closed | one open file each time, until the garbage collector takes it | `shared.txt`, "what opens too late is closed" | corrected; passed, JVM |
-| F2 | A share that had stalled kept its room, also after the minute in which it would lose its place. What came after it and did not fit was lost | needs shares that stall, and what waits for the app, to come within one more of **2 GB**. Shown with a limit of 100,000 bytes | twenty photos after one that stalls | corrected; passed, JVM |
+| F2 | A share that had stalled kept its room, also after the minute in which it would lose its place. What came after it and did not fit was lost | needs shares that stall, and what waits for the app, to come within one more of **2 GB**. Shown with a limit of 100,000 bytes | twenty photos after one that stalls | the count: passed, JVM. **The room on the disk: failed**, see [the fifth reading](#after-the-fifth-reading-of-1-january-2027) |
 | beside F2 | An app that gives a byte now and then was never silent, and bytes were counted before the limit was looked at, so that one could take another along | small | the same with one that drips; two that fit alone and not together | corrected; passed, JVM |
 | F4 | An old answer whose handler never returns made every later silent push late, 25.0 seconds each time. That it is new was read from the diff | nothing is lost; until the process ends. Measured with the limit of iOS; 17 seconds on Android and 8 for a button are read | `an_old_answer_that_hangs_holds_the_others_up_for_its_own_time_and_no_longer` | corrected; passed, headless |
 | F5 | Work of `carry_on` that the system had never begun was named at every sign-out, and "can still write" was said of it | shown with a carrier that never begins it; whether iOS leaves work like that: *not executed* | `a_sign_out_stops_what_carries_on_also_before_it_has_begun` | corrected; passed, headless |
@@ -307,6 +307,31 @@ more. A server that begins again each time reaches it, and is in `transfers.txt`
 
 The test had a fault of its own: the files of its stand-in were in a map that threads read while it was written, and a ninth share came in
 where eight are the limit. It was seen because a planted fault was "found" for a reason that had nothing to do with it.
+
+## After the fifth reading of 1 January 2027
+
+[The reading](fifth-reading.md) is beside this page, with its probes. Four of its findings are in the runner's share of this package, and the
+code confirms all four.
+
+| | Fault | Held by | On the Java before | Now |
+|---|---|---|---|---|
+| 1 | **A download could reach the app as complete with half of its bytes zero.** A job that had waited in vain took the name of the run that still lived out of the map, so the next one found nobody, and two threads wrote one file | `transfers.txt`: one is held while it connects, four jobs come after it, and the server is asked once | failed, JVM | passed, JVM |
+| 2 | **A `POST` that had never connected ended as "may have arrived", and was dropped.** Made by the correction of point 5: "sending" was written down without a look at whether the job had been taken back | the same file: one is held while it connects, and one before its first byte, eight times | failed, JVM, with the reader's probe | passed, JVM |
+| 6 | A share that was given up had no name on the disk any more and kept its room there, because its thread still had the file open | `shared.txt` has the file open as that thread has, and looks at its length | failed, JVM | passed, JVM |
+| 10 | A transfer that the system refused left its file behind, with its headers | `transfers.txt`, with the two exceptions that Android throws | found by reading; the fault put back is found, JVM | passed, JVM |
+
+**States that were wrong here.** Points 5 and 6 of the second reading, points 5 to 7 of the third and F2 of the fourth were "passed, JVM" or
+better. What their tests ask for did pass, and the sentences beside them said more than that.
+
+**Why the two harnesses saw none of it.** Their server answered at once, so each job was stopped after bytes had moved and never while it was
+still looking for its server; the wait for the run before was never in vain. The room was counted from the names in the folder, and a file
+that is deleted and open has none. The harness can hold a connection before and after it is there now, and has the file open itself. Ten
+faults were put into the repaired Java, and each is found. The reader's two probes give the right answers over it: no wrong byte, no `POST`
+lost, and nothing held by the 19 deleted files that are still open.
+
+A `POST` whose process ends between the note on the disk and its first byte still ends as "may have arrived". That is the side to be wrong on.
+**Open, by reading:** a transfer that the app gives up in the instant before its file is made can leave that file behind, without a name for it.
+How often a phone gets to 1 or 2: *not executed*. Findings 3 to 5 and 7 to 9 are not of this package.
 
 ## Between these sources and the compiled runner
 
