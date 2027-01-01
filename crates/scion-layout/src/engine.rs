@@ -219,7 +219,12 @@ impl LayoutEngine {
                 self.texts.push(scion_id);
             }
             let style = taffy_style(runtime, node, &viewport, &self.rows);
-            self.some_row_wraps |= style.flex_wrap != taffy::FlexWrap::NoWrap && !self.rows.contains_key(&scion_id);
+            // Of a row that gave way the style no longer says what the app wrote, and that can have changed with the window.
+            self.some_row_wraps |= if self.rows.contains_key(&scion_id) {
+                node.resolved_layout(&viewport).flex_wrap
+            } else {
+                style.flex_wrap != taffy::FlexWrap::NoWrap
+            };
             let measure_key = measure_key(node, &viewport, runtime.font_generation());
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
                 // An unchanged style is not re-set, so taffy's caches keep every untouched subtree
