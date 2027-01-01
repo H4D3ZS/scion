@@ -186,7 +186,7 @@ correction of point 9.**
 Each of these tests was seen to fail with its fault put back, and to pass without it: 32 faults in Java and 43 in Rust, the author's own, over all four readings.
 The one in which two threads race was put back six times and found six times.
 
-**Major 2, part B: not begun.** Every sign-out without a screen skips what a screen named, also one that a silent push calls; `left` names "the
+**Major 2, part B** was *not begun* when this was written, and is [below](#what-a-sign-out-without-a-screen-owes). Every sign-out without a screen skips what a screen named, also one that a silent push calls; `left` names "the
 screens" then. Until the app says while it runs who is signed in, or if the process ends before, that stays on the phone. A note on the
 disk that a sign-out is owed, which the host makes up for when a screen is built, is designed and *not begun*: it goes into the file that
 holds whose screens are kept. The guide names the gap.
@@ -333,6 +333,35 @@ A `POST` whose process ends between the note on the disk and its first byte stil
 **Open, by reading:** a transfer that the app gives up in the instant before its file is made can leave that file behind, without a name for it.
 How often a phone gets to 1 or 2: *not executed*. Findings 3 to 5 and 7 to 9 are not of this package.
 
+## What a sign-out without a screen owes
+
+Part B of major 2 of the third reading. `crates/scion-platform/src/storage/owed.rs`, and `scion_core::finish_sign_out`, which is of another
+workstream.
+
+1. A sign-out without a screen writes a note before it clears anything, because its process can end in the middle.
+2. The first start that builds the app takes the note away, then clears what the app names with `cx.forgets`, and the app starts over. That
+   is at the beginning of the first frame, before any event of it. If the note cannot be taken away nothing is cleared.
+3. If everything went, nothing stays. If not, a mark stays, and **no later start tries it again**. `may_hold_former_data()` tells the app.
+4. A later sign-out that leaves nothing takes the mark away.
+
+**Who is signed in before the builder runs decides, and not who is named by it.** An app that finds the last person's session still there may
+say her name while it is built; that is what is cleared, and no new sign-in. And **the sign-out that `push::signed_in` does by itself owes
+nothing**: an app that names somebody else in `on_launch` may have that person's session on the disk already. To clear it then was fault F0.
+
+| | Held by |
+|---|---|
+| The next start clears, and the one after it nothing | `owed_sign_out_tests.rs`, each step a process of its own |
+| A part that fails once is not tried again when it would work, with the next person's session in its place | the same |
+| A note that cannot be taken away clears nothing, now or later | the same, over a disk that refuses |
+| A process that ends in the middle of the sign-out has left the note | the same |
+| A sign-out on a thread while the app is open is finished in the next frame, and a second one only noted | the same |
+| Nothing goes for somebody who is signed in, and a name of the builder is not somebody | `whose_phone_tests.rs` |
+| What `signed_in` in `on_launch` signed out is not made up for | `whose_phone_tests.rs`, in the test of F0 |
+
+What ran is in the hand-in, and not here, until it has. **Limits:** the note and the mark are files of the app, so a phone that loses its power in the instant after the
+note is taken away can find it again. What a sign-out could tell its caller is not in the mark. In a browser there is no sign-out without a
+screen.
+
 ## Between these sources and the compiled runner
 
 The commits that change Java do not carry the compiled runner. Until the next commit that rebuilds it, **an Android package is made from an
@@ -347,7 +376,6 @@ zone, language and at another time (shown on one computer with one JDK, and not 
 
 ## Not done, and why
 
-- **Major 2, part B**: *not begun*, [above](#after-the-third-reading-of-1-january-2027).
 - **The whole gate** on the head that was handed in: *not executed*. `scion verify --native`: one look of eleven.
 
 - **Delivery by Apple** and a token: *blocked*. The owner's step: an App ID with Push Notifications, a profile made after that, and

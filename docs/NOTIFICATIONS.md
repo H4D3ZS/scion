@@ -4,10 +4,11 @@
 > reminders over a restart, a set clock and the deep sleep, taps, and what other apps may do. *Not executed*: a phone of any maker, and
 > delivery by Google.
 >
-> **Read four times by somebody else, and not since.** The first reading found 22 faults, the second 17 more in and beside their corrections,
+> **Read five times by somebody else, and not since.** The first reading found 22 faults, the second 17 more in and beside their corrections,
 > and the third 14 in those, one of them made by a correction. A fourth reading looked at the corrections of the third and found more, **two of
-> them made by those**: a sign-in could delete what the new person had just saved. All are corrected but one in part: what a screen named with
-> `cx.forgets` stays after a sign-out without a screen (see [below](#whom-a-push-is-for)). **Nobody has read these last corrections.**
+> them made by those**: a sign-in could delete what the new person had just saved. A fifth found two in Android's transfers, one of them new: a
+> download could arrive with half of its bytes zero, and a `POST` that had never left was dropped. All are corrected. **Nobody has read the
+> corrections of the fifth, nor how a sign-out without a screen is finished (see [below](#whom-a-push-is-for)).**
 >
 > **iOS** was seen in the Simulator: taps, buttons, typed answers, local notifications, the widget, the share sheet, a Live Activity. *Not
 > executed*: a phone, delivery by Apple, transfers in the background, silent pushes from Apple, the long task of iOS 26, Siri by voice, and
@@ -142,8 +143,9 @@ Push::alert(id, environment, alert).only_for("user-7")   // on the server; `fcm:
   `push::person()` is `None` in `on_launch`, for everybody.
 - **First `signed_in`, then save what is the new person's.** If somebody was still signed in, it signs them out, and that clears what your app
   has named, whoever it belongs to by then.
-- **A sign-out from a handler with no screen has the same gap**: `left` names "the screens", and what they named with `cx.forgets` is still
-  there. Name what must go in any case with `forgets(..)` in `on_launch`.
+- **A sign-out from a handler with no screen is finished by the next start that builds the app**: `left` names "the screens", and what they named
+  with `cx.forgets` is cleared then, before anybody can type. That is tried once and never later, because the next person may be there by then.
+  `scion::may_hold_former_data()` says whether it is still to come or did not work. What must go at once, name with `forgets(..)` in `on_launch`.
 - `signed_in` with another name while somebody is still signed in does the sign-out that was forgotten, and answers what it could not clear.
 - A number counts as its text. A name that cannot be read (empty, `null`, a list) is somebody else's.
 - The name is in the payload, where Apple and Google can read it: an id, and no address.

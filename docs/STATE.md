@@ -103,7 +103,10 @@ for left in signed_out().left {    // then this, on the UI thread, in the one pl
 - Somebody else can come without a sign-out: the sign-in ran out, and another person signs in. Compare, and call it then too. An app that
   names people with `push::signed_in` has this done for it, late: the app starts over in the middle of the second sign-in.
 - **It is good in every process**, also in one that a push or a background task has started and that builds no screen. Take it from the prelude or from
-  `scion::signed_out`; the one in `scion_core` is half of it, and says so in `left`.
+  `scion::signed_out`; the one in `scion_core` is half of it, and says so in `left`. What `cx.forgets` names waits for the next start that builds
+  the app, which clears it before anybody can type and starts over. **Once, and never later**: somebody else may be signed in by then.
+- `scion::may_hold_former_data()` is `true` until that has worked. It says *may*, and not what. It is for your app and your support, and not for the
+  person who holds the phone: what is there is not theirs.
 - Never ignore `left`. It names what is still there and why.
 - **One document for each account**, in a place of its own: `app_data_path(&format!("people/{id}"))`, with an id that is no name and no address. A document
   for everybody shows the first account to the second.

@@ -188,6 +188,8 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   `Application.onCreate`, in the place of its own `System.loadLibrary("my_app")`, which still compiles and is wrong. On Android, an app's files are known before anything of it runs, `on_launch`
   included. A `POST` is sent once, and one that never left is tried again; a transfer has an end, 64
   notifications wait at most, and an exception on a thread of the runner no longer ends the app.
+- A sign-out in a process without a screen is finished: what the app named with `cx.forgets` is cleared by the next start that builds it, once,
+  before anybody can type. `scion::may_hold_former_data()` says whether that is still to come or did not work.
 - Each module of the system finds the others in an app that was started without a screen. A sign-out stops what `carry_on` runs.
 - **On Android, a handler of a push, a task or a transfer can call a plugin in an app that was started without a screen.** It was answered
   `blocked`; on iOS it worked. What needs an activity still answers `blocked` there, `no_activity`: asking for a permission
