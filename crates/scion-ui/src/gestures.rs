@@ -164,10 +164,15 @@ impl ReorderableList {
             hand: cx.component_state(None),
             lifts: cx.component_state(0),
             glides: cx.component_state(false),
+            is_felt: Cell::new(false),
             known: RefCell::new(Vec::new()),
             keys: Box::new(keys),
             on_move: Box::new(on_move),
         });
+        // Before anything asks for the row in the hand. Another number of slots is another tree, in views that know no finger.
+        if state.hand().is_some_and(|hand| hand.slots != pool) {
+            state.forget_the_hand();
+        }
         let (body, scrolled) = (Rc::clone(&state), Rc::clone(&state));
         let list = cx
             .scroll_view(ScrollAxis::Vertical, move |cx| {
@@ -221,6 +226,8 @@ impl ReorderableList {
 #[derive(Clone, Debug)]
 struct Hand<K> {
     slot: usize,
+    /// How many slots the list had.
+    slots: usize,
     node: NodeId,
     key: K,
     /// How far down the page it was when it was lifted.
@@ -250,6 +257,8 @@ struct Reorder<K: 'static> {
     lifts: Signal<u32>,
     /// Whether the rows glide when the list moves them: from a lift until the last row is in its place.
     glides: Signal<bool>,
+    /// Whether the finger that has a row has said anything in this tree.
+    is_felt: Cell<bool>,
     /// The keys as they were read last.
     known: RefCell<Vec<K>>,
     keys: Box<dyn Fn() -> Vec<K>>,
@@ -270,16 +279,25 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
         self.hand.with_untracked(|hand| hand.as_ref().map(|hand| hand.slot))
     }
 
-    /// The tree was built again over the state of the one before, as when the phone goes dark, with a row in the hand. Where the
-    /// views are the same the finger still has it, and what ended with the old tree starts again. A new view knows no finger.
-    fn hold_on(self: &Rc<Self>) {
-        let Some(hand) = self.hand() else { return };
-        if self.node(hand.slot) == hand.node {
+    /// The tree was built again over the state of the one before, as when the phone goes dark, with a row in the hand. In another
+    /// view it is in no hand any more. In one of the same name it may be: a host that could keep its views has the finger still on
+    /// it, and one that made them anew has not, and nobody says which. So it waits for the finger to say something.
+    fn hold_on(&self) {
+        if self.hand().is_some_and(|hand| self.node(hand.slot) != hand.node) {
+            self.forget_the_hand();
+        }
+    }
+
+    fn forget_the_hand(&self) {
+        self.hand.set(None);
+        self.glides.set(false);
+    }
+
+    /// The finger that has a row says something. What ended with the tree before starts again.
+    fn feel(self: &Rc<Self>) {
+        if !self.is_felt.replace(true) {
             self.glide();
             self.watch_the_edge();
-        } else {
-            self.hand.set(None);
-            self.glides.set(false);
         }
     }
 
@@ -304,6 +322,7 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
             PanEvent::Began => self.lift(slot),
             PanEvent::Changed { dy, .. } => {
                 if self.held() == Some(slot) {
+                    self.feel();
                     self.hand.update(|hand| hand.iter_mut().for_each(|hand| hand.moved = dy));
                     self.make_room();
                 } else {
@@ -320,18 +339,22 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
     }
 
     fn lift(self: &Rc<Self>, slot: usize) {
+        if self.held().is_some() {
+            if self.is_felt.get() {
+                return;
+            }
+            // It was in the hand when the tree was built again, and no finger has said anything since.
+            self.put_down();
+        }
         let row = self.rows[slot].get_untracked();
         let Some(key) = self.known.borrow().get(row).cloned() else { return };
-        if self.held().is_some() {
-            return;
-        }
         let node = self.node(slot);
-        let hand = Hand { slot, node, key, top: row as f32 * self.pitch, moved: 0.0, scroll: self.scroll.get_untracked() };
+        let hand = Hand { slot, slots: self.rows.len(), node, key, top: row as f32 * self.pitch, moved: 0.0, scroll: self.scroll.get_untracked() };
         self.hand.set(Some(hand));
         self.lifts.update(|lifts| *lifts = lifts.wrapping_add(1));
-        self.glide();
         let _ = animate(node).scale(LIFTED_SCALE).play();
-        self.watch_the_edge();
+        self.is_felt.set(false);
+        self.feel();
     }
 
     fn put_down(self: &Rc<Self>) {

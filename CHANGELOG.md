@@ -377,6 +377,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   corrected 0 of 12,002 differ, and with the correction taken out again exactly those two do. An earlier entry here said
   this dependency never exists, on the first of those measurements alone. The wider sweep withdraws it: the narrow
   result stands for the changes it covers, and the general claim does not hold.
+- An app no longer ends when a row of a list is held while the tree is built again in a lower window.
 - Fifteen faults an independent reader found are corrected, each with a test: rows that scrolled in during a drag were
   drawn 400 points beside their place for good, what was in a growing box lost its place or stayed distorted, a list
   that got shorter during a drag ended the app (`ReorderableList` takes keys), a zoomed picture vanished when the phone

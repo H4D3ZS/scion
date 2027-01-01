@@ -22,7 +22,8 @@ impl Dice { fn roll(&mut self, s: usize) -> usize { self.0 = self.0.wrapping_mul
 fn app(rt: &mut Runtime, rows: usize) -> (NodeId, Signal<Vec<String>>) {
     rt.build(|cx| {
         let names = cx.use_state((0..rows).map(|r| format!("row {r}")).collect::<Vec<_>>());
-        let list = ReorderableList::new(ROW, 400.0).mount(cx, move || names.get(),
+        let high = cx.viewport().height;
+        let list = ReorderableList::new(ROW, high).mount(cx, move || names.get(),
             move |n, onto| names.update(|names| move_onto(names, String::clone, n, onto)),
             move |cx, row| { cx.reactive_text(move || names.with(|n| n.get(row.get()).cloned().unwrap_or_default())); }).id();
         (list, names)
@@ -45,7 +46,7 @@ impl Screen {
         let to: Vec<f32> = scion_layout::motion::drain().into_iter().filter_map(|c| match c.kind { MotionKind::ScrollTo { y, .. } => Some(y), _ => None }).collect();
         for y in to { self.scroll(y); }
         // A native scroll view does not stay past its end.
-        let end = (self.names.with_untracked(Vec::len) as f32 * ROW - 400.0).max(0.0);
+        let end = (self.names.with_untracked(Vec::len) as f32 * ROW - self.rt.viewport().height).max(0.0);
         if self.y > end { self.scroll(end); }
         let _ = self.host.step(self.now, &mut Vec::new());
         self.rt.end_plays(self.host.take_ended());
@@ -89,7 +90,7 @@ impl Screen {
             if (scale - 1.0).abs() > 0.001 { return Some(format!("{name} stays at a scale of {scale}")); }
         }
         let first = (self.y / ROW).floor() as usize;
-        for (row, name) in names.iter().enumerate().skip(first).take(8) {
+        for (row, name) in names.iter().enumerate().skip(first).take((self.rt.viewport().height / ROW) as usize) {
             let n = rows.iter().filter(|r| r.0 == *name).count();
             if n != 1 { return Some(format!("{name} (row {row}, scrolled to {}) is shown {n} times", self.y)); }
         }
@@ -150,6 +151,46 @@ fn the_look_switches_with_a_row_in_the_hand() {
     let names = s.names.get_untracked();
     for (n, _, at, _) in s.rows() { let place = names.iter().position(|x| *x == n).unwrap() as f32 * ROW; far = far.max((at - place).abs()); }
     assert!(far < 0.6, "a row that came into the window is drawn {far} points from its place");
+}
+
+impl Screen {
+    /// The phone goes dark in a window of this height, in an app whose views cannot be kept: they are new, and no finger is on them.
+    fn is_built_again_in_new_views(&mut self, height: f32) {
+        self.rt.set_viewport(Viewport { dark_mode: true, height, ..self.rt.viewport() });
+        let mut next = self.rt.successor();
+        let (list, names) = app(&mut next, 100);
+        (self.rt, self.list, self.names) = (next, list, names);
+        (self.host, self.layout) = (MotionHost::new(), LayoutEngine::new());
+        let y = std::mem::take(&mut self.y);
+        self.frame();
+        self.scroll(y);
+    }
+}
+
+/// A row in the last of its views is in the hand, and the next tree has fewer of them: the index of that one is of nothing. Or it
+/// has as many, all of them new: the row is in no hand any more, and the next finger has to be able to lift one.
+#[test]
+fn a_row_is_in_the_hand_when_the_views_are_made_anew() {
+    for height in [200.0, 400.0, 900.0] {
+        let mut s = Screen::new(100);
+        let all: Vec<NodeId> = s.rt.get_node(s.list).and_then(|list| s.rt.get_node(list.children[0])).unwrap().children.clone();
+        // The last that can be dragged. Behind the rows is a node of the list itself.
+        let last = all.into_iter().rfind(|id| s.rt.get_node(*id).unwrap().event_handlers.contains_key(&EventKind::Pan)).unwrap();
+        s.drag(last, PanPhase::Began, 0.0);
+        for ty in [-10.0, -30.0] { s.drag(last, PanPhase::Changed, ty); }
+        assert!(s.host.engine().pose(last).is_some_and(|pose| pose.scale_x > 1.0), "{height}: the row is in the hand");
+        s.is_built_again_in_new_views(height);
+        assert!(s.rest(), "{height}: nothing moves any more");
+        assert_eq!(s.wrong(), None, "{height}");
+        let before = s.names.get_untracked();
+        let row = s.slot(&before[1]);
+        s.drag(row, PanPhase::Began, 0.0);
+        for ty in [20.0, 60.0, 100.0] { s.drag(row, PanPhase::Changed, ty); }
+        s.drag(row, PanPhase::Ended, 100.0);
+        assert!(s.rest());
+        assert_eq!(s.names.get_untracked()[3], before[1], "{height}: another row is lifted and put down two places further");
+        assert_eq!(s.wrong(), None, "{height}");
+    }
 }
 
 /// A row is put down and the list is flung at once. Those that made room may still be on their way, by one row at most.
