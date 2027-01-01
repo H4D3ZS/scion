@@ -295,8 +295,11 @@ they open a file still keep everybody else out for as long as they hang: it take
 was made in the correction of M2 to clear it was the third correction in this area that took something from somebody. What has to be cleared
 late is part B, with a note on the disk, and only for what the screens had named.
 
-Six faults that the reader had put into the runner had not been found by its test. All six are now, two as they were planted (J8, J11) and four
-adapted to the lines as they are now (J5, J7, J9, J13), which is not the same evidence.
+**What held none of it.** The reader put 45 faults into the code that was handed in: 30 were found by a test that names them, 2 by one that only
+ended in an exception, and **13 were not found**. The code was right at those places and nothing would have noticed if it had stopped to be.
+Six are in the runner (J5, J7, J8, J9, J11, J13): all six are found now, two as they were planted (J8, J11) and four adapted to the lines as
+they are, which is not the same evidence. N4, C3, P7, P8, E2 and E3 have a test each now: @REST. What P3 was about is gone.
+`examples/notifications/tests/unreadable.rs` holds what the example's commit was named after, and had no test for.
 
 The test had a fault of its own: the files of its stand-in were in a map that threads read while it was written, and a ninth share came in
 where eight are the limit. It was seen because a planted fault was "found" for a reason that had nothing to do with it.

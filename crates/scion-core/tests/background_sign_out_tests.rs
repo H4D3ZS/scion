@@ -57,6 +57,23 @@ fn a_sign_out_stops_what_carries_on_also_before_it_has_begun() {
     let still = signed_out().left;
     let work = still.iter().find(|part| part.what.contains("goes on")).expect("its thread has not ended");
     assert!(work.why.message().contains("Exporting Mia's orders") && !work.why.message().contains("Mia's photos"));
+    // Work that took its task along to another thread has returned, and is not over.
+    let (moves_on, may_move_on) = mpsc::channel::<()>();
+    let (moved, has_moved) = mpsc::channel();
+    background::carry_on("moved", "Mia's letters", "", move |task| {
+        std::thread::spawn(move || {
+            moved.send(()).unwrap();
+            may_move_on.recv_timeout(Duration::from_secs(30)).unwrap();
+            drop(task);
+        });
+    })
+    .unwrap();
+    has_moved.recv_timeout(wait).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let still = signed_out().left;
+    let work = still.iter().find(|part| part.what.contains("goes on")).expect("both still write");
+    assert!(work.why.message().contains("Mia's letters"), "{}", work.why.message());
+    moves_on.send(()).unwrap();
     ends_now.send(()).unwrap();
     let until = std::time::Instant::now() + wait;
     while signed_out().left.iter().any(|part| part.what.contains("goes on")) {

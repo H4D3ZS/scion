@@ -424,7 +424,7 @@ public final class Harness {
         Intent pressed = SHOWN.shown.get("pay").actions.get(1).does.intent;
         receiver.onReceive(app, pressed);
         receiver.onReceive(app, pressed);
-        check("pressed", HEARD.poll(LONG, TimeUnit.SECONDS).startsWith("response pay"));
+        check("a button that is pressed is heard", String.valueOf(HEARD.poll(LONG, TimeUnit.SECONDS)).startsWith("response pay"));
         same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
         for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
         check("once", HEARD.poll(200, TimeUnit.MILLISECONDS) == null && ScionAnswers.folder(app).list().length == 0);
@@ -432,7 +432,7 @@ public final class Harness {
         Thread.sleep(2);
         ScionNotifications.schedule(note("pay", after(0), buttons));
         receiver.onReceive(app, SHOWN.shown.get("pay").actions.get(1).does.intent);
-        check("again", HEARD.poll(LONG, TimeUnit.SECONDS).startsWith("response pay"));
+        check("the same button of the next notification is heard", String.valueOf(HEARD.poll(LONG, TimeUnit.SECONDS)).startsWith("response pay"));
         same("and done", "finished", BroadcastReceiver.FINISHED.poll(LONG, TimeUnit.SECONDS));
         for (java.io.File file : ScionAnswers.folder(app).listFiles()) file.delete();
         ALARMS.forget();
@@ -569,7 +569,7 @@ public final class Harness {
         same("the folder", Context.DIR.getPath(), android.system.Os.SAID.get("SCION_APP_DATA_DIR"));
         // A host that loads it in `attachBaseContext` has no application yet.
         android.system.Os.SAID.clear();
-        ScionStart.load(new Context() { @Override public Context getApplicationContext() { return null; } }, null);
+        try { ScionStart.load(new Context() { @Override public Context getApplicationContext() { return null; } }, null); } catch (NullPointerException e) { throw new AssertionError("a host without an application yet cannot load it", e); }
         same("the folder all the same", Context.DIR.getPath(), android.system.Os.SAID.get("SCION_APP_DATA_DIR"));
         ScionStart.apart("a test", () -> { throw new IllegalStateException("nobody catches it"); });
 

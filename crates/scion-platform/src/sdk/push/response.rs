@@ -465,24 +465,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         push::reset();
         kept::another_process(Some(&folder));
-        let mut answer = Response {
-            key: String::new(),
-            given_before: false,
-            id: "chat-7".into(),
-            action: Action::Button("answer".into()),
-            text: Some("On my way".into()),
-            link: None,
-            payload_json: "{}".into(),
-        };
-        kept::write_down(&mut answer);
+        kept::write_down(&mut answer(Some("On my way")));
         kept::another_process(Some(&folder));
 
         let (begun, has_begun) = mpsc::channel();
         let (go_on, may_go_on) = mpsc::channel::<()>();
         let may_go_on = Mutex::new(may_go_on);
-        push::on_response(move |_| {
-            begun.send(()).unwrap();
-            let _ = may_go_on.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        push::on_response(move |response| {
+            if response.text.is_some() {
+                begun.send(()).unwrap();
+                let _ = may_go_on.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }
         });
         // As the backend does it when it is installed.
         run_again(|| {});
@@ -495,9 +488,18 @@ mod tests {
         let (tell, told) = mpsc::channel();
         run_background("{}".to_owned(), move |fetched| tell.send(fetched).unwrap());
         assert!(told.recv_timeout(Duration::from_millis(300)).is_err(), "nor does a silent push end the time of the old one");
+        // Nor the button of another notification. Its handler waits for nothing: the one above holds the first answer alone.
+        let (tell, button) = mpsc::channel();
+        run_response(answer(None), move || tell.send(()).unwrap());
+        assert!(button.recv_timeout(Duration::from_millis(300)).is_err(), "nor does another button");
+        // But each only for its own time. This one has no more than that, and the system hears of it then.
+        let (tell, short) = mpsc::channel();
+        run_background_within(Duration::from_millis(200), "{}".to_owned(), move |fetched| tell.send(fetched).unwrap());
+        assert_eq!(short.recv_timeout(Duration::from_secs(10)), Ok(Fetched::New), "its time is over, and the old one still at work");
         go_on.send(()).unwrap();
         is_done.recv_timeout(Duration::from_secs(20)).expect("and hears of the end");
         assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(Fetched::New), "with its own answer");
+        button.recv_timeout(Duration::from_secs(20)).expect("and the button's");
         push::reset();
         kept::another_process(None);
         let _ = std::fs::remove_dir_all(folder);
