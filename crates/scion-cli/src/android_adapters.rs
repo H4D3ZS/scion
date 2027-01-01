@@ -569,7 +569,7 @@ mod tests {
             adapters.classes.push((entry.crate_name(), format!("dev/scion/plugin/{}/{name}Plugin", entry.slug.replace('-', "_"))));
         }
         let count = adapters.sources.len();
-        assert_eq!(count, 97, "every native entry of the catalogue that is for Android, but the two over a Maven library");
+        assert_eq!(count, 98, "every native entry of the catalogue that is for Android, but the two over a Maven library");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let dexes = adapters.dex(&sdk, &root, work.path()).unwrap();
         assert_eq!((dexes.len(), adapters.notes.len()), (1, 0), "{:?}", adapters.notes);
