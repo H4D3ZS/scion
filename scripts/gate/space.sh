@@ -43,8 +43,11 @@ out=${out:-${SCION_GATE_HOME:-$HOME/.scion-gate}/logs/disk.tsv}
 # The folder every workstream builds in. An explicit value wins, because a machine whose checkouts map
 # somewhere else would otherwise have this column quietly measure nothing.
 shared=${SCION_SPACE_SHARED:-$HOME/.cargo/targets/scion-9a7cab63}
-# The places large enough to be the cause of a fall, most likely first.
-read -ra places <<<"${SCION_SPACE_DIRS:-$HOME/.cargo/targets $HOME/.scion/cache $HOME/.scion-swarm /private/tmp}"
+# The places large enough to be the cause of a fall, most likely first. The temporary directory of this user belongs in
+# the list and was missing from the first published version: on 2 January the room fell by about 17 GiB and came back
+# within seconds, and the look taken at the time showed every other place unchanged to within 150 MB, which is what a
+# large temporary — or a file written, unlinked and still open — looks like from outside.
+read -ra places <<<"${SCION_SPACE_DIRS:-$HOME/.cargo/targets $HOME/.scion/cache $HOME/.scion-swarm /private/tmp $(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)}"
 
 mkdir -p "$(dirname "$out")"
 # One recorder at a time. Two of them ran on 1 January after a restart and their lines tore each other's in the record,
