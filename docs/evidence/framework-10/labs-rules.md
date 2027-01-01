@@ -170,7 +170,19 @@ has an identity number in what `dumpsys activity` prints. Two printouts of a scr
 | Finance, Overview, nothing open | 364, 363 | 0 | new |
 | Finance, Goals, "New goal" open at its lower stop | 586, 326 | 0 | new |
 
-The activity was the same each time. **It is not the app that decides, it is what is open.** A test of a change of the look has to play both cases.
+The activity was the same each time. **It is not the app that decides, it is what was done and what is open.** A test of a change of the look has to play both cases.
+
+Discover again, with nothing open, after one action each from a fresh start:
+
+| Action | Views that are others after it | Of 377 left after the change to dark |
+|---|---|---|
+| A menu opened and closed (twice) | none | 377 |
+| A place saved (twice) | 1, inside the closed sheet | 0 |
+| The sheet opened and closed | 1, inside the closed sheet | 0 |
+| Another tab, and back | none; 163 came, those of the tab | 0 |
+
+So one view of 377 that is another one is enough for all of them to be built anew. On this page the views are kept only as long as nobody has done anything
+that changes the tree. What was predicted for the first three rows was written down before the run, and it held. Why one is enough is not shown by this.
 
 **The dead box, seen once more, with its control:** with the sheet out of sight, a tap on "Saved" does nothing, and the picture before and after it is
 the same to the pixel. Without a sheet the same point opens "Saved".
