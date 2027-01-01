@@ -182,6 +182,12 @@ verified change. The twenty finished tasks as one app, by `scion verify --gate`:
 The recipe for saved lists was corrected on the public head: an error while reading was taken for an empty list. The new recipe for signing in had the same fault: it remembered
 "signed out" when the Keychain could not be read yet. So had the settings screen among the finished tasks. Both ask again now, or do not save.
 
+## Finding N1: the rule for names loses a name
+
+**A regression, open.** "A round picture with the initials of the user" found `avatar` before the rule of part 2 and does not find it after. Of the twelve held-out tasks, eight had the name
+they need before, and seven have it now. The rule asks for half of an item's own name or for enough of its first sentence, and the task has one word of `avatar`'s. The answers to the
+twenty tasks got 5,396 bytes shorter with this rule and the other changes of part 2; the share of the rule was not measured. Its correction belongs to the work on the names that held-out tasks do not find, and is judged by tasks that are written for it, not by these.
+
 ## Still open after part 2
 
 - Four of the twelve held-out tasks find no name they need, and one lost it. Words such as "time" are ignored by the search.
