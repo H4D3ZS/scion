@@ -303,7 +303,7 @@ impl<R: Route> RouterHost<R> {
             if vp.height > 0.0 { vp.height } else { 844.0 },
         )));
 
-        let (tab_count, initial_tab, initial_top, initial_rev, starts_gated) =
+        let (tab_count, initial_tab, initial_top, initial_rev, starts_gated, initial_back) =
             router.store().with_state(|s| {
                 (
                     s.tab_count(),
@@ -311,6 +311,7 @@ impl<R: Route> RouterHost<R> {
                     s.top_entry().clone(),
                     s.revision(),
                     s.is_gated(),
+                    way_back(s, style),
                 )
             });
         let host = Rc::new(RefCell::new(HostState::new(
@@ -323,6 +324,9 @@ impl<R: Route> RouterHost<R> {
             initial_top,
             initial_rev,
         )));
+        // No change of the stack tells of a screen that is open already: after the system ended the app, or when the tree is
+        // built again for the dark or another text size. Without this the way back from it led out of the app.
+        host.borrow_mut().pending_back = initial_back;
         let tick = cx.component_state(0u64);
         let rev = router.store().select(RouterState::revision);
         let build = Rc::new(build);
@@ -784,17 +788,11 @@ fn sync_transition<R: Route>(
     if let Some(old_back) = hstate.back_node.take() {
         play_motion(old_back, MotionKind::EndBackGesture);
     }
-    let entries = state.entries();
-    // A card modal is pulled down to dismiss on iOS, where a leading-edge drag means nothing on
-    // one; elsewhere it goes back the way every other screen does.
-    // Android has no such gesture whatever the style, and the system back gesture is always there.
-    let card = next_top.modal && style == TransitionStyle::Ios && !cfg!(target_os = "android");
-    if entries.len() > 1 {
-        let beneath = entries.get(entries.len() - 2).map(|e| e.id);
-        if let Some(&top_node) = hstate.nodes.get(&next_top.id) {
+    if let Some((top, beneath, card)) = way_back(state, style) {
+        if let Some(&top_node) = hstate.nodes.get(&top) {
             apply_back_gesture(hstate, top_node, beneath, card);
         } else {
-            hstate.pending_back = Some((next_top.id, beneath, card));
+            hstate.pending_back = Some((top, beneath, card));
         }
     }
 
@@ -834,6 +832,16 @@ fn queue_enter<R: Route>(
             spring,
         });
     }
+}
+
+/// The screen that the user can go back from, the one beneath it, and whether it is a card that is pulled down.
+fn way_back<R: Route>(state: &RouterState<R>, style: TransitionStyle) -> Option<(EntryId, Option<EntryId>, bool)> {
+    let [.., beneath, top] = state.entries() else { return None };
+    // A card modal is pulled down to dismiss on iOS, where a leading-edge drag means nothing on
+    // one; elsewhere it goes back the way every other screen does.
+    // Android has no such gesture whatever the style, and the system back gesture is always there.
+    let card = top.modal && style == TransitionStyle::Ios && !cfg!(target_os = "android");
+    Some((top.id, Some(beneath.id), card))
 }
 
 fn apply_back_gesture<R: Route>(
@@ -1458,6 +1466,38 @@ mod tests {
         rt.advance_clock(EXIT_SETTLE_MS);
         rt.flush_mutations();
         assert_eq!(rt.signal_count(), baseline, "exiting screen disposed once animation settled");
+        motion::set_played(false);
+    }
+
+    /// The system had ended the app on a second page, or it was built again for the dark: Back led out of the app.
+    #[test]
+    fn a_screen_that_is_open_when_the_host_is_built_has_its_way_back() {
+        motion::set_played(true);
+        motion::set_reduced_motion(false);
+        for (depth, style) in [(0, TransitionStyle::Ios), (1, TransitionStyle::Ios), (2, TransitionStyle::Material)] {
+            let _ = motion::drain();
+            let mut rt = Runtime::with_viewport(Viewport { width: 390.0, height: 844.0, ..Viewport::default() });
+            let router = rt.build(|cx| {
+                let router = Router::create(cx, DemoRoute::Home);
+                (0..depth).for_each(|id| router.push(DemoRoute::Detail(id)));
+                RouterHost::new(router).transition_style(style).mount(cx, |cx, route| {
+                    cx.text(route.route_id());
+                });
+                router
+            });
+            rt.flush_mutations();
+            let armed = |cmds: &[motion::MotionCommand]| {
+                cmds.iter().filter(|c| matches!(c.kind, MotionKind::BackGesture { beneath: Some(_) })).count()
+            };
+            assert_eq!(armed(&motion::drain()), usize::from(depth > 0), "{depth} pages over the first");
+            if depth > 0 {
+                rt.enter(|| router.pop());
+                rt.flush_mutations();
+                let after = motion::drain();
+                assert!(after.iter().any(|c| matches!(c.kind, MotionKind::EndBackGesture)), "{after:?}");
+                assert_eq!(armed(&after), usize::from(depth > 1), "{after:?}");
+            }
+        }
         motion::set_played(false);
     }
 
