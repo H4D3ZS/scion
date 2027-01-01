@@ -174,15 +174,19 @@ impl Runtime {
     fn reorder_children(&mut self, parent: NodeId, order: Vec<NodeId>) {
         let Some(node) = self.nodes.get_mut(parent) else { return };
         let mut placed = std::mem::replace(&mut node.children, order.clone());
+        // The view of an overlay is not among those of its siblings.
+        let mut overlays = 0;
         for (index, id) in order.into_iter().enumerate() {
+            let is_overlay = self.is_overlay(id);
+            overlays += usize::from(is_overlay);
             if placed.get(index) == Some(&id) {
                 continue;
             }
             placed.retain(|other| *other != id);
             placed.insert(index.min(placed.len()), id);
-            if self.mounted.contains_key(&id) {
+            if self.mounted.contains_key(&id) && !is_overlay {
                 self.pending_structural_ops.push(MutationOp::DetachChild { parent, child: id });
-                self.pending_structural_ops.push(MutationOp::AttachChild { parent, child: id, index });
+                self.pending_structural_ops.push(MutationOp::AttachChild { parent, child: id, index: index - overlays });
             }
         }
     }

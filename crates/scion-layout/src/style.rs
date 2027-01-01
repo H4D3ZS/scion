@@ -9,7 +9,7 @@ use taffy::prelude::{
     AlignItems, AlignSelf, Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentageAuto,
     Rect, RepetitionCount, Size, Style, auto, fr, length, line, minmax, percent, repeat,
 };
-use taffy::{Direction, Overflow, Point};
+use taffy::{Direction, Overflow, Point, Position};
 
 use crate::engine::FastMap;
 use crate::give_way::Given;
@@ -283,7 +283,10 @@ fn to_taffy_style(
 
 /// The style of `node` as it stands in the tree, and in `rows` that gave way.
 pub(crate) fn taffy_style(runtime: &Runtime, node: &UiNode, viewport: &Viewport, rows: &FastMap<NodeId, Given>) -> Style {
-    let parent = node.parent.and_then(|id| runtime.get_node(id));
+    // An overlay has nothing from the row or the column it was called in: it fills the view it is shown in. In the tree of `taffy`
+    // it stays a child of its caller, and takes no room there.
+    let shown_in = if node.is_overlay { runtime.shown_in(node.id) } else { None };
+    let parent = node.parent.filter(|_| shown_in.is_none()).and_then(|id| runtime.get_node(id));
     let parent_layout = parent.map(|parent| parent.resolved_layout(viewport));
     let given = parent.and_then(|parent| rows.get(&parent.id));
     let mut style = to_taffy_style(
@@ -294,6 +297,16 @@ pub(crate) fn taffy_style(runtime: &Runtime, node: &UiNode, viewport: &Viewport,
         parent.and_then(|parent| parent.tag.as_deref()),
         given.is_some(),
     );
+    // `taffy` gives an absolute node the room of the nearest one above it that is not static, and else that of the root. So the
+    // content of a sheet of the system has to say that it is meant.
+    if scion_core::native::is_presented(node.tag.as_deref()) {
+        style.position = Position::Relative;
+    }
+    if shown_in.is_some() {
+        style.position = Position::Absolute;
+        style.inset = taffy::prelude::zero();
+        style.size = Size { width: percent(1.0), height: percent(1.0) };
+    }
     if rows.get(&node.id).is_some_and(|row| row.lines) {
         style.flex_wrap = FlexWrap::Wrap;
     }
@@ -317,11 +330,17 @@ pub(crate) enum KeepsWords {
     InWrappingRow,
 }
 
+/// What `node` has its room from: its parent, or for an overlay the view it is shown in.
+pub(crate) fn above<'a>(runtime: &'a Runtime, node: &UiNode) -> Option<&'a UiNode> {
+    let above = if node.is_overlay { runtime.shown_in(node.id) } else { None };
+    runtime.get_node(above.or(node.parent)?)
+}
+
 /// Whether `node` stands in a row that wraps or gave way, however deep. Its narrowest width is then that of its longest word.
 pub(crate) fn keeps_words(runtime: &Runtime, node: &UiNode, viewport: &Viewport, rows: &FastMap<NodeId, Given>) -> KeepsWords {
-    let above = std::iter::successors(node.parent, |&id| runtime.get_node(id).and_then(|node| node.parent));
+    let above = std::iter::successors(above(runtime, node), |node| above(runtime, node));
     let mut keeps = KeepsWords::No;
-    for node in above.filter_map(|id| runtime.get_node(id)).take_while(|node| node.kind != WidgetKind::Screen) {
+    for node in above.take_while(|node| node.kind != WidgetKind::Screen) {
         let layout = node.resolved_layout(viewport);
         if layout.flex_wrap && is_row(Some(layout.container), viewport) {
             return KeepsWords::InWrappingRow;
@@ -477,7 +496,7 @@ pub(crate) fn edges(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> Ed
     };
     // The outermost screen on the way up: the one that leaves room for a bar it runs behind.
     let mut screen = (node.kind == WidgetKind::Screen).then_some(node);
-    let mut up = node.parent.filter(|_| keeps_clear).and_then(|id| runtime.get_node(id));
+    let mut up = above(runtime, node).filter(|_| keeps_clear);
     while let Some(ancestor) = up {
         let tag = ancestor.tag.as_deref();
         if tag == Some(ABOVE_BAR_TAG) && bar_below(runtime, ancestor, viewport) {
@@ -499,7 +518,7 @@ pub(crate) fn edges(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> Ed
         if ancestor.kind == WidgetKind::Screen {
             screen = Some(ancestor);
         }
-        up = ancestor.parent.and_then(|id| runtime.get_node(id));
+        up = above(runtime, ancestor);
     }
     whole
 }
@@ -548,13 +567,13 @@ fn bottom_scroller(runtime: &Runtime, screen: &UiNode, viewport: &Viewport) -> O
 /// Whether some screen above `node` has already padded the page clear of the status bar, which is
 /// what makes a [`SAFE_TOP_IF_IMMERSIVE_TAG`] strip unnecessary.
 fn top_is_already_clear(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> bool {
-    let mut up = node.parent.and_then(|id| runtime.get_node(id));
+    let mut up = above(runtime, node);
     while let Some(ancestor) = up {
         if ancestor.kind == WidgetKind::Screen {
             let layout = ancestor.resolved_layout(viewport);
             return !layout.ignore_safe_area && ancestor.tag.as_deref() != Some(SAFE_SIDES_TAG);
         }
-        up = ancestor.parent.and_then(|id| runtime.get_node(id));
+        up = above(runtime, ancestor);
     }
     false
 }
@@ -573,7 +592,7 @@ fn bar_below(runtime: &Runtime, container: &UiNode, viewport: &Viewport) -> bool
         return false;
     };
     parent.children[at + 1..].iter().any(|id| {
-        runtime.get_node(*id).is_some_and(|sibling| !sibling.resolved_visibility(viewport).hidden)
+        runtime.get_node(*id).is_some_and(|sibling| !sibling.is_overlay && !sibling.resolved_visibility(viewport).hidden)
     })
 }
 

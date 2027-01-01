@@ -177,6 +177,12 @@ pub fn tab_bar_height_changed() -> bool {
     now.is_some_and(|now| now != before)
 }
 
+/// Whether the host moves the view with this `tag` into a sheet of the system, which lies in front of the root.
+#[must_use]
+pub fn is_presented(tag: Option<&str>) -> bool {
+    tag.is_some_and(|tag| matches!(base(tag), part::CONTENT | SHEET_CONTENT)) && supports(SHEET)
+}
+
 /// Whether the host mounts `tag` natively. Options are ignored: `scion:native:alert:persistent` is
 /// supported where [`ALERT`] is. `false` when nothing was declared.
 #[must_use]
@@ -207,7 +213,7 @@ pub fn refused() -> Vec<(String, &'static str)> {
 }
 
 /// `tag` without its options: `scion:native:menu:anchor=7` is `scion:native:menu`.
-fn base(tag: &str) -> &str {
+pub(crate) fn base(tag: &str) -> &str {
     let Some(name) = tag.strip_prefix("scion:") else { return tag };
     let name = name.strip_prefix("native:").or_else(|| name.strip_prefix("part:")).unwrap_or(name);
     let start = tag.len() - name.len();

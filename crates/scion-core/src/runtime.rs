@@ -2,6 +2,7 @@
 //! native view escape hatch hooks, and minimal-delta `MutationOp` emission.
 
 mod keyed;
+mod overlays;
 mod restoring;
 
 use std::any::Any;
@@ -129,6 +130,7 @@ pub struct Runtime {
     lazy_item_builders: HashMap<NodeId, LazyItemBuilder>,
     /// The containers whose children follow a list ([`UiContext::keyed`]).
     keyed: NodeMap<Box<dyn keyed::KeyedChildren>>,
+    overlays: Vec<NodeId>,
     /// Set when a keyed container built a child: the running flush mounts it.
     children_added: bool,
     mounted: NodeMap<Box<MountedSnapshot>>,
@@ -224,6 +226,7 @@ impl Runtime {
         signals.borrow().set_building(true);
         Self {
             nodes: SlotMap::with_key(),
+            overlays: Vec::new(),
             root: None,
             signals,
             stores,
@@ -1448,7 +1451,7 @@ impl Runtime {
             if let Some(parent_node) = self.nodes.get_mut(parent_id) {
                 parent_node.children.retain(|&c| c != id);
             }
-            if was_mounted && self.mounted.contains_key(&parent_id) {
+            if was_mounted && !self.is_overlay(id) && self.mounted.contains_key(&parent_id) {
                 self.pending_structural_ops.push(MutationOp::DetachChild {
                     parent: parent_id,
                     child: id,
@@ -1477,6 +1480,8 @@ impl Runtime {
             self.remove_subtree_recursive(child);
         }
 
+        // Asked while the way up is still there.
+        let shown_in = self.shown_in(id);
         let was_overlay = if let Some(removed) = self.nodes.remove(id) {
             for handler_id in removed.event_handlers.values() {
                 self.event_handlers.remove(handler_id);
@@ -1487,6 +1492,9 @@ impl Runtime {
             false
         };
 
+        if was_overlay {
+            self.overlays.retain(|overlay| *overlay != id);
+        }
         self.signals.borrow_mut().remove_node(id);
         self.reactive_updaters.remove(&id);
         self.viewport_readers.remove(&id);
@@ -1509,6 +1517,9 @@ impl Runtime {
 
         if self.mounted.remove(&id).is_some() {
             if was_overlay {
+                if let Some(parent) = shown_in.filter(|parent| self.mounted.contains_key(parent)) {
+                    self.pending_structural_ops.push(MutationOp::DetachChild { parent, child: id });
+                }
                 self.pending_structural_ops
                     .push(MutationOp::DismissOverlay { id });
             }
@@ -1782,6 +1793,10 @@ impl Runtime {
             }
         }
 
+        if !ops.is_empty() {
+            self.follow_their_screens(&mut ops);
+        }
+
         // 3. Recompute synthesized labels for any mounted `A11yTree::Group` whose descendants
         // changed text, visibility, accessibility metadata, or children during this flush.
         if !ops.is_empty() {
@@ -2039,7 +2054,7 @@ impl Runtime {
 
     /// `next_places` says for a parent which of its children is mounted next, if they come in their order as they nearly
     /// always do. To look each one up among its siblings would be to walk all of them for each.
-    fn emit_mount_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>, next_places: &mut NodeMap<usize>) {
+    fn emit_mount_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>, next_places: &mut NodeMap<overlays::Place>) {
         let Some(node) = self.nodes.get(id).cloned() else {
             return;
         };
@@ -2058,17 +2073,9 @@ impl Runtime {
             });
         }
 
-        if let Some(parent_id) = node.parent
-            && let Some(parent_node) = self.nodes.get(parent_id) {
-                let next = next_places.entry(parent_id).or_default();
-                let index = place_among(&parent_node.children, id, *next);
-                *next = index + 1;
-                ops.push(MutationOp::AttachChild {
-                    parent: parent_id,
-                    child: id,
-                    index,
-                });
-            }
+        if let Some((parent, index)) = self.native_place(id, next_places) {
+            ops.push(MutationOp::AttachChild { parent, child: id, index });
+        }
 
         if let Some(ref text) = node.text {
             ops.push(MutationOp::SetText {
@@ -2218,7 +2225,7 @@ impl Runtime {
             ops.push(MutationOp::SetSurface { id, surface: surface.clone() });
         }
 
-        let resolved_visibility = node.resolved_visibility(&self.viewport);
+        let resolved_visibility = self.shown_visibility(&node);
         if resolved_visibility != VisibilityStyle::default() {
             ops.push(MutationOp::SetVisibility {
                 id,
@@ -2445,6 +2452,7 @@ impl Runtime {
         let Some(node) = self.nodes.get(id) else {
             return;
         };
+        let resolved_visibility = self.shown_visibility(node);
         let Some(snapshot) = self.mounted.get_mut(&id) else {
             return;
         };
@@ -2622,7 +2630,6 @@ impl Runtime {
             snapshot.surface.clone_from(&node.surface);
         }
 
-        let resolved_visibility = node.resolved_visibility(&self.viewport);
         if resolved_visibility != snapshot.visibility {
             ops.push(MutationOp::SetVisibility {
                 id,
@@ -3340,6 +3347,11 @@ impl<'a> UiContext<'a> {
     /// Creates a top-level overlay portal rendered above the active router stack (Toasts, Alert
     /// Dialogs, Popovers) without z-index fighting.
     ///
+    /// It covers the window and lies in front of everything in it, wherever it is called: its view is put into that of the root. Only
+    /// from within a sheet of the system it covers that sheet, which lies in front of the root. In the tree it stays where it was
+    /// called: it is private in what is private, it goes with its screen, and while its screen is hidden, as in a tab that is not
+    /// shown, so is the overlay. Of two that are open the one that was made later is in front.
+    ///
     /// The overlay's visibility is driven reactively by the `visible` signal; when
     /// `dismiss_on_backdrop` is set, tapping the backdrop sets `visible` to `false`.
     ///
@@ -3355,6 +3367,7 @@ impl<'a> UiContext<'a> {
         if let Some(node) = self.runtime.nodes.get_mut(id) {
             node.layout.container = ContainerKind::ZStack;
             node.is_overlay = true;
+            self.runtime.overlays.push(id);
             node.overlay_dismiss_on_backdrop = dismiss_on_backdrop;
             node.a11y_tree = A11yTree::Modal;
         }

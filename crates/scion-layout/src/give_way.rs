@@ -22,7 +22,7 @@ use scion_core::{ContainerKind, Dimension, LayoutStyle, NodeId, Runtime, ScrollA
 
 use crate::engine::{FastMap, LayoutEngine, longest_word};
 use crate::measure::TextMeasurer;
-use crate::style::{KeepsWords, is_row, keeps_words};
+use crate::style::{KeepsWords, above, is_row, keeps_words};
 use crate::words::{breaks_nowhere, ends_a_line, is_value};
 
 /// What rounding may take from a width without a word noticing.
@@ -93,7 +93,7 @@ struct Placed {
 ///
 /// `available` is the width the root was given. Computed from the styles alone, because it is asked while the layout is under way.
 pub(crate) fn most_room(runtime: &Runtime, node: &UiNode, viewport: &Viewport, available: Option<f32>) -> f32 {
-    let Some(above) = node.parent.and_then(|id| runtime.get_node(id)) else { return available.unwrap_or(f32::INFINITY) };
+    let Some(above) = above(runtime, node) else { return available.unwrap_or(f32::INFINITY) };
     let layout = above.resolved_layout(viewport);
     if matches!(above.kind, WidgetKind::ScrollView | WidgetKind::LazyList) && layout.scroll_axis != ScrollAxis::Vertical {
         return f32::INFINITY;
@@ -105,6 +105,10 @@ pub(crate) fn most_room(runtime: &Runtime, node: &UiNode, viewport: &Viewport, a
             Dimension::Px(width) => room.min(width),
             Dimension::Percent(part) => room.min(room * part / 100.0),
         };
+    }
+    // It lies over the edges of what it is shown in as well.
+    if node.is_overlay {
+        return room.max(0.0);
     }
     room -= layout.padding.left + layout.padding.right;
     if above.kind == WidgetKind::Screen && !layout.ignore_safe_area {
@@ -210,7 +214,7 @@ pub(crate) fn rows_over(runtime: &Runtime, text: NodeId, viewport: &Viewport) ->
 }
 
 fn parent_of(runtime: &Runtime, id: NodeId) -> Option<&UiNode> {
-    runtime.get_node(runtime.get_node(id)?.parent?)
+    above(runtime, runtime.get_node(id)?)
 }
 
 /// Whether the app gave this a height. A percentage is one for a row, and for a column it is the page.
@@ -434,6 +438,7 @@ impl LayoutEngine {
         node.children.iter().any(|&child| reaches_out(child, row))
             || successors(Some(node), |node| parent_of(runtime, node.id))
                 .take_while(|node| !matches!(node.kind, WidgetKind::Screen | WidgetKind::ScrollView | WidgetKind::LazyList))
+                .take_while(|node| !node.is_overlay)
                 .any(|node| node.parent.is_some_and(|parent| reaches_out(node.id, parent)))
     }
 }

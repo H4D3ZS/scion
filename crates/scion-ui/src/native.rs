@@ -307,8 +307,8 @@ fn sheet_of_actions<'a>(
 impl BottomSheet {
     /// [`BottomSheet::mount`] with the platform's sheet, where the host has one.
     ///
-    /// The content is laid out as wide as this call's parent and moved into the sheet, so call it
-    /// where that is the width of the window, such as directly in the screen.
+    /// The content of the platform's sheet is laid out as wide as this call's parent and moved into it, so call it where that is the
+    /// width of the window, such as directly in the screen. A sheet that Scion draws covers the window wherever it is called.
     pub fn mount_native<'a>(
         self,
         cx: &'a mut UiContext<'_>,

@@ -1964,7 +1964,8 @@ impl BottomSheet {
         self
     }
 
-    /// Sets normalized detent heights in `(0.1..=1.0]` (e.g. `vec![0.45, 0.9]`). Dragging the
+    /// Sets normalized detent heights in `(0.1..=1.0]` of the window (e.g. `vec![0.45, 0.9]`). The sheet is at least as high as the
+    /// highest, and opens there where Scion draws it. Without any it is as high as what is in it. Dragging the
     /// sheet snaps between detents with release velocity and dismisses past the lowest detent.
     #[must_use]
     pub fn detents(mut self, detents: Vec<f32>) -> Self {
@@ -1988,7 +1989,7 @@ impl BottomSheet {
         let title = self.title;
         let dismiss = self.dismiss_on_backdrop;
         let detents = self.detents;
-        let vp_h = cx.viewport().height.max(600.0);
+        let vp_h = cx.viewport().height;
         let mut sorted = detents;
         sorted.sort_by(|a, b| a.total_cmp(b));
         let max_detent = sorted.last().copied().unwrap_or(0.65);
@@ -2006,6 +2007,9 @@ impl BottomSheet {
         // Signals, because a tree that is built again, as when the phone goes dark, finds the sheet where it was.
         let (rests, at, was_open) = (cx.component_state(0.0_f32), cx.component_state(0.0_f32), cx.component_state(false));
 
+        // As high as its highest stop, so that what is below a lower one is the rest of the sheet. Without stops it is as high as
+        // what is in it.
+        let least = if sorted.is_empty() { Dimension::Auto } else { Dimension::Percent(max_detent * 100.0) };
         cx.overlay(visible, dismiss, move |cx| {
             cx.vstack(move |cx| {
                 let surface = Self::build_sheet_surface(
@@ -2015,8 +2019,14 @@ impl BottomSheet {
                     true,
                     SHEET_CONTENT_TAG,
                     move || visible.set(false),
-                    children,
-                );
+                    |cx| {
+                        children(cx);
+                        // The bar of the system is over the foot of the sheet.
+                        cx.view(|_| {}).tag(scion_layout::SAFE_BOTTOM_TAG);
+                    },
+                )
+                .min_height(least)
+                .flex_shrink(0.0);
                 let detents = snaps.clone();
                 let mut pan_cfg = PanMotionConfig::new(PanMotionAxis::Y)
                     .bounds_y(0.0, dismiss_y);

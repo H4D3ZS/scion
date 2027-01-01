@@ -734,10 +734,10 @@ impl LayoutEngine {
 
         // `taffy` overflows a right-to-left row past its left edge, where native scroll views cannot
         // reach. Shift the content so it starts at zero.
-        let rtl_shift = self.rtl_scroll_shift(node, &layout, viewport);
+        let rtl_shift = self.rtl_scroll_shift(runtime, node, &layout, viewport);
 
         if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
-            let mut content = self.compute_scroll_content_size(taffy_id, &layout, &node.children);
+            let mut content = self.compute_scroll_content_size(runtime, &layout, &node.children);
             content.width += rtl_shift;
             let snapped_content = snap_size(content, viewport);
             if self.last_content_sizes.get(&scion_id) != Some(&snapped_content) {
@@ -751,14 +751,18 @@ impl LayoutEngine {
             }
         }
 
+        let has_overlays = !runtime.overlays().is_empty();
         for &child_id in &node.children {
+            // `taffy` counts the place of an overlay from the view it is shown in. That was there before it, being further up.
+            let over = has_overlays.then(|| runtime.shown_in(child_id)).flatten().map(|id| self.last_frames.get(&id).map_or((0.0, 0.0), |frame| (frame.x, frame.y)));
+            let (from_x, from_y) = over.unwrap_or((abs_x + rtl_shift, abs_y));
             self.collect_layout_results(
                 runtime,
                 viewport,
                 redensified,
                 child_id,
-                abs_x + rtl_shift,
-                abs_y,
+                from_x,
+                from_y,
                 frame_updates,
                 content_updates,
                 ops,
@@ -767,7 +771,7 @@ impl LayoutEngine {
     }
 
     /// How far a horizontal scroll container's children extend past its left edge in RTL.
-    fn rtl_scroll_shift(&self, node: &UiNode, layout: &Layout, viewport: &Viewport) -> f32 {
+    fn rtl_scroll_shift(&self, runtime: &Runtime, node: &UiNode, layout: &Layout, viewport: &Viewport) -> f32 {
         if !viewport.direction.is_rtl()
             || !matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList)
             || node.layout.scroll_axis == ScrollAxis::Vertical
@@ -776,6 +780,7 @@ impl LayoutEngine {
         }
         node.children
             .iter()
+            .filter(|&&child| !is_overlay(runtime, child))
             .filter_map(|child| self.scion_to_taffy.get(child))
             .filter_map(|&child| self.taffy.layout(child).ok())
             .map(|child| layout.padding.left - child.location.x)
@@ -786,7 +791,7 @@ impl LayoutEngine {
 
     fn compute_scroll_content_size(
         &self,
-        _taffy_id: taffy::NodeId,
+        runtime: &Runtime,
         layout: &Layout,
         children: &[NodeId],
     ) -> Size {
@@ -796,7 +801,7 @@ impl LayoutEngine {
             .height
             .max(layout.scrollable_overflow_rect.bottom());
 
-        for &child_id in children {
+        for &child_id in children.iter().filter(|&&child| !is_overlay(runtime, child)) {
             if let Some(&child_tid) = self.scion_to_taffy.get(&child_id)
                 && let Ok(child_layout) = self.taffy.layout(child_tid) {
                     let child_right =
@@ -824,6 +829,10 @@ pub(crate) fn longest_word(measurer: &mut dyn TextMeasurer, text: &str, size: f3
     }
     let spans = crate::rich::decode(text);
     spans.iter().map(|span| widest(&span.text, size * span.effective_scale(), span.weight.unwrap_or(weight))).fold(0.0, f32::max)
+}
+
+fn is_overlay(runtime: &Runtime, id: NodeId) -> bool {
+    runtime.get_node(id).is_some_and(|node| node.is_overlay)
 }
 
 fn resolve_max_width(layout_input: LayoutInput) -> Option<f32> {

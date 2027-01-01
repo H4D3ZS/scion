@@ -111,7 +111,8 @@ fn an_overlay_goes_with_the_screen_that_opened_it() {
     assert_eq!(overlays(&rt).len(), 1, "the sheet of the first try is still there");
 }
 
-/// Each child is attached at the place it has among its siblings, also an overlay that comes when the others are there.
+/// Each child is attached at the place it has among its siblings, also when an overlay comes among them. The view of that one is over
+/// everything in the root, which is the list here, and so behind all of the rows.
 #[test]
 fn an_overlay_that_comes_late_is_attached_at_its_place() {
     let mut rt = Runtime::new();
@@ -153,7 +154,8 @@ fn an_overlay_that_comes_late_is_attached_at_its_place() {
         let shown = apply(rt.flush_mutations());
         for (id, node) in rt.nodes() {
             if node.children.len() > 1 {
-                assert_eq!(shown.get(&id), Some(&node.children), "{next:?}");
+                let (over, rows): (Vec<NodeId>, Vec<NodeId>) = node.children.iter().partition(|child| overlays(&rt).contains(child));
+                assert_eq!(shown.get(&id), Some(&[rows, over].concat()), "{next:?}");
             }
         }
     }
@@ -213,4 +215,147 @@ fn an_overlay_that_requires_an_answer_is_closed_by_the_app_alone() {
     there.set(false);
     rt.flush_mutations();
     assert_eq!(overlays(&rt), []);
+}
+
+/// What a host holds, by the operations it was given: which views are in which, and which of them are hidden.
+#[derive(Default)]
+struct Host {
+    inside: std::collections::HashMap<NodeId, Vec<NodeId>>,
+    hidden: std::collections::HashSet<NodeId>,
+    gone: Vec<NodeId>,
+}
+
+impl Host {
+    fn take(&mut self, rt: &mut Runtime) {
+        for op in rt.flush_mutations() {
+            match op {
+                MutationOp::AttachChild { parent, child, index } => {
+                    assert!(!self.inside.values().any(|views| views.contains(&child)), "a view is in one other at most");
+                    let views = self.inside.entry(parent).or_default();
+                    assert!(index <= views.len(), "Android ends the app at {index} of {}", views.len());
+                    views.insert(index, child);
+                }
+                MutationOp::DetachChild { parent, child } => {
+                    let views = self.inside.entry(parent).or_default();
+                    assert!(views.contains(&child), "it is taken out of where it is");
+                    views.retain(|view| *view != child);
+                }
+                MutationOp::DestroyView { id } => self.gone.push(id),
+                MutationOp::SetVisibility { id, hidden: true, .. } => _ = self.hidden.insert(id),
+                MutationOp::SetVisibility { id, hidden: false, .. } => _ = self.hidden.remove(&id),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Called deep in a page, its view is in the root and the last there, and its siblings are where they would be without it.
+#[test]
+fn an_overlay_is_shown_in_the_root_and_its_siblings_keep_their_places() {
+    let mut rt = Runtime::new();
+    let (mut page, mut after) = (None, None);
+    rt.build(|cx| {
+        cx.zstack(|cx| {
+            page = Some(cx.vstack(|cx| {
+                let open = cx.use_state(true);
+                cx.text("one");
+                cx.overlay(open, true, |cx| _ = cx.text("first"));
+                cx.text("two");
+                cx.overlay(open, true, |cx| _ = cx.text("second"));
+                cx.text("three");
+            }).id());
+            after = Some(cx.text("the bar of tabs").id());
+        });
+    });
+    let (page, after, root) = (page.unwrap(), after.unwrap(), rt.root().unwrap());
+    let mut host = Host::default();
+    host.take(&mut rt);
+    let over = overlays(&rt);
+    assert_eq!(host.inside[&root], [page, after, over[0], over[1]], "over the bar, and the later one in front");
+    let texts: Vec<_> = host.inside[&page].iter().map(|id| rt.get_node(*id).unwrap().text.clone().unwrap()).collect();
+    assert_eq!(texts, ["one", "two", "three"]);
+    assert_eq!(rt.get_node(page).unwrap().children.len(), 5, "in the tree they are where they were called");
+}
+
+/// Its view is not in the one of its screen any more, so it does not go with that by itself.
+#[test]
+fn the_view_of_an_overlay_is_taken_out_of_the_root_when_its_screen_goes() {
+    let mut rt = Runtime::new();
+    let there = rt.build(|cx| {
+        let there = cx.use_state(true);
+        cx.zstack(|cx| {
+            cx.dynamic(ContainerKind::VStack, move || there.get(), |cx, there| {
+                let there = *there;
+                cx.vstack(move |cx| {
+                    if there {
+                        let open = cx.use_state(true);
+                        cx.overlay(open, true, |cx| _ = cx.text("Sheet"));
+                    }
+                })
+            });
+        });
+        there
+    });
+    let mut host = Host::default();
+    host.take(&mut rt);
+    let (root, overlay) = (rt.root().unwrap(), overlays(&rt)[0]);
+    assert!(host.inside[&root].contains(&overlay));
+    there.set(false);
+    host.take(&mut rt);
+    assert!(!host.inside[&root].contains(&overlay) && host.gone.contains(&overlay));
+    assert!(rt.overlays().is_empty());
+}
+
+/// A sheet is open, and its tab is not shown any more. The view of the tab hid it, and that is not around it now.
+#[test]
+fn an_overlay_is_hidden_with_its_screen_and_comes_back_with_it() {
+    let mut rt = Runtime::new();
+    let (shown, open) = rt.build(|cx| {
+        let (shown, open) = (cx.use_state(true), cx.use_state(true));
+        cx.zstack(|cx| {
+            cx.vstack(|cx| {
+                cx.vstack(|cx| _ = cx.overlay(open, true, |cx| _ = cx.text("Sheet")));
+            })
+            .reactive(move |patch| patch.set_hidden(!shown.get()));
+            cx.text("another tab");
+        });
+        (shown, open)
+    });
+    let mut host = Host::default();
+    host.take(&mut rt);
+    let overlay = overlays(&rt)[0];
+    for (tab, sheet, is_seen) in [(true, true, true), (false, true, false), (true, true, true), (false, false, false), (true, false, false), (false, true, false), (true, true, true)] {
+        // Only what is another one: to set the sheet as well would have it looked at for its own sake, and not for that of its tab.
+        shown.set_if_changed(tab);
+        open.set_if_changed(sheet);
+        host.take(&mut rt);
+        assert_eq!(!host.hidden.contains(&overlay), is_seen, "the tab is shown: {tab}, the sheet is open: {sheet}");
+    }
+}
+
+/// A sheet of the system lies in front of the root. What is opened from in it has to be in front of that sheet.
+#[test]
+fn an_overlay_of_a_sheet_of_the_system_is_shown_in_that_sheet() {
+    use scion_core::native;
+    for has_sheets in [true, false] {
+        native::declare(if has_sheets { &[native::SHEET] } else { &[] });
+        let mut rt = Runtime::new();
+        let mut content = None;
+        rt.build(|cx| {
+            cx.zstack(|cx| {
+                let content = &mut content;
+                cx.vstack(|cx| {
+                    *content = Some(cx.vstack(|cx| {
+                        let open = cx.use_state(true);
+                        cx.overlay(open, true, |cx| _ = cx.text("Sure?"));
+                    }).tag(native::part::CONTENT).id());
+                });
+            });
+        });
+        let mut host = Host::default();
+        host.take(&mut rt);
+        native::declare(&[]);
+        let shown_in = if has_sheets { content.unwrap() } else { rt.root().unwrap() };
+        assert!(host.inside[&shown_in].contains(&overlays(&rt)[0]), "the system has sheets: {has_sheets}");
+    }
 }
