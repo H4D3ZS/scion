@@ -47,6 +47,16 @@ fn start(folder: &Path, early: &str, late: &str) {
         assert_eq!(push::signed_in(early), Ok(None), "nothing is known yet");
     }
     push::keep_in(folder);
+    // Answers are given on a thread of their own. One that is given before the last person is cleared away has a second here
+    // to show itself, or the order would be seen only when that thread is the quicker one.
+    let slips = Arc::clone(&heard);
+    scion_core::forgets("a part that takes its time", move || {
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until && slips.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    });
     let mut who = vec![push::person()];
     push::install(Phone);
     who.push(push::person());

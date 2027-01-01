@@ -1063,8 +1063,9 @@ fn the_job_service_matches_its_rust_half() {
         service.split("static native void ").skip(1).filter_map(|rest| rest.split('(').next()).collect();
     assert_eq!(declared, exported);
     assert!(rust.contains("find_class(jni_str!(\"dev/scion/runner/ScionJobService\"))"));
-    // Without an application there is nothing to schedule for.
-    assert!(section(&java("ScionHost"), "public ScionHost(Activity activity", "\n    }\n").contains("ScionJobService.attach("));
+    // Without an application there is nothing to schedule for. Every way in goes through one door, also an activity's.
+    assert!(section(&java("ScionStart"), "static void load(", "\n    }\n").contains("ScionJobService.attach(app);"));
+    assert!(section(&java("ScionHost"), "public ScionHost(Activity activity", "\n    }\n").contains("ScionStart.load(activity, null);"));
     // An app without background tasks has no service: only its own manifest may declare one.
     for manifest in ["AndroidManifest.xml", "library-manifest.xml"] {
         assert!(!repo_file(&format!("templates/android-runner/{manifest}")).contains("<service"), "{manifest}");
@@ -1441,12 +1442,11 @@ fn native_view_hooks_run_once_the_frame_is_mounted_and_never_fail_silently() {
 fn a_background_task_has_the_directories_of_the_app() {
     let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
     let task = repo_file("crates/scion-android/src/background.rs");
-    assert!(section(&bridge, "ScionHost_nativeInit<", "Runtime::with_viewport(").contains("crate::sdk::dirs::attach(env, &activity)?;"));
+    assert!(section(&bridge, "ScionHost_nativeInit<", "Runtime::with_viewport(").contains("crate::process::ready(env, &activity)?;"));
     // A task, a button of a notification, a push and a token come in without the app, all through one function.
     let (push, ready) = (repo_file("crates/scion-android/src/push.rs"), repo_file("crates/scion-android/src/process.rs"));
     assert!(section(&task, "ScionJobService_nativeRun<", "background::run(").contains("crate::process::ready(env, &app)?;"));
-    assert!(section(&push, "\nfn ready(", "\n}\n").contains("crate::process::ready(env, app)?;"));
-    assert_eq!(push.matches("fn Java_").count(), push.matches("ready(env, &app)?;").count());
+    assert_eq!(push.matches("fn Java_").count(), push.matches("crate::process::ready(env, &app)?;").count());
     let ready = section(&ready, "pub(crate) fn ready(", "\n}\n");
     assert!(ready.contains("crate::sdk::dirs::attach(env, app)?;"));
     // A handler may sign somebody out with no screen, and what Android keeps of theirs has to go all the same.
@@ -1468,9 +1468,10 @@ fn a_background_task_has_the_directories_of_the_app() {
 /// The key-value store and the file of `SecureStorage` were in one place in both processes, and stay there.
 #[test]
 fn stored_data_stays_where_it_is() {
-    let storage = "Os.setenv(\"SCION_APP_DATA_DIR\", getFilesDir().getPath(), true);";
-    for class in ["ScionHost", "ScionJobService"] {
-        assert_eq!(java(class).matches(storage).count(), 1, "{class}");
+    let storage = "Os.setenv(\"SCION_APP_DATA_DIR\", app.getFilesDir().getPath(), true);";
+    assert_eq!(java("ScionStart").matches(storage).count(), 1);
+    for (class, way) in [("ScionHost", "ScionStart.load(context, libName);"), ("ScionJobService", "ScionStart.load(app, library(app));")] {
+        assert_eq!(java(class).matches(way).count(), 1, "{class}");
     }
     assert!(java("ScionSecureStorage").contains("\"scion_secure\""));
     // An app with `sdk-sqlite` and without `sdk-filesystem` has no provider, in a task or outside one, and has its

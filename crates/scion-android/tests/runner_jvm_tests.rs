@@ -237,7 +237,6 @@ public final class Harness {
         ScionJobService service = new ScionJobService();
         service.onCreate();
         jobs.service = service;
-        check("storage has a place", "/data/files".equals(android.system.Os.ENV.get("SCION_APP_DATA_DIR")));
 
         check("accepted", ScionJobService.schedule("sync", false, 3600) == null);
         int first = only(jobs);
@@ -253,6 +252,7 @@ public final class Harness {
         // As the documentation of `background` does it: the next run first, then the work.
         CountDownLatch asked = new CountDownLatch(1), go = new CountDownLatch(1);
         handler = (run, task) -> {
+            check("storage has a place", "/data/files".equals(android.system.Os.ENV.get("SCION_APP_DATA_DIR")));
             check("the name comes back", task.equals("sync"));
             check("asked from inside", ScionJobService.schedule("sync", false, 60) == null);
             check("and once more", ScionJobService.schedule("sync", false, 90) == null);
@@ -323,7 +323,9 @@ fn a_background_task_runs_ends_once_and_may_ask_for_its_next_run() {
         assert_eq!(service.matches(native).count(), 1, "{native}");
         service = service.replace(native, body);
     }
+    let start = runner("ScionStart");
     let mut files = JOB_STUBS.to_vec();
+    files.push(("dev/scion/runner/ScionStart.java", &start));
     files.push(("dev/scion/runner/ScionJobService.java", &service));
     run_harness("job-service", &files);
 }
