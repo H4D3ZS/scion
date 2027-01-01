@@ -87,11 +87,17 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - An iOS app without `push` no longer has the methods of a push app in its delegate.
 - `push::signed_in` and `only_for` on the server: a push for somebody who has signed out opens nothing and reaches no handler. The name is
   kept, and what is said before the app is up never takes its place. `push::person()` says who it is.
-- **Breaking**: `ScionHost.loadNativeLibrary` takes a context. On Android, an app's files are known before anything of it runs, `on_launch`
+- **Breaking**: `ScionHost.loadNativeLibrary` takes a context. A host app writes `ScionHost.loadNativeLibrary(this, "my_app")` in
+  `Application.onCreate`, in the place of its own `System.loadLibrary("my_app")`, which still compiles and is wrong. On Android, an app's files are known before anything of it runs, `on_launch`
   included. A `POST` is sent once, a transfer has an end, 64
   notifications wait at most, and an exception on a thread of the runner no longer ends the app.
 - Each module of the system finds the others in an app that was started without a screen. A sign-out stops what `carry_on` runs.
-- On Android an answer that is given again has the full time for its handler. The app was frozen in the middle of a longer one.
+- On Android an answer that is given again has the time of its handler, also when something else woke the app. The app was frozen in the
+  middle of a longer one.
+- On Android a share that hangs no longer holds up the ones after it, a download that is nearly there is not given up, an upload whose file is
+  gone ends at once, and a button that was pressed twice is given once.
+- A sign-out that is tried again names the work of `carry_on` that still runs. `{:?}` of a launch reason or a notification has none of its
+  words.
 - An app with Live Activities can be built for the Mac, and `scion verify --native` shows its screens.
 - `scion check` warns when a handler is registered while a screen is built, or `main.rs` does not call `on_launch` (SCION035).
 - `background_push`, `background_tasks::carry_on` (iOS 26 shows it), `transfers` and `app_group`.

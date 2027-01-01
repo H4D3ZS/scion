@@ -199,7 +199,9 @@ fi
 # A dialog over a slow system would be in the way of every tap. What crashed or hung is read in the log, and not on the screen.
 sh 'settings put global hide_error_dialogs 1; locksettings set-disabled true' >/dev/null
 sh 'settings put global auto_time 0; settings put global auto_time_zone 0'
-sh "pm clear $app >/dev/null"; open_app; mark
+sh "pm clear $app >/dev/null"; open_app
+# Nobody is signed in on a phone that has just got the app.
+tap "I am Mia"; mark
 tap "Allow notifications"; tap permission_allow_button; heard "allow: Authorized"; check "the user's answer comes back" $?
 
 # A crash that this script makes, so that the place where crashes are looked for is one where they are found.

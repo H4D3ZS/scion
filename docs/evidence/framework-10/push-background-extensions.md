@@ -157,7 +157,52 @@ It also built the example under another package name, because it was started fro
 **A test that failed on a busy machine**, `notifications_jvm_tests` with "wanted given up, got message", had an order wrong and not a time limit: it
 threw away what the system had heard before that had come, and took it for the end of the next push. With the end made to come late the old
 test fails in that way and the new one passes, an event that never comes still fails, and all 13 faults put back into the runner are found.
-Through `cargo test`: passed.
+Through `cargo test`: passed. **Under real load, which is where it failed: *not executed*.** What is shown is that it passes with the late end that makes
+the old test fail. Every whole gate runs it under load, and the next one that has the repair in it settles that. Runs that failed since then
+with the same words had a base without it: the line of the repair is not in the program that ran.
+
+## After the third reading of 1 January 2027
+
+The reader looked at the corrections of the 17 points and at nothing else: no critical fault, **four major ones**, ten minor. They put 28
+faults back and 26 were found; the two others are points 12 and 15, which rested on reading. **The worst of it was new, and made by the
+correction of point 9.**
+
+| | Fault | Held by | State |
+|---|---|---|---|
+| M1 | Android: one share that hangs lost every share after it until the process ended. The copy was made under the lock. The runner before did not do that | `shared.txt`: ten shares arrive beside one that hangs, eight that give nothing lose their places to one that does, half a file of a dead process takes no room | @M1 |
+| M2 | A name said in `on_launch` signed the last person out, left what a screen names with `cx.forgets`, and the log said that it was cleared | `what_a_screen_named_goes_when_the_app_says_who_it_is_while_it_runs`. The log and the guide say what is left. **In part**: see below | @M2 |
+| M3 | A sign-out that was tried again named nothing while the work of `carry_on` still wrote | `a_sign_out_stops_what_carries_on_also_before_it_has_begun`: named until its thread has ended, also after it said that it is done | @M3 |
+| M4 | A host app on Android was not told where to load the library, and lost silent pushes while it was closed | both guides say `Application.onCreate`, with the lines. Loading it in `attachBaseContext` no longer throws | @M4 |
+| 5 to 7 | Transfers: one that was nearly there was given up, one went on for seven days, and one whose file is gone too | `transfers.txt`, with the servers of the reader | @J |
+| 8 | An old answer lost its time when something else had woken the app | `who_asks_second_waits_for_the_answer_that_is_being_given_again` | @8 |
+| 9 | A button pressed twice was given twice | `notifications.txt` | @J |
+| 10 | The phone registered by itself after everybody had signed out | `a_registration_that_could_not_end_is_ended_by_a_later_start` | @10 |
+| 11, 12 | `push::person()` is `None` in `on_launch` for everybody; the guide threw an answer away | the log and the guide say it; the line of the guide looks at the answer | words |
+| 13 | SCION035 warned about a right app and missed wrong ones | `how_it_is_written_makes_no_difference` | @13 |
+| 14 | `{:?}` of a launch reason and of a notification had their words | `no_log_has_what_was_typed_or_what_a_push_said` | @14 |
+| point 12 | no test | `a_second_tap_leaves_no_answer_behind`, which compares source text | @12 |
+| point 15 | no test | `mac_push`: the delegate is given the session of another library | @15 |
+
+**Major 2, part B: not begun.** Every sign-out without a screen skips what a screen named, also one that a silent push calls; `left` names "the
+screens" then. Until the app says while it runs who is signed in, or if the process ends before, that stays on the phone. A note on the
+disk that a sign-out is owed, which the host makes up for when a screen is built, is designed and *not begun*: it goes into the file that
+holds whose screens are kept. The guide names the gap.
+
+**Two things that were said in answer to a question of the reader's were wrong**, and are corrected here. When a push starts a host app that has
+only the fragment, the framework cannot load the library: it does not know its name. And who is signed in can be affected: an `on_launch` that
+falls back to a default name and passes it to `signed_in` signs the real person out, at each such start.
+
+**What a test costs that asserts on wording.** `whose_phone_tests` looked for "nobody is signed in until" in the log and failed when the sentence
+was made truer. It is no defect, but it is the price: what the log says is asserted there because it is the only thing that the developer gets,
+and the same test holds the behaviour by who is signed in and what was given to whom.
+
+**A test that prints no count looks like one that never ran.** The script that puts the faults back asks that a test passes without its fault,
+and took the count of the test runner for it. `mac_push` needs the main thread and has no runner, so it passed and was taken for empty. What
+is counted has to be something that the test itself says at its end.
+
+**The example taught the fault it was made to show.** `examples/notifications` read an error of the storage, and nothing at all, as "signed
+in", and wrote a list that it could not read over with one line. Nobody is signed in there now until somebody has signed in, and an error is no
+yes.
 
 ## On an Android emulator, 1 January 2027
 
@@ -212,6 +257,18 @@ the refusal of a stranger in the wrong list.
 
 `scion verify --native` could not build one: Apple has no ActivityKit for a Mac, and the adapter of the plugin did not compile there. It now
 answers there that a Mac shows none. With it the example's screens passed the native check, before the last rebase. Tier: catalyst.
+
+## Between these sources and the compiled runner
+
+The commits that change Java do not carry the compiled runner. Until the next commit that rebuilds it, **an Android package is made from an
+older `classes.dex`, builds, and behaves wrongly**: the Rust here relies on what the new Java does, such as saying where the app's files are
+before the library is loaded, and nothing in the build notices that it does not. Not every such stretch is silent: where new Java of a plugin
+is compiled against the runner, as for picking a contact, the same gap fails the build and says why. When you bisect, skip Android here or run
+`scripts/build-android-runner.sh` first.
+
+An emulator run is evidence for the runner that it ran on. The build gives the same three digests from the same sources in another folder, time
+zone, language and at another time (shown on one computer with one JDK, and not on another computer, system or JDK), so the digest in
+`scion.lock` says whether a head has that runner.
 
 ## Not done, and why
 

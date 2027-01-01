@@ -4,8 +4,9 @@
 > reminders over a restart, a set clock and the deep sleep, taps, and what other apps may do. *Not executed*: a phone of any maker, and
 > delivery by Google.
 >
-> **Read twice by somebody else, and not since.** The first reading found 22 faults. The second looked at their corrections and found 17 more.
-> Those are corrected too, and **nobody has read these last corrections again**.
+> **Read three times by somebody else, and not since.** The first reading found 22 faults, the second 17 more in and beside their corrections,
+> and the third 14 in those, one of them made by a correction. All are corrected but one in part: what a screen named with `cx.forgets` stays
+> after a sign-out without a screen (see [below](#whom-a-push-is-for)). **Nobody has read these last corrections.**
 >
 > **iOS** was seen in the Simulator: taps, buttons, typed answers, local notifications, the widget, the share sheet, a Live Activity. *Not
 > executed*: a phone, delivery by Apple, transfers in the background, silent pushes from Apple, the long task of iOS 26, Siri by voice, and
@@ -125,15 +126,20 @@ every user.
 A phone changes hands, and a push for the last person can still be on its way. The server names the person, and the app says who is there:
 
 ```rust
-push::signed_in("user-7")?;                              // once, after a sign-in: the name is kept
+if let Some(before) = push::signed_in("user-7")? {       // once, after a sign-in: the name is kept
+    say(before.left);                                    // somebody was still signed in, and this of theirs is still here
+}
 Push::alert(id, environment, alert).only_for("user-7")   // on the server; `fcm::Message` has it, too. Without this crate: "scion_for"
 ```
 
 - A push that names somebody else opens nothing, is not shown while the app is open, and reaches no handler. `push::on_misdirected` hears the
   name, and nothing else of it: tell the server that this phone is no longer theirs.
 - `signed_out()` forgets the name, and nobody is signed in then: a push that names anybody is dropped. `push::person()` says who it is.
-- **Never in `on_launch`.** What is said there never takes the place of the name that is kept. If it is another one, what the kept one left
-  is cleared, and nobody is signed in until the app says it while it runs.
+- **Never in `on_launch`.** What is said there never takes the place of the name that is kept. If it is another one, such as a default, **the
+  person who is signed in is signed out at every such start**. And not everything of theirs is cleared then: what a screen names with
+  `cx.forgets` stays on the phone until `signed_in` is called while the app runs. `push::person()` is `None` in `on_launch`, for everybody.
+- **A sign-out from a handler with no screen has the same gap**: `left` names "the screens", and what they named with `cx.forgets` is still
+  there. Name what must go in any case with `forgets(..)` in `on_launch`.
 - `signed_in` with another name while somebody is still signed in does the sign-out that was forgotten, and answers what it could not clear.
 - A number counts as its text. A name that cannot be read (empty, `null`, a list) is somebody else's.
 - The name is in the payload, where Apple and Google can read it: an id, and no address.
@@ -147,7 +153,22 @@ It keeps its delegates, and passes on what is Scion's: `scion_embed_forwards_tok
 `scion_embed_registration_failed`, `scion_embed_notification_response`, `scion_embed_will_present`, and, with `background-push`,
 `scion_embed_background_push`. Without the first, `device_token` is *blocked* and says so.
 
-Register your handlers before the host's launch is over, from a Rust function that it calls: a push may start the app with no screen of
+**On Android, load the library in `Application.onCreate`.** A push, a button or a task starts the app with no screen, and the framework does
+not know the name of the library in an app that has only the fragment:
+
+```kotlin
+class MyApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        ScionHost.loadNativeLibrary(this, "my_app")   // not System.loadLibrary: this says first where the app keeps its files
+    }
+}
+```
+
+with `android:name=".MyApp"` at `<application>` in the manifest. Loaded with the first screen instead, **a silent push to the closed app is
+lost**, and an answer waits until somebody opens the app.
+
+On iOS, register your handlers before the host's launch is over, from a Rust function that it calls: a push may start the app with no screen of
 Scion's, and what it then passes on finds storage, the network and the sign-out in place. Background tasks are the host's own there.
 
 ## When somebody signs out
