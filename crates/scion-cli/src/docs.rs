@@ -705,7 +705,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - For an answer that comes another way (an `Effect::task`): `q.begin_load()`, then `q.resolve(value)` -> `Ready`, or `q.fail(msg)` -> the cached `Ready(v)`, else `Error`. `begin_load`, `refetch` and `invalidate` only change the state; they ask nobody, so without the second call the screen loads for ever.
 
 ## Persistent Storage (`scion_platform::storage`)
-- Typed key-value: `storage::kv()` (app data dir; `storage::kv_at(dir)` for scoped/test stores) with `set<T: Serialize>(key, &T)`, `get<T: DeserializeOwned>(key) -> Result<Option<T>, StorageError>`, `remove(key)`, `contains(key)`.
+- Typed key-value: `storage::kv()` (app data dir; `storage::kv_at(dir)` for scoped/test stores) with `set<T: Serialize>(key, &T)`, `get<T: DeserializeOwned>(key) -> Result<Option<T>, StorageError>`, `remove(key)`, `contains(key)`. An `Err` of `get` is a value that is there and cannot be read: do not take it for an empty one with `.ok()`, because the next `set` writes over it.
 - Versioned SQLite (feature `sqlite`): `storage::open_db(name, &[migration_sql])` opens a WAL `rusqlite::Connection`, applying migrations tracked by `PRAGMA user_version`. `sdk::sqlite::Database::migrate(&[..])` does the same for the typed one.
 - A document nobody may lose (`kv()` does for a setting): `SaveFile::new(dir, key, version_key, 1)`, `.load::<T>()` -> `Loaded::{Missing, Found(T), Unusable(StorageFault)}`, `.save(&T)`. It copies what it cannot read before replacing it. A new shape: raise the version and add `.upgrade(|from, saved| ..)`, which makes version `from + 1` of a `serde_json::Value`.
 

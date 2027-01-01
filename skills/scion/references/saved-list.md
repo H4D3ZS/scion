@@ -3,6 +3,10 @@
 `storage::kv().get` returns `Result<Option<T>, StorageError>`. The crate that derives `Serialize`
 needs `serde = { version = "1", features = ["derive"] }` in its own `Cargo.toml`.
 
+**Never read it with `.ok()`.** An error means that something is there and cannot be read, for example because `Trip` has another required
+field since the last version of the app. Taken for an empty list, the next save writes that over the real one. A list
+nobody may lose belongs in `storage::SaveFile`, which keeps a copy and brings an older version along.
+
 ```rust,no_run
 use scion::prelude::*;
 
@@ -14,24 +18,36 @@ pub struct Trip {
 
 const KEY: &str = "trips.v1";
 
-fn load() -> Vec<Trip> {
-    storage::kv().get(KEY).ok().flatten().unwrap_or_default()
+/// An empty list on the first launch, and an error when there is one that cannot be read.
+fn load() -> Result<Vec<Trip>, storage::StorageError> {
+    Ok(storage::kv().get(KEY)?.unwrap_or_default())
 }
 
 pub fn build_app(rt: &mut Runtime) {
     rt.build(|cx| {
         let theme = Preset::Shadcn.resolve(cx);
-        let trips = cx.use_state(load());
+        // A list that could not be read is still on the phone, so nothing is saved over it.
+        let (saved, may_save) = match load() {
+            Ok(saved) => (saved, true),
+            Err(err) => {
+                eprintln!("trips not read: {err}");
+                (Vec::new(), false)
+            }
+        };
+        let trips = cx.use_state(saved);
         let open = cx.use_state(None::<Trip>);
         PageScaffold::new(theme).mount(cx, move |cx| {
             cx.vstack(move |cx| {
                 app_bar(cx, "Trips", theme);
+                if !may_save {
+                    cx.text("Your trips could not be read. Changes are not saved.").text_style(TextStyle::body(theme));
+                }
                 button(cx, "Add trip", ButtonVariant::Primary, theme).on_tap(move || {
                     trips.update(|list| {
                         let id = list.last().map_or(1, |trip| trip.id + 1);
                         list.push(Trip { id, name: format!("Trip {id}") });
                     });
-                    if let Err(err) = trips.with(|list| storage::kv().set(KEY, list)) {
+                    if may_save && let Err(err) = trips.with(|list| storage::kv().set(KEY, list)) {
                         eprintln!("trips not saved: {err}");
                     }
                 });

@@ -19,6 +19,12 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   ends in the middle. Before, a document of another shape was set aside.
 - A link that is followed closes the sheet of `Router::present_sheet`, which would have covered its screen.
 
+### Look at this if you save a list with `storage::kv()` (`skills/scion`, the guide)
+- **The recipe for a saved list could lose it, in an ordinary update.** It read with `storage::kv().get(KEY).ok().flatten().unwrap_or_default()`.
+  An app copies it, an update gives the type of the list one more required field, and the saved list cannot be read any more: the screen shows
+  an empty one, and the next "Add" writes that over the real list. If you copied it, let `get` answer its error and save nothing while it does,
+  as the recipe does now, or use `SaveFile`, which keeps a copy of what it cannot read.
+
 ### UIKit's own controls (`scion-ios`, `scion-ui`)
 - The `native_*` components are UIKit's alerts, action sheets, menus, context menus, pickers, steppers, toolbars and sheets, and so are a
   segmented control and a search field, on iOS. A native tab bar has badges and a search tab (`tab_badges`, `search_tab`), a native title
