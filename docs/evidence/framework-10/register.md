@@ -34,10 +34,12 @@ repeated on `0d8c80ad`, where they passed; the whole gate has not run on that co
 the word in their title (`commerce-review.md`, `native-adapters-review.md` and its second, third and fourth,
 `native-ios-review.md`), and a seventh, of purchases, has not landed yet. Only that seventh says what its
 reader had read before the code, with the times: a working note kept outside the repository, read before any
-source was opened, which already carried the two earlier rounds of findings, the ownership rule and how the
-restore fault had been found; then the author's own list of planted faults; then this page. Its probes for the
-first five findings were on disk before it opened this page, but not before the working note. It corrected its
-own claim on being asked, and the corrected version is the one that counts.
+source was opened, which gave the number of findings in the two earlier rounds, the ownership rule and how the
+restore fault had been found. While reading the code it also opened the author's list of planted faults, and
+then `commerce.md`, which sums up both rounds. Its probes for the first five findings were on disk before it
+opened `commerce.md`, but after the working note, the code and its tests, and a first look at the fault list.
+It corrected its own claim twice on being asked, each time against itself, and the corrected version is the one
+that counts.
 
 For the other six the question was never put, so the provenance of their conclusions is **not executed**, not
 passed. The word in a title describes the task that was commissioned; on its own it is not a finding about the
