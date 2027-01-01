@@ -4,9 +4,10 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use scion_core::{Failure, SignedOut, StillThere, signed_out};
+use scion_core::{Failure, SignedOut, StillThere};
 
 use super::kept;
+use crate::signed_out;
 
 /// The key of a payload that names the person it is for.
 pub const WHOM_KEY: &str = "scion_for";
