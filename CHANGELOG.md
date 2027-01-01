@@ -60,7 +60,8 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   no longer show their digits in DevTools and `scion mcp`.
 - A value comes back only where it is certain: the same line, as many of them, the same start. Elsewhere the screen starts afresh and
   `cx.started_afresh()` says so. **What it costs, counted in processor instructions in a build as an app ships, before this work against
-  the released code — going dark with `cx.keyed`:**
+  the released code — going dark with `cx.keyed`:** **The figures in this entry describe the version before the loops it names were
+  taken out. What that saves has not been counted yet.**
 
   | Rows | before | released | |
   |---|---|---|---|
@@ -78,11 +79,13 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   4,000 and 51,000 at 8,000. **That is a finding rather than a footnote — in the shipped code the cost grows as if something
   walked all the rows for each row**, about 3.5 instructions a row times the number of rows, when building and when going dark, for keyed and for plain lists alike. **Before this work two others of
   this shape were there, and together they were steeper; this work removed them and brought this one.** It is about a sixth of building
-  at 1,000 rows and two thirds at 8,000. Nobody has seen the loop; the shape of the growth is what says it is there, and where it is is not yet known.
+  at 1,000 rows and two thirds at 8,000. It was each field
+  looking through all signals bound beside it, and it is gone now. So is one of the same shape in the first frame, where each view was looked
+  for among all its siblings.
   A list built with `VirtualList` does not meet it.
   **Measured with the developer tools on, which no shipped app has, the same pair reads 1,231 against 1,411 million instructions, +14.6 %** —
-  and seven tenths of the larger figure is one loop in the hot-reload helper, which walks every signal remembered so far for each row it
-  keeps. **Every figure this entry carried before 2 January was measured that way** — among them the 134 ms for going dark with `cx.keyed`
+  and seven tenths of the larger figure is one loop in the hot-reload helper, which walked every signal remembered so far for each row it
+  kept; that one is gone too. **Every figure this entry carried before 2 January was measured that way** — among them the 134 ms for going dark with `cx.keyed`
   at 8,000 rows, which this entry quoted until then; they describe a release build with the developer tools on, and not an app. Release, Apple M1; the counts of one commit differ by 0.01 to 0.2 % between runs, and up to 0.7 % for leaving,
   while the times on this machine have differed by a factor of nearly three.
   What is kept is larger: 1,000 typed rows take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit
