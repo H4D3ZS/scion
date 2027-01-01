@@ -27,13 +27,14 @@ resources of the SDK platforms 36, 36.1 and 37.0. Nothing in it ran on a device.
 | Title bar, collapsing title | `UINavigationController` | drawn | `android.widget.Toolbar`, API 21, which does not collapse | to be decided: `NativeAppBar::page` takes a host with a bar for one that collapses it |
 | Toolbar | `UIToolbar` | drawn | `ActionMenuView` and `Toolbar`, API 21 | to be decided: the row is 44 points high, and their buttons are 48 |
 | Pull to refresh | `UIRefreshControl` | ignored, with a line in logcat | nothing public | unsupported |
-| Push, pop | ignored: the router's host moves the screens | nothing mounted; the whole window slides, and Java keeps a stack (§2, 1) | | **correct** the stack; the slide is to be decided |
+| Push, pop | ignored: the router's host moves the screens | nothing mounted; the whole window slides, and Java keeps a stack (§2, 1) | | **correct** the stack. The slide stays: see §6 |
 
 ## 2. Faults found by reading
 
-1. **Java keeps a second back stack, and it is wrong.** `PushRoute` adds to it and `PopRoute` takes away. The router also sends `PushRoute` for a
-   `Replace`, for a gate and for a link that replaces the stack, and sends nothing for a change of tabs. After a `Replace` at the root, Back
-   slides the window, tells Rust nothing, and is swallowed. Android's preview of the home screen is off for as long.
+1. **Java keeps a second back stack, and it is wrong**, in an app that calls `Router::flush_to_runtime`. `PushRoute` adds to it and `PopRoute`
+   takes away, and Rust is never told. Back then slides the window, the page stays, and the press is gone: once for each pushed route, and once
+   more after a `Replace` at the root. *Corrected on 2 January: this said so of every app. A `RouterHost` never sends these ops, and no app,
+   example, template or plugin in this repository calls `flush_to_runtime`. It was a fault that nothing of ours shows.*
 2. **Back does not know of a sheet, dialog, menu or palette that Scion draws.** With one open it pops the page beneath, or ends the app.
 3. **What a text field is for is dropped.** An e-mail field gets the letter keyboard, and no code from a message is offered.
 4. **A progress bar is 4 dp high in a frame of any height**: `progress_bar_height_material`, a constant in the theme's drawable.
@@ -95,8 +96,8 @@ end without a commit go to the same handler as `Pan`, for the route's screen onl
 view around it and Scion's root are all told not to save. Whether that id also brings the field into autofill is *inconclusive*, so a
 private field that is no password is taken out of autofill by name.
 
-**What it costs the runner.** `classes.dex` built in a temporary directory from the sources of `95a265fe` has 342,928 bytes, which is the size
-of the one in the repository. From these sources it has 349,204: **6,276 bytes more**, for every app.
+**What it costs the runner.** `classes.dex` built in a temporary directory from the sources of `d85b0cc7`, which this stands on, has 358,232
+bytes, the size of the one in the repository. With these sources it has 362,812: **4,580 bytes more**, for every app.
 
 ## 5. Material 3 Expressive
 
@@ -124,7 +125,7 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 | Gap | Closed by |
 |---|---|
 | Title bar and toolbar are drawn although the platform has `Toolbar`. Deliberate: `NativeAppBar::page` takes a host with a bar for one that collapses it, which no class of the platform does | a decision about `scion-ui` |
-| The window slides on a push and a pop, over the router's own transition | to be decided, and looked at first |
+| The window slides on a push and a pop, in an app that calls `flush_to_runtime`. That was feared here to come on top of the router's own transition. It does not: a `RouterHost` does not send these ops, and the two are never in one app that follows the documentation | nothing to close: it is what `flush_to_runtime` says it does |
 | A guest of `scion dev`'s hot reload gets the plain keyboard, as it gets no native component | |
 | A progress bar of unknown length keeps the height of the theme's drawing | |
 | A sign-out does not stop a microphone recording while its activity is open | a rule in `scion-platform`, which calls the recorder's own stop. Not on this branch yet |
@@ -135,12 +136,12 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 
 *Not executed.* After the rebuild, in this order:
 
-1. Back with a sheet, a menu, a dialog and the photo viewer open; with two open; the photo, which has to fly back into its card; a drawn dialog that wants an answer, which has to stay; on a second screen; after a `Replace` at the root.
+1. Back with a sheet, a menu, a dialog and the photo viewer open; with two open; the photo, which has to fly back into its card; a drawn dialog that wants an answer, which has to stay; on a second screen.
 2. The back gesture, begun and given up, with a sheet open and without.
 3. Each keyboard. A password typed, the app sent to the background, and **the saved state searched for it**.
 4. A search field: does the keyboard open by itself when its screen does, is large type cut, does the clear button empty the signal.
 5. In Arabic: the bar fills from the right, the week begins on the right, the select opens from the right.
 6. A progress bar 4, 8 and 16 points high.
-7. Whether a push moves the page twice.
+7. A push and a pop: one motion and not two.
 8. A recording, and then the activity closed: the microphone's light goes out. A sign-out with a camera preview open: the camera's does.
 9. A sound that loops, and then the activity closed: silence. The same with the permission for background playback: it goes on, and the app opened again stops it.

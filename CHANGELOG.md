@@ -7,7 +7,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 ### Android's own search field, keyboards and way back (`scion-core`, `scion-android`)
 - **Android's Back closes the sheet, dialog, menu or viewer in front of the page.** It took the page beneath away, or ended the app. It does
   so also where `dismiss_on_backdrop` is `false`: call `.requires_answer()` on an overlay that only the app may close.
-- After a `Replace` at the root, Back is no longer swallowed once.
+- **If your app calls `router.flush_to_runtime` and has neither a `RouterHost` nor `predictive_back`, Back leaves the app at the first press
+  now.** Each route that was pushed used to swallow one press, and the page stayed where it was. To go back a page, bind it to the screen:
+  `.predictive_back(move || router.pop())`. An app with a `RouterHost` never had this.
 - `keyboard`, `content_type`, `capitals` and `autocorrect` work on Android. What a field masks, what asks for a password, a code or a card, and
   what is `.private()` is never corrected, suggested or learnt, and Android saves the text of no field by itself.
 - `SearchBar::mount_native` is `SearchView` on Android. A text field has no underline of the theme's, and a progress bar is as high as you say.
