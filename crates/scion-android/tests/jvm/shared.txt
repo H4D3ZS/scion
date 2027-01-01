@@ -195,13 +195,26 @@ public final class Harness {
     /** How long an event may take. It is waited for and not slept for, so only one that never comes costs this much. */
     private static final int LONG = 60;
     private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
-    /** Waits until nothing is on its way into the inbox. */
-    private static void rest() throws Exception {
-        java.lang.reflect.Field field = ScionShared.class.getDeclaredField("AT_ONCE");
-        field.setAccessible(true);
-        java.util.concurrent.atomic.AtomicInteger atWork = (java.util.concurrent.atomic.AtomicInteger) field.get(null);
+    /** Waits until no more than {@code open} are on their way into the inbox. */
+    private static void rest(int open) throws Exception {
         long end = System.nanoTime() + LONG * 1_000_000_000L;
-        while (atWork.get() > 0) { check("it never comes to rest", System.nanoTime() < end); Thread.sleep(5); }
+        while (ScionShared.onTheirWay() > open) { check("it never comes to rest", System.nanoTime() < end); Thread.sleep(5); }
+    }
+    private static void rest() throws Exception { rest(0); }
+    /** The file of an app that gives nothing until {@code goes}. */
+    private static Uri silent(String name, CountDownLatch goes) {
+        Uri uri = Uri.parse("content://com.other.files/" + name);
+        ContentResolver.FILES.put(uri.toString(), new InputStream() {
+            @Override public int read() throws IOException {
+                try { goes.await(); } catch (InterruptedException e) { throw new IOException(e); }
+                return -1;
+            }
+        });
+        return uri;
+    }
+    private static void empty() {
+        for (File item : INBOX.listFiles()) { for (File part : item.listFiles()) part.delete(); item.delete(); }
+        HEARD.clear();
     }
     private static void same(String what, Object want, Object got) { check(what + ": wanted " + want + ", got " + got, Objects.equals(want, got)); }
     private static final File INBOX = new File("no_backup/scion_shared/received");
@@ -236,6 +249,14 @@ public final class Harness {
     }
 
     public static void main(String[] args) throws Exception {
+        // A wait that nobody ends is a failure, and not a test that runs for ever.
+        Thread end = new Thread(() -> {
+            try { Thread.sleep(150_000); } catch (InterruptedException e) { return; }
+            for (Map.Entry<Thread, StackTraceElement[]> one : Thread.getAllStackTraces().entrySet()) if (one.getKey().getName().equals("main")) System.err.println("it hangs at " + Arrays.toString(one.getValue()));
+            System.exit(1);
+        });
+        end.setDaemon(true);
+        end.start();
         // A thread that is still there must not keep a failed run alive.
         Thread.currentThread().setUncaughtExceptionHandler((thread, e) -> { e.printStackTrace(); System.exit(1); });
         Context app = new Context();
@@ -279,14 +300,7 @@ public final class Harness {
         CountDownLatch goes = new CountDownLatch(1);
         int taken = 0;
         for (int i = 0; i < 60; i++) {
-            Uri waits = Uri.parse("content://com.other.files/waits" + i);
-            ContentResolver.FILES.put(waits.toString(), new InputStream() {
-                @Override public int read() throws IOException {
-                    try { goes.await(LONG, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
-                    return -1;
-                }
-            });
-            if (ScionShared.receive(app, share(null, waits))) taken++;
+            if (ScionShared.receive(app, share(null, silent("waits" + i, goes)))) taken++;
         }
         same("a few wait, and the others are refused", 8, taken);
         goes.countDown();
@@ -302,6 +316,40 @@ public final class Harness {
         same("so has their number", ScionShared.MOST_KEPT, INBOX.list().length);
         for (File item : INBOX.listFiles()) { for (File part : item.listFiles()) part.delete(); item.delete(); }
         HEARD.clear();
+
+        // A photo that another app is still fetching. What comes after it arrives all the same, and so does the photo.
+        CountDownLatch fetched = new CountDownLatch(1);
+        check("begun", ScionShared.receive(app, share(null, silent("cloud", fetched))));
+        for (int i = 0; i < 10; i++) {
+            check("begun", ScionShared.receive(app, share("after it " + i)));
+            same("one that hangs is in nobody's way", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+            rest(1);
+        }
+        fetched.countDown();
+        same("nor lost itself", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+        rest();
+        empty();
+        // Eight that never give anything have all the places. They lose them to one that does, after a while and not before.
+        CountDownLatch never = new CountDownLatch(1);
+        for (int i = 0; i < 8; i++) check("begun", ScionShared.receive(app, share(null, silent("never" + i, never))));
+        check("no place yet", !ScionShared.receive(app, share("too early")));
+        ScionShared.patienceMs = 0;
+        check("a place", ScionShared.receive(app, share("in time")));
+        same("it arrives", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+        ScionShared.patienceMs = 60_000;
+        never.countDown();
+        rest();
+        same("the one that lost its place comes too late, and the seven do not", 7, HEARD.size());
+        same("and it leaves nothing", 8, INBOX.list().length);
+        empty();
+        // A process that ended in the middle left half a film. It takes no room from anybody.
+        ScionShared.mostBytes = 100_000;
+        File dead = new File(INBOX, ".dead");
+        check("made", dead.mkdirs());
+        Files.write(new File(dead, "0-film").toPath(), new byte[100_000]);
+        same("there is room", "{\"files\":[\"0-a.png\"]} 0-a.png=x", kept(share(null, foreign("x"))));
+        check("and the half is gone", !dead.exists());
+        ScionShared.mostBytes = 1 << 20;
 
         // From the recents, for an app that takes nothing, and with nothing in it.
         Intent again = share("t");
