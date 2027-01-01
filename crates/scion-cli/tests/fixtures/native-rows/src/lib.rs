@@ -39,10 +39,14 @@ pub enum Page {
     FiveTabs,
     /// Labels of scripts that are written without spaces, and a text with a limit to its growth.
     Scripts,
+    /// A sheet that Scion draws, called beside the screen as `docs/MIGRATION.md` shows it.
+    DrawnSheet,
+    /// A menu that Scion draws, called in the middle of a column.
+    DrawnMenu,
 }
 
 impl Page {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 26] = [
         Self::BarsPhoto,
         Self::BarsWhite,
         Self::BarsBlack,
@@ -67,6 +71,8 @@ impl Page {
         Self::Cards,
         Self::FiveTabs,
         Self::Scripts,
+        Self::DrawnSheet,
+        Self::DrawnMenu,
     ];
 }
 
@@ -335,6 +341,38 @@ fn large_title(cx: &mut UiContext<'_>, theme: Theme) {
     .height(Dimension::Percent(100.0));
 }
 
+/// It has no stops, so it is as high as what is in it, and its button is at its foot.
+fn drawn_sheet(cx: &mut UiContext<'_>, theme: Theme) {
+    cx.screen(move |cx| {
+        cx.vstack(move |cx| {
+            cx.text("The page under it").font_size(22.0).font_weight(700).text_color(theme.ink);
+            button(cx, "On the page", ButtonVariant::Secondary, theme);
+        })
+        .gap(16.0)
+        .padding(Theme::inset(20.0));
+    })
+    .background(theme.surface);
+    let open = cx.create_signal(true);
+    BottomSheet::new(theme).title("Filters").mount(cx, open, move |cx| {
+        cx.text("Price, size, color").text_style(TextStyle::body(theme));
+        button(cx, "Show results", ButtonVariant::Primary, theme);
+    });
+}
+
+fn drawn_menu(cx: &mut UiContext<'_>, theme: Theme) {
+    cx.screen(move |cx| {
+        cx.vstack(move |cx| {
+            let open = cx.create_signal(true);
+            let from = button(cx, "Options", ButtonVariant::Secondary, theme).id();
+            dropdown_menu(cx, open, from, &[MenuItem::new("Edit"), MenuItem::new("Share")], theme, |_| {});
+            button(cx, "After it", ButtonVariant::Secondary, theme);
+        })
+        .gap(16.0)
+        .padding(Theme::inset(20.0));
+    })
+    .background(theme.surface);
+}
+
 fn two_sheets(cx: &mut UiContext<'_>, theme: Theme) {
     paper(cx, theme, move |cx| {
         let (first, second) = (cx.create_signal(true), cx.create_signal(true));
@@ -532,6 +570,8 @@ fn screen(cx: &mut UiContext<'_>, page: &Page) {
         }
         Page::SheetsInARow => two_sheets(cx, theme),
         Page::Cards => cards(cx, theme),
+        Page::DrawnSheet => drawn_sheet(cx, theme),
+        Page::DrawnMenu => drawn_menu(cx, theme),
         Page::FiveTabs => {
             cx.zstack(move |cx| {
                 plain(cx, 0xFFFFFFFF);

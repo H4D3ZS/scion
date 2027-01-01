@@ -399,6 +399,83 @@ fn a_title_without_spaces_stands_on_two_lines_in_uikit() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// The tree that UIKit has of one screen of `native-rows`.
+fn shown(page: &str) -> Value {
+    use scion_cli::verify::native::{NativeOptions, verify_native};
+    let rows = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-rows");
+    let out = std::env::temp_dir().join(format!("scion-native-{page}-{}", std::process::id()));
+    let options = NativeOptions { screen: Some(page.to_string()), looks: vec!["phone-light".to_string()], out: Some(out.clone()), ..NativeOptions::default() };
+    let report = verify_native(&rows, &options).unwrap();
+    let why = report.scenarios.first().and_then(|scenario| scenario.reason.clone());
+    let file = std::fs::read(out.join(page).join("phone-light.json")).unwrap_or_else(|e| panic!("{page}: {e}: {why:?}"));
+    let _ = std::fs::remove_dir_all(&out);
+    serde_json::from_slice(&file).unwrap()
+}
+
+/// The one view with this label that Scion mounted and that is no text. The text in a row has the label of the row.
+fn control(tree: &Value, label: &str) -> Value {
+    let mut found = Vec::new();
+    views(&tree["tree"], &|view| view["label"] == label && view["node"].is_object() && view["node"]["kind"] != "Text", &mut found);
+    assert_eq!(found.len(), 1, "`{label}`: {found:#?}");
+    found[0].clone()
+}
+
+fn frame(view: &Value) -> [f64; 4] {
+    std::array::from_fn(|at| view["frame"][at].as_f64().unwrap())
+}
+
+fn is_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1.0
+}
+
+/// What is under `label` is over the whole window, and lets no touch through to `below`.
+fn covers_the_window(tree: &Value, label: &str, below: &str) {
+    let (window, veil) = (frame(&tree["tree"]), frame(&control(tree, label)));
+    assert!(veil.iter().zip(&window).all(|(a, b)| is_near(*a, *b)), "`{label}` has {veil:?} of {window:?}");
+    let below_it = control(tree, below);
+    assert!(below_it["node"]["interactive"] == true && below_it["node"]["touch_reaches"].is_string(), "`{below}` can be touched meanwhile");
+}
+
+/// A finger on `control` lands on it, and on nothing over it.
+fn is_reached(control: &Value) {
+    assert!(control["node"]["interactive"] == true, "`{}` was tried", control["label"]);
+    assert!(control["node"]["touch_reaches"].is_null(), "a finger on `{}` reaches {}", control["label"], control["node"]["touch_reaches"]);
+}
+
+/// What Scion draws over a page is over all of it, and a finger finds it there. Its place is computed for every platform alike, and
+/// that is tested without UIKit. Here it is the view: in front of the page, as large as the window, and not cut off by the view of the
+/// page it was called in. This is a Mac and not an iPhone.
+#[test]
+#[ignore = "slow: builds an app for this Mac and shows it"]
+fn a_drawn_sheet_lies_over_its_page_in_uikit() {
+    if !can_run() {
+        return;
+    }
+    let sheet = shown("DrawnSheet");
+    covers_the_window(&sheet, "Dismiss sheet", "On the page");
+    let answer = control(&sheet, "Show results");
+    is_reached(&answer);
+    let (at, window, foot) = (frame(&answer), frame(&sheet["tree"]), sheet["insets"][1].as_f64().unwrap());
+    assert!(at[1] > window[3] / 2.0 && at[1] + at[3] <= window[3] - foot, "its button is at {at:?}, over the lowest {foot} points of {window:?}");
+}
+
+/// The same for a menu that is called in the middle of a column. It has to lie over what comes next, and not push it down.
+#[test]
+#[ignore = "slow: builds an app for this Mac and shows it"]
+fn a_drawn_menu_lies_over_its_page_in_uikit() {
+    if !can_run() {
+        return;
+    }
+    let menu = shown("DrawnMenu");
+    covers_the_window(&menu, "Dismiss menu", "After it");
+    let (from, after) = (frame(&control(&menu, "Options")), frame(&control(&menu, "After it")));
+    assert!(is_near(after[1], from[1] + from[3] + 16.0), "the menu pushed down what comes after it: {from:?}, {after:?}");
+    let item = control(&menu, "Edit");
+    is_reached(&item);
+    let at = frame(&item);
+    assert!(at[1] >= from[1] + from[3] && at[1] < after[1] + after[3], "it opens below its button and over what comes next: {at:?}");
+}
+
 /// The program is linked as the app is, so a screen over a plugin shows what it shows on a phone.
 #[test]
 #[ignore = "slow: builds an app with a plugin for this Mac and shows it"]
