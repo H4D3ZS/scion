@@ -157,7 +157,6 @@ struct ScionActivity: ActivityAttributes {
     /// The name of the activity in scion.toml.
     let kind: String
 }
-#endif
 
 indirect enum ScionJSON: Codable, Hashable {
     case null
@@ -200,3 +199,4 @@ indirect enum ScionJSON: Codable, Hashable {
         }
     }
 }
+#endif
