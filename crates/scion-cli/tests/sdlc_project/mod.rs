@@ -17,6 +17,9 @@ pub const RELEASE: &str = "docs/sdlc/releases/REL-0001.toml";
 /// A criterion that the test of the app shows.
 pub const TESTED: &str = "\n[[criteria]]\nid = \"C1\"\ntext = \"One and one is two\"\ntest = \"lib::adds\"\n";
 
+/// Written once the program ran, which may have built something.
+const RAN: &str = "ran";
+
 /// `project/` is an app with one test. The keys and the receipts are beside it.
 pub struct Home(pub PathBuf);
 
@@ -202,6 +205,7 @@ impl Home {
 
     /// Runs the program with a home of its own, and gives whether it succeeded and all it said.
     pub fn scion(&self, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
+        fs::write(self.0.join(RAN), "").unwrap();
         let real = PathBuf::from(std::env::var_os("HOME").unwrap());
         let keep = |name: &str, dir: &str| std::env::var_os(name).unwrap_or_else(|| real.join(dir).into());
         let out = Command::new(env!("CARGO_BIN_EXE_scion"))
@@ -227,8 +231,24 @@ impl Home {
     }
 }
 
+impl Home {
+    /// Cargo can keep what it built outside of the project, whatever it was told, and says where. That directory is of this project alone.
+    fn drop_build_files(&self) {
+        let out = Command::new("cargo").args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(self.root()).output();
+        let said: serde_json::Value = out.ok().and_then(|out| serde_json::from_slice(&out.stdout).ok()).unwrap_or_default();
+        let Some(dir) = said["build_directory"].as_str().map(PathBuf::from) else { return };
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        if ["adder-", "inner-", "project-"].iter().any(|own| name.starts_with(own)) {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 impl Drop for Home {
     fn drop(&mut self) {
+        if self.0.join(RAN).exists() {
+            self.drop_build_files();
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
