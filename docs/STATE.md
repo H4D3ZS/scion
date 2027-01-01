@@ -39,6 +39,8 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
   each row, nobody can say which row of today it belongs to, and the screen starts afresh. A helper that makes signals needs `#[track_caller]`.
 - What starts from a suggestion that moves, such as today, starts from something else the next time: `cx.restores_over(date)`. A signal that
   starts from another restored one is worked out from it again: `cx.never_restores(page)`.
+- A text that is read as a number is another number in another region. `cx.restores_number(text)` keeps the number. A field with a rule for
+  numbers does it by itself; `Field::for_number` is for a field whose text you read yourself.
 - A choice of `select_picker`, `radio_group` and the segmented control comes back as what was chosen, not as its number.
 - **A setting that you store when its switch is turned** is right where you stored it: `cx.never_restores(signal)`.
 - A route comes back through `Route::from_route_id`. One it does not know is not written, nor is what was opened from it. `Route::comes_back` can

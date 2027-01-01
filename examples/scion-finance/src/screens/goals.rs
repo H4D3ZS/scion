@@ -27,7 +27,7 @@ pub fn goals(cx: &mut UiContext<'_>, app: App) {
 fn new_goal_sheet(cx: &mut UiContext<'_>, app: App, sheet: Signal<bool>) {
     let (theme, store) = (app.theme, app.store);
     let name = Field::new(cx, String::new(), vec![Rule::required("What is it for?"), Rule::max_len(30, "That will not fit on a card")]);
-    let amount = Field::new(
+    let amount = Field::for_number(
         cx,
         String::new(),
         some_amount("How much will it cost?", &store.currency()),
@@ -287,7 +287,7 @@ fn paid_in(cx: &mut UiContext<'_>, app: App, id: u32) {
 /// The sheet that pays into a goal. A few amounts are one tap away, because nobody types "50.00" for fun.
 fn contribute_sheet(cx: &mut UiContext<'_>, app: App, id: u32, sheet: Signal<bool>) {
     let (theme, store) = (app.theme, app.store);
-    let amount = Field::new(
+    let amount = Field::for_number(
         cx,
         String::new(),
         some_amount("How much?", &store.currency()),

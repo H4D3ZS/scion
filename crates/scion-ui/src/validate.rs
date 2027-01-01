@@ -185,19 +185,48 @@ pub struct Field {
 }
 
 impl Field {
-    /// A field starting at `initial` that has to meet `rules`.
+    /// A field starting at `initial` that has to meet `rules`. One with a rule for numbers is a [`Self::for_number`].
     #[must_use]
     #[track_caller]
     pub fn new(cx: &UiContext<'_>, initial: impl Into<String>, rules: Vec<Rule>) -> Self {
+        let is_number = rules.iter().any(|rule| matches!(rule, Rule::Number(_) | Rule::Min(..) | Rule::Max(..)));
+        Self::made(cx, initial.into(), rules, is_number)
+    }
+
+    /// A field for a number or an amount that the app reads by itself, with
+    /// [`read_amount`](scion_core::region::Region::read_amount) or in a rule of its own. When the region changes, what is typed
+    /// gets the signs of the new one and stays the same number ([`UiContext::restores_number`]).
+    ///
+    /// ```
+    /// use scion_core::region::region;
+    /// use scion_ui::prelude::*;
+    /// let is_amount = |typed: &str| region().read_amount(typed, 2).is_some();
+    /// Runtime::new().build(|cx| {
+    ///     let price = Field::for_number(cx, region().plain_amount(1_250, 2), vec![Rule::custom(is_amount, "An amount, please")]);
+    ///     assert!(price.is_valid());
+    /// });
+    /// ```
+    #[must_use]
+    #[track_caller]
+    pub fn for_number(cx: &UiContext<'_>, initial: impl Into<String>, rules: Vec<Rule>) -> Self {
+        Self::made(cx, initial.into(), rules, true)
+    }
+
+    #[track_caller]
+    fn made(cx: &UiContext<'_>, initial: String, rules: Vec<Rule>, is_number: bool) -> Self {
         let field = Self {
-            value: cx.create_signal(initial.into()),
+            value: cx.create_signal(initial),
             showing: cx.create_signal(false),
             external: cx.create_signal(None),
             rules: cx.create_signal(Rc::new(rules)),
             is_private: false,
         };
         // Also for a field that chips fill in, and with its error, if one was shown.
-        cx.restores(field.value);
+        if is_number {
+            cx.restores_number(field.value);
+        } else {
+            cx.restores(field.value);
+        }
         cx.restores(field.showing);
         field
     }

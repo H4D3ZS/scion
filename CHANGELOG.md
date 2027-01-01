@@ -63,6 +63,13 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   had rolled, or a page with a large title that was scrolled. It happened when there was one more or one fewer of them than before, as in a
   chat with a new answer. A calendar, a time picker or a rule for numbers is enough for an app to be built again at midnight. The four were
   each tried in both directions; a host asking for one itself, for a bar of another height, was not tried.
+- **A number that was typed is the same number after the region has changed.** Its text was kept and read with the signs of the new region:
+  "1.800", typed as 1.8, became 1,800 without a word. A `Field` with `Rule::number`, `Rule::min` or `Rule::max` now keeps the number and
+  changes its signs, in the running app and after a restart, and a form with an amount in it no longer starts afresh for the region. **An app
+  that reads the text itself has to say that it is a number**, with one of two new functions: `Field::for_number` or `cx.restores_number`.
+  One that says nothing has it as before: a text that started empty is another number then, and one that was filled in has its form start
+  afresh. Known gap: where thousands are grouped in twos, as in India, "12,34,567" keeps its groups and is refused in another region. One
+  sees that, and no number changes.
 - An app no longer ends when it is built again over a value that nobody had changed and its builder, or an effect in it, calls `update()` on
   that value. It was a panic with a message about `with()`, which had nothing to do with it. It needs a value that is restored or bound to a
   control. `scion-finance`, open at midnight with nothing changed since it was opened, did it. `set()` was never affected.

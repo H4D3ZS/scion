@@ -369,12 +369,12 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
     );
     cx.restores(picked);
 
-    let min = Field::new(
+    let min = Field::for_number(
         cx,
         current.min_amount.map_or_else(String::new, |cents| edit_money(cents, &store.currency())),
         amount_rules(None, &store.currency()),
     );
-    let max = Field::new(
+    let max = Field::for_number(
         cx,
         current.max_amount.map_or_else(String::new, |cents| edit_money(cents, &store.currency())),
         amount_rules(None, &store.currency()),
@@ -660,7 +660,7 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
         existing.as_ref().map_or(String::new(), |t| t.merchant.clone()),
         vec![Rule::required("Who was paid?"), Rule::max_len(40, "That will not fit on a row")],
     );
-    let amount = Field::new(
+    let amount = Field::for_number(
         cx,
         existing.as_ref().map_or(String::new(), |t| edit_money(t.amount.abs(), &store.currency())),
         some_amount("How much?", &store.currency()),

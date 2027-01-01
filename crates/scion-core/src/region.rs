@@ -90,6 +90,10 @@ impl Default for Region {
 /// The noughts of the scripts that have figures of their own: the other nine follow each of them.
 const NOUGHTS: [char; 7] = ['0', '\u{660}', '\u{6f0}', '\u{966}', '\u{9e6}', '\u{e50}', '\u{ff10}'];
 
+/// Stands for the decimal sign of a region, and for the one of point and comma that is not it. No keyboard writes either.
+const DECIMAL: char = '\u{1}';
+const OTHER: char = '\u{2}';
+
 /// The figure that `c` is, in any of the scripts that a keyboard of a phone writes.
 fn figure(c: char) -> Option<char> {
     let value = NOUGHTS.iter().find_map(|nought| (c as u32).checked_sub(*nought as u32).filter(|value| *value < 10))?;
@@ -161,6 +165,28 @@ impl Region {
         let Typed { is_negative, whole, decimals } = self.take_apart(typed)?;
         let number: f64 = format!("{whole}.{decimals}0").parse().ok()?;
         Some(if is_negative { -number } else { number })
+    }
+
+    /// What was typed as a number here, with what its signs are in the place of the signs: `1.800` is one number in Boston and
+    /// another in Vienna. Every figure, space and slip of the finger stays.
+    pub(crate) fn without_signs(self, typed: &str) -> String {
+        let sign = |c: char| match c {
+            _ if c == self.decimal => DECIMAL,
+            '.' | ',' => OTHER,
+            _ => c,
+        };
+        typed.chars().map(sign).collect()
+    }
+
+    /// The same with the signs of this region, so that it says here what it said there. The other way round of
+    /// [`Self::without_signs`] in the same region.
+    pub(crate) fn with_signs(self, kept: &str) -> String {
+        let sign = |c: char| match c {
+            DECIMAL => self.decimal,
+            OTHER => if self.decimal == ',' { '.' } else { ',' },
+            _ => c,
+        };
+        kept.chars().map(sign).collect()
     }
 
     fn take_apart(self, typed: &str) -> Option<Typed> {
@@ -558,6 +584,32 @@ mod tests {
         }
         assert_eq!(AUSTRIA.read_amount("12.50", 2), None, "a thousand has three figures after the sign");
         assert_eq!(US.read_amount("12.5", 0), None, "yen have no cents");
+    }
+
+    #[test]
+    fn a_number_that_is_kept_says_the_same_in_another_region() {
+        let typed = ["1.800", "1,800", "12.50", "12,50", "7.", "7,", ".5", "-1,234.5", "1.234,5", "12 500", "1'000", "", "-", "abc, d.", "1.2.3"];
+        for here in EVERY {
+            for text in typed {
+                assert_eq!(here.with_signs(&here.without_signs(text)), text, "{here:?}: the same region leaves it as it is");
+                for there in EVERY.into_iter().filter(|there| there.groups_in_twos == here.groups_in_twos) {
+                    let kept = there.with_signs(&here.without_signs(text));
+                    assert_eq!(there.read_number(&kept), here.read_number(text), "{text} is {kept}: {here:?} {there:?}");
+                    assert_eq!(there.read_amount(&kept, 2), here.read_amount(text, 2), "{text} is {kept}: {here:?} {there:?}");
+                }
+            }
+            // Where thousands are grouped in another way a number may be refused. It is never another one.
+            for text in ["12,34,567", "12.34.567", "1,234,567", "1.234.567", "123,456", "123.456", "1,234", "1.234"] {
+                for there in EVERY {
+                    let (was, is) = (here.read_number(text), there.read_number(&there.with_signs(&here.without_signs(text))));
+                    assert!(is == was || was.is_none() || is.is_none() && there.groups_in_twos != here.groups_in_twos, "{text} was {was:?} and is {is:?}: {here:?} {there:?}");
+                }
+            }
+            let filled = here.plain_amount(123_456_789, 2);
+            for there in EVERY {
+                assert_eq!(there.with_signs(&here.without_signs(&filled)), there.plain_amount(123_456_789, 2), "a field that was filled in: {here:?} {there:?}");
+            }
+        }
     }
 
     #[test]

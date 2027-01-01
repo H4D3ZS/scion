@@ -304,6 +304,36 @@ fn a_form_that_is_open_at_midnight_keeps_what_is_typed() {
     }
 }
 
+/// The owner changes the region with a payment half written. The amount is the same one, as it is written there.
+#[test]
+fn an_amount_that_is_typed_is_the_same_amount_in_another_region() {
+    use scion::scion_core::region::{Region, set_region};
+    let _turn = alone();
+    let root = Scratch::new("restoration-region");
+    for (typed, there) in [("6.50", "6,50"), ("1,800", "1.800"), ("1,234.50", "1.234,50")] {
+        let (mut h, app) = signed_up(&root);
+        go(&mut h, app, Route::TransactionForm(None));
+        assert!(h.enter("Merchant", "Blue Bottle") && h.enter("Amount", typed));
+        let amount = scion_finance::format::read_money(typed);
+        set_region(Region { decimal: ',', grouping: Some('.'), ..Region::default() });
+        assert!(h.rt.needs_restyle());
+        let (vp, canvas) = (h.rt.viewport(), scion_finance::ui::theme_for(false).surface);
+        let h = Harness::mount(vp, canvas, |rt| {
+            *rt = h.rt.successor();
+            rt.build(|cx| {
+                let store = Store::at(cx, TODAY, &*root);
+                mount(cx, store);
+            });
+        });
+        let (texts, read) = (h.texts(), scion_finance::format::read_money(there));
+        set_region(Region::default());
+        for text in ["Blue Bottle", there] {
+            assert!(texts.iter().any(|shown| shown == text), "{typed}: {text} is not there: {texts:?}");
+        }
+        assert!(amount.is_some() && amount == read, "{typed} was {amount:?} and is {read:?}");
+    }
+}
+
 #[test]
 fn a_new_passcode_in_another_tab_stays_secret_when_the_phone_goes_dark() {
     let _turn = alone();

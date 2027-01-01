@@ -3083,6 +3083,42 @@ impl<'a> UiContext<'a> {
         self.keep(signal, T::save, T::restore, Way::Light);
     }
 
+    /// [`Self::restores`] for a text in which somebody types a number or an amount that the app reads with
+    /// [`region`](crate::region::region). The same text is another number elsewhere: `1.800` is almost two in Boston and a
+    /// thousand eight hundred in Vienna. When the region changes the text gets the signs of the new one, so the number stays
+    /// what it was, and a field that was filled with [`plain_amount`](crate::region::Region::plain_amount) is not another one.
+    ///
+    /// Call it right after the hook, before a control is bound to the signal. A field of `scion-ui` with a rule for numbers does
+    /// it by itself.
+    ///
+    /// ```
+    /// use scion_core::region::{Region, region, set_region};
+    /// use scion_core::Runtime;
+    /// let app = |rt: &mut Runtime| {
+    ///     rt.build(|cx| {
+    ///         let weight = cx.use_state(String::new());
+    ///         cx.restores_number(weight);
+    ///         cx.text_input(weight);
+    ///         weight
+    ///     })
+    /// };
+    /// let mut rt = Runtime::new();
+    /// let weight = app(&mut rt);
+    /// weight.set("1.800".into());
+    /// assert_eq!(region().read_number(&weight.get_untracked()), Some(1.8));
+    ///
+    /// set_region(Region { decimal: ',', grouping: Some('.'), ..Region::default() });
+    /// let mut next = rt.successor();
+    /// app(&mut next);
+    /// assert_eq!(weight.get_untracked(), "1,800");
+    /// assert_eq!(region().read_number(&weight.get_untracked()), Some(1.8));
+    /// ```
+    pub fn restores_number(&self, signal: Signal<String>) {
+        // The tree that is left writes it, and the next one reads it, each with the region it was built in.
+        let here = crate::region::region();
+        self.restores_as(signal, move |typed| here.without_signs(typed), move |kept| Some(here.with_signs(kept)));
+    }
+
     /// [`Self::restores`] for a signal that starts from a suggestion which moves by itself, such as the date of today or
     /// the next free hour. What somebody chose comes back though the suggestion is another one by then, also when it was
     /// the suggestion of that day; when nobody chose anything, today's suggestion stands. To choose is to write the

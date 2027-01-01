@@ -296,7 +296,7 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
         period: Period::Monthly,
         carry_over: false,
     });
-    let limit = Field::new(
+    let limit = Field::for_number(
         cx,
         if id.is_some() { edit_money(seed.limit, &store.currency()) } else { String::new() },
         some_amount("A budget needs a limit", &store.currency()),

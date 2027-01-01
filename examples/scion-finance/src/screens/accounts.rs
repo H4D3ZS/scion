@@ -190,7 +190,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
         digits_of(&seed).to_string(),
         vec![Rule::custom(|v| v.is_empty() || (v.len() == 4 && v.chars().all(|c| c.is_ascii_digit())), "Four digits, or leave it empty")],
     );
-    let balance = Field::new(
+    let balance = Field::for_number(
         cx,
         if existing.is_some() { edit_money(seed.balance, &store.currency()) } else { String::new() },
         amount_rules(Some("A starting balance, even if it is 0"), &store.currency()),
