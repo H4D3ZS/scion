@@ -268,7 +268,7 @@ Android and a browser have no sheet of the system here, so `BottomSheet` is draw
 | A box is left that takes every tap | Android asked where the sheet had been laid out, and not where it is drawn | corrected. The decision runs on the JVM, and without the correction the test says "the sheet was dragged down, and a tap where it was is still taken for one on it". On a device *not executed* |
 | Back leaves the page, and the sheet stays | nobody told Back of the sheet | corrected: it closes the foremost one that a tap beside it closes. On the JVM; on a device *not executed* |
 | Closed by a flick, it opens out of sight, until the app is started again | a finger that lets go closes the sheet, and the engine still brings it to the nearest height, where it was when it was opened again | corrected. Without the correction: "after 150 points at 1875 it is open, 272 points below its place". Headless |
-| Its last row is under the buttons of the system | it has no room for them at its foot, as the one for UIKit has | open, comes with the first |
+| Its last row is under the buttons of the system | it has no room for them at its foot, as the one for UIKit has. Called over the tabs it ends at 834 points, where the bar of the system begins at 802 (headless, by the test of the labs) | open, and not cured by the first: with that alone every sheet has it. It is to be corrected in the same change |
 
 The fifth came to one sheet and not to another for no other reason than their heights. In a window of 850 points the halfway mark of one is at 136 points and that of the other at 170, and the flick was 150 long. It is older than `e69ae721`: a slow drag of more than 382 points led there too. With that correction a flick does.
 
