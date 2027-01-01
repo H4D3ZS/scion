@@ -977,7 +977,30 @@ int main(void) {
         }
         let _ = app.kill();
         let _ = app.wait();
-        println!("{all}");
+        // Printed, not returned, with two answers held back. The plugin tour asks this machine for its address book and
+        // its calendar, and a failing test publishes whatever was printed: libtest writes the captured output of a test
+        // that fails, and the gate keeps that log as evidence. The caller still gets the real text to assert on. On this
+        // machine both answer `blocked (permission): not_asked` and nothing of anyone's has ever been printed, but the
+        // test would pass and print the lot on a machine where the permission had been granted.
+        // A named state is a verdict and says nothing about anybody; anything else is the machine's own answer.
+        let reads_this_machine = |line: &str| {
+            for call in ["contacts.search_contacts:", "calendar.list_events:"] {
+                let Some(answer) = line.strip_prefix(call) else { continue };
+                let answer = answer.trim_start();
+                if !["blocked (", "failed (", "unsupported ("].iter().any(|state| answer.starts_with(state)) {
+                    return Some(call);
+                }
+            }
+            None
+        };
+        let shown: String = all
+            .lines()
+            .map(|line| match reads_this_machine(line) {
+                Some(call) => format!("{call} <held back: this machine's own contacts or appointments>\n"),
+                None => format!("{line}\n"),
+            })
+            .collect();
+        println!("{shown}");
         all
     }
 
@@ -1122,6 +1145,23 @@ int main(void) {
             "secure-storage.get (from the last start): ",
         ];
         let said = run_app(&bin, &expected);
+        // Two of these calls read the address book and the calendar of whatever machine runs the test, and this suite is
+        // part of the gate (`--lib xcode::adapters -- --ignored`), whose logs are kept as evidence. The expected lines
+        // above are bare prefixes, so the test passed either way: on this machine both answered
+        // `blocked (permission): not_asked`, and every contact and event anywhere in the evidence is planted
+        // (`"Scion" "Probe"`, `+1 555 0100`, `Scion probe`) from the emulator and the fake device. But on a machine
+        // where the permission had been granted, the same passing run would have printed somebody's real contacts and
+        // appointments into a kept log and said nothing about it. So refuse the payload instead of accepting it, and do
+        // not quote the output when refusing, because the refusal message would publish what it is refusing.
+        for call in ["contacts.search_contacts", "calendar.list_events"] {
+            let answer = said.lines().find_map(|line| line.strip_prefix(call)?.strip_prefix(':'));
+            if let Some(answer) = answer {
+                let named = [" blocked (", " failed (", " unsupported ("].iter().any(|state| answer.starts_with(state));
+                assert!(named, "{call} answered with data from this machine, not one of the named states. \
+                    Its answer is deliberately not printed here: it is the address book or the calendar of whoever is \
+                    logged in. Revoke that permission for the test app and run it again.");
+            }
+        }
         let missing: Vec<&str> = expected.into_iter().filter(|line| !said.contains(line)).collect();
         assert!(missing.is_empty(), "{missing:#?} is not in\n{said}");
     }
