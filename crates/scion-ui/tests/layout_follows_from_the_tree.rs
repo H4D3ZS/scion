@@ -335,6 +335,60 @@ fn rows_that_never_give_way() {
     run("control", On { never: true, ..EVERYTHING }, false, true, &[]);
 }
 
+/// A row gives way on a phone that is held upright. Then the phone is turned, and a rule of the app for that has the same row wrap.
+/// The row in it has to give way as in an app that is started on the turned phone. What stands in that one is never narrower than it
+/// was written, so no word in it breaks and it only reaches out: where a word breaks, a row gives way for that. And the phone has to
+/// be turned: in a window that only gets lower no width changes, and the rows stay as they gave way.
+#[test]
+fn a_row_that_gave_way_and_that_a_rule_then_has_wrap() {
+    let window = |width, height| Viewport { width, height, scale_factor: 2.0, ..Viewport::default() };
+    let build = |viewport| {
+        let mut rt = Runtime::with_viewport(viewport);
+        let mut ids = Vec::new();
+        rt.build(|cx| {
+            cx.vstack(|cx| {
+                let outer = cx
+                    .hstack(|cx| {
+                        cx.text("$1,284.00").font_size(16.0);
+                        cx.vstack(|cx| {
+                            let inner = cx
+                                .hstack(|cx| {
+                                    for word in ["Remove", "Go"] {
+                                        ids.push(cx.text(word).font_size(16.0).min_width(Dimension::Px(90.0)).id());
+                                    }
+                                })
+                                .gap(8.0)
+                                .id();
+                            ids.push(inner);
+                        })
+                        .width(Dimension::Percent(100.0));
+                    })
+                    .max_width(Dimension::Px(140.0))
+                    .on_landscape(|s| s.wrap(true))
+                    .id();
+                ids.push(outer);
+            })
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0));
+        });
+        let _ = rt.flush_mutations();
+        (rt, ids)
+    };
+    let (mut rt, ids) = build(window(390.0, 640.0));
+    let mut kept = LayoutEngine::new();
+    let _ = kept.compute(&mut rt, &mut Words);
+    assert_eq!(kept.rows_that_gave_way(), 2, "both rows give way on the upright phone");
+    rt.set_viewport(window(640.0, 390.0));
+    let _ = rt.flush_mutations();
+    let _ = kept.compute(&mut rt, &mut Words);
+
+    let (mut started, same) = build(window(640.0, 390.0));
+    let mut new = LayoutEngine::new();
+    let _ = new.compute(&mut started, &mut Words);
+    assert_eq!(new.rows_that_gave_way(), 1, "the row in it gives way on the turned one, or this shows nothing");
+    assert_eq!(look(&kept, &ids), look(&new, &same), "the row in it reaches out of its box");
+}
+
 /// A picture as high as the row, beside words, and the keyboard comes.
 #[test]
 fn keyboard_and_a_picture_beside_words() {
