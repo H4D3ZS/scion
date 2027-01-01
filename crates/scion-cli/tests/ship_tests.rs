@@ -112,6 +112,40 @@ fn ship_refuses_a_build_number_it_cannot_use() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// What `scion ship` makes is signed and sent. An app named from another directory than its own had the identifier and the assets of
+/// that one, and nothing said so.
+#[test]
+fn a_package_is_not_shipped_or_built_as_the_app_of_another_directory() {
+    let tmp = unique_temp_dir("whose_identity");
+    let write = |path: &str, text: &str| {
+        fs::create_dir_all(tmp.join(path).parent().unwrap()).unwrap();
+        fs::write(tmp.join(path), text).unwrap();
+    };
+    write("Cargo.toml", "[workspace]\nmembers = [\"apps/*\"]\nresolver = \"3\"\n");
+    // Put together here: `scion check` takes a whole name in the source for a file that has to be there.
+    write(&["assets", "mascot.webp"].join("/"), "of the repository");
+    write("apps/travel/Cargo.toml", "[package]\nname = \"travel\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    write("apps/travel/src/lib.rs", "");
+    write("apps/travel/scion.toml", "[app]\nbundle_id = \"dev.example.travel\"\n");
+    let asked = [
+        &["ship", "--platform", "android", "--dry-run", "--static-only", "--ad-hoc"][..],
+        &["ship", "--platform", "ios", "--stage", "production", "--dry-run", "--static-only"],
+        &["build", "--release", "--platform", "android"],
+    ];
+    for args in asked {
+        let out = Command::new(env!("CARGO_BIN_EXE_scion")).args(args).args(["--package", "travel"]).current_dir(&tmp).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?} went through and says:\n{}", String::from_utf8_lossy(&out.stdout));
+        assert!(said.contains("nothing was built: `travel` is described in") && said.contains("apps/travel,"), "{args:?}: {said}");
+        assert!(said.contains(tmp.file_name().unwrap().to_str().unwrap()) && said.contains("--dir"), "{args:?}: {said}");
+    }
+    // From its own directory it is itself.
+    let app = ShipOptions::for_app(ShipPlatform::Android, "travel", tmp.join("apps/travel")).unwrap();
+    assert_eq!(app.refuse_another_app(), Ok(()));
+    assert_eq!(app.resolved_bundle_id(), "dev.example.travel");
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn ipa_zip_packaging_contains_payload_app_and_info_plist() {
     let tmp = unique_temp_dir("ipa_zip");

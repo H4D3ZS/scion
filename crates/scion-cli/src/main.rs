@@ -1299,6 +1299,10 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(err) = opts.refuse_another_app() {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
     if let Some(abi_raw) = flag_value(args, "--abi") {
         opts.android_abis = abi_raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     }
@@ -1472,6 +1476,10 @@ fn cmd_ship(args: &[String]) -> ExitCode {
         opts.android_format = AndroidFormat::Aab;
     }
 
+    if let Err(err) = opts.refuse_another_app() {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
     if let Err(err) = scion_cli::ios_deploy::require_ship_host(std::env::consts::OS, &opts) {
         eprintln!("error: {err}");
         return ExitCode::FAILURE;

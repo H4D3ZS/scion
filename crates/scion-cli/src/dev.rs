@@ -149,7 +149,7 @@ pub fn run_dev(opts: &DevOptions) -> Result<(), String> {
 ///
 /// # Errors
 /// When `package` is not in the project at `found`, or the two disagree about which `scion.toml` is the app's.
-fn directory_of(package: &str, found: &Path) -> Result<PathBuf, String> {
+pub(crate) fn directory_of(package: &str, found: &Path) -> Result<PathBuf, String> {
     let at = found.display();
     let metadata = crate::release_audit::cargo_metadata(found).ok_or_else(|| {
         format!("Cargo cannot read the project at {at}, so nothing says where the package `{package}` is: `cargo metadata --no-deps` there shows why")

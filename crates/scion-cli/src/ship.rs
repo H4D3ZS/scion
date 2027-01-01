@@ -437,6 +437,32 @@ impl ShipOptions {
         Ok(opts)
     }
 
+    /// Refuses a package that another directory than `project_root` describes. What is made here is signed and sent, under the name and
+    /// with the pictures of `project_root`.
+    ///
+    /// It does not go to the other directory by itself: `scion check`, the dependency audit, the release profile and the lockfiles are
+    /// read from `project_root` too, and a build for a store would be held to less.
+    ///
+    /// # Errors
+    /// When another directory describes the package, with both of them, or when nobody can say where it is.
+    pub fn refuse_another_app(&self) -> Result<(), String> {
+        let (package, project) = (self.package.as_str(), &self.project_root);
+        // The package of the directory itself needs no search.
+        if package_name_from_manifest(project).as_deref() == Some(package) {
+            return Ok(());
+        }
+        let own = crate::dev::directory_of(package, project)?;
+        if own != *project {
+            return Err(format!(
+                "nothing was built: `{package}` is described in {own}, and this was run for the project at {}, which would give it \
+                 another name, identifier and assets. Run it with `--dir {own}`",
+                project.display(),
+                own = own.display(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolves the reverse-DNS bundle/application identifier for this app.
     pub fn resolved_bundle_id(&self) -> String {
         if let Some(ref explicit) = self.bundle_id {
