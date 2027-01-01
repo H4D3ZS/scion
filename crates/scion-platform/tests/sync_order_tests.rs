@@ -377,11 +377,13 @@ fn no_order_of_events_loses_or_repeats_a_change() {
     assert!(count > 20_000, "only {count} orders were walked");
 }
 
-/// One step longer: ten times as many orders, for whoever changes `sync.rs`.
+/// One step longer, and about ten times as many orders. The gate runs it. **Run it yourself after a change of `sync.rs`**:
+/// `cargo test -p scion-platform --test sync_order_tests -- --ignored`.
 #[test]
-#[ignore = "takes a minute or more"]
+#[ignore = "takes a minute or more; the gate runs it by name"]
 fn no_longer_order_of_events_loses_or_repeats_a_change() {
     let mut count = 0;
     walk(&World::new(), &mut Vec::new(), 5, &mut count);
     eprintln!("{count} orders");
+    assert!(count > 200_000, "only {count} orders were walked");
 }
