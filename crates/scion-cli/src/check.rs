@@ -14,6 +14,7 @@ use crate::receipts::ReceiptStore;
 use crate::release_audit::{AuditedBinary, BuiltBinary};
 
 mod account;
+mod launch;
 mod layers;
 mod process;
 mod sdk_features;
@@ -353,6 +354,10 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION034",
         summary: "An app with a gate or a sign-in calls `signed_out()` somewhere, so that the next person finds nothing of the last one",
     },
+    LintDef {
+        code: "SCION035",
+        summary: "A handler for what a phone starts the app for with no screen is registered before a screen is built, on both phones",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "java", "m", "mm"];
@@ -426,12 +431,13 @@ fn check_project(
 
     scan_directory(project_root, project_root, &mut scan, &mut diagnostics);
     std::mem::take(&mut scan.accounts).judge(&mut diagnostics);
+    std::mem::take(&mut scan.launches).judge(|dir| package_in(&project_root.join(dir)), &mut diagnostics);
     let rust_files_scanned = scan.rust_files;
     if manifest.is_file() && rust_files_scanned == 0 {
         scan.unread.push("there is no Rust file in it".to_string());
     }
     let mut detail =
-        format!("SCION001-SCION012, SCION017-SCION020, SCION022-SCION023, SCION025, SCION034 over {rust_files_scanned} Rust files");
+        format!("SCION001-SCION012, SCION017-SCION020, SCION022-SCION023, SCION025, SCION034-SCION035 over {rust_files_scanned} Rust files");
     if scan.framework_files > 0 {
         detail += &format!(
             ", but only SCION003-SCION008 over the {} of them in `crates/scion-*`, `examples` and `templates`",
@@ -781,6 +787,8 @@ struct Scan {
     unread: Vec<String>,
     /// Whether somebody is let in, and out again (SCION034).
     accounts: account::Accounts,
+    /// Whether what the system starts the app for finds a handler (SCION035).
+    launches: launch::Launches,
 }
 
 impl Scan {
@@ -872,6 +880,12 @@ fn scan_directory(root: &Path, dir: &Path, scan: &mut Scan, diagnostics: &mut Ve
         }
 
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if matches!(ext, "java" | "kt")
+                && !is_framework_tree(&rel)
+                && let Some(content) = scan.read(&path, fs::read_to_string(&path))
+            {
+                scan.launches.read_native(&content, &rel);
+            }
             if FORBIDDEN_EXTENSIONS.contains(&ext) && !is_plugin_adapter(root, &path, ext) {
                 diagnostics.push(CheckDiagnostic {
                     severity: Severity::Error,
@@ -893,6 +907,7 @@ fn scan_directory(root: &Path, dir: &Path, scan: &mut Scan, diagnostics: &mut Ve
                     scan.framework_files += 1;
                 } else {
                     scan.accounts.read(&content, &rel);
+                    scan.launches.read(&content, &rel);
                 }
                 inspect_rust_file(root, &path, &rel, &content, diagnostics);
             }
@@ -1058,6 +1073,14 @@ fn inline_modules(code: &str) -> Vec<&str> {
         }
     }
     open.into_iter().flatten().collect()
+}
+
+/// The name of the package in `dir`.
+fn package_in(dir: &Path) -> Option<String> {
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    let (_, package) = manifest.split_once("[package]")?;
+    let name = package.lines().find_map(|line| line.trim().strip_prefix("name")?.trim_start().strip_prefix('='))?;
+    Some(name.trim().trim_matches('"').to_owned())
 }
 
 /// The string literal at `at`, whose delimiters `code` keeps. `None` for anything else, and for one
