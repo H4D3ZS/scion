@@ -354,6 +354,11 @@ pub(crate) fn forget_active() -> Option<Vec<Part>> {
     Some(store.parts.clone())
 }
 
+/// Whether there is an app on this thread.
+pub(crate) fn is_active() -> bool {
+    active_store().as_ref().and_then(Weak::upgrade).is_some()
+}
+
 /// Whether the person who used the app on this thread has signed out, and the next one is not there yet.
 pub(crate) fn is_forgotten() -> bool {
     active_store().as_ref().and_then(Weak::upgrade).is_some_and(|store| store.borrow().is_forgotten)

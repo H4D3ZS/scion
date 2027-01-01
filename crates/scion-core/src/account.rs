@@ -32,6 +32,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::failure::Failure;
@@ -98,20 +99,47 @@ pub fn signed_out() -> SignedOut {
             why: Failure::NotExecuted("nothing in this process can make them worthless: call `scion::signed_out`".to_owned()),
         });
     }
-    match crate::signal::forget_active() {
-        Some(parts) => {
-            crate::runtime::drop_requested();
-            let open = parts.iter().filter(|part| part.scope.as_ref().is_none_or(Scope::is_live));
-            left.extend(open.filter_map(|part| run(&part.name, &*part.forget)));
-            crate::lifecycle::request_rebuild();
-            crate::store::wake_main();
-        }
-        None => left.push(StillThere {
-            what: "the screens".to_owned(),
-            why: Failure::NotExecuted("there is no app on this thread to start over".to_owned()),
-        }),
-    }
+    left.extend(start_over());
     SignedOut { left }
+}
+
+/// What [`SignedOut::left`] names when no app was there to start over. What the app's builder names
+/// ([`UiContext::forgets`]) was not cleared then, and is owed.
+pub const SCREENS: &str = "the screens";
+
+/// Clears what the app's builder has named, and starts the app over, for a sign-out in a process that had built no screen. For a
+/// platform host: it noted then that a sign-out is owed, and calls this once the builder has run and before anybody can type.
+///
+/// **Only in the first process that builds the app after that sign-out.** Nobody can have signed in before it. Later somebody
+/// may have, nobody here can tell, and it would be their session that is cleared. So a host takes its note away first, calls
+/// this only when that worked, and does not ask again for what is [`SignedOut::left`]: it says it.
+///
+/// What belongs to the process is not cleared again: a push token or a notification may be the next person's by now. The app
+/// is started over because its builder may have read what is cleared here, such as the draft of a letter. It happens once
+/// in a process, whoever asks: the second call answers `None` and does nothing.
+#[doc(hidden)]
+pub fn finish_sign_out() -> Option<SignedOut> {
+    static IS_DONE: AtomicBool = AtomicBool::new(false);
+    if !crate::signal::is_active() || IS_DONE.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    Some(SignedOut { left: start_over() })
+}
+
+/// Clears the parts of the app on this thread, and starts it over.
+fn start_over() -> Vec<StillThere> {
+    let Some(parts) = crate::signal::forget_active() else {
+        return vec![StillThere {
+            what: SCREENS.to_owned(),
+            why: Failure::NotExecuted("there is no app on this thread to start over".to_owned()),
+        }];
+    };
+    crate::runtime::drop_requested();
+    let open = parts.iter().filter(|part| part.scope.as_ref().is_none_or(Scope::is_live));
+    let left = open.filter_map(|part| run(&part.name, &*part.forget)).collect();
+    crate::lifecycle::request_rebuild();
+    crate::store::wake_main();
+    left
 }
 
 /// Runs one part. One that panics must not keep the others from running.
