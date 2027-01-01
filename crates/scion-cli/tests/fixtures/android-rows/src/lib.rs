@@ -70,6 +70,7 @@ fn paper(cx: &mut UiContext<'_>, name: &'static str, theme: Theme, content: impl
         .width(Dimension::Percent(100.0))
         .height(Dimension::Percent(100.0));
     })
+    .avoid_keyboard(KeyboardBehavior::PadBottom)
     .background(theme.surface);
 }
 
@@ -167,7 +168,13 @@ fn keyboards(cx: &mut UiContext<'_>, theme: Theme) {
 /// A field of each kind of secret, and one that is none, by which the search for them shows that it can find anything.
 fn secrets(cx: &mut UiContext<'_>, theme: Theme) {
     paper(cx, "Secrets", theme, |cx| {
-        let text: [Signal<String>; 6] = std::array::from_fn(|_| cx.use_state(String::new()));
+        // A line each: a signal has the line that makes it for a name, and what one line makes for many is not kept.
+        let plain = cx.use_state(String::new());
+        let password = cx.use_state(String::new());
+        let code = cx.use_state(String::new());
+        let private = cx.use_state(String::new());
+        let search = cx.use_state(String::new());
+        let text = [plain, password, code, private, search];
         let shown = cx.create_signal(false);
         field(cx, "s.plain", text[0], |f| f);
         field(cx, "s.password", text[1], |f| {
