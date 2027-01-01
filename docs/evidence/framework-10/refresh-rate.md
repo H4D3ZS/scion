@@ -3,6 +3,8 @@
 Read at `6f5e55c2` on 1 January 2027, and in the Android 16 sources (`android-36.1`). Tier **code-read**: nothing here was measured, and
 no screen above 60 Hz was ever attached. Nothing was changed.
 
+It was written because the coordinator expected that 60 is asked for, and 60 is what comes. That expectation was wrong.
+
 **In short:** both platforms are asked for the highest rate the screen has, wherever something moves. What is missing is the other
 direction: Scion also asks for it where nobody would see the difference, and while nothing moves at all.
 
@@ -53,8 +55,8 @@ phone takes for it, and for its views, is not known.
 
 In this order, one at a time, each with a measurement of battery on a phone:
 
-1. sleep until the next timer is due, with a timer of the system, and let the clock catch up by the time that passed. The clock
-   forgets a pause today and takes no step above 100 ms, so this is not one line;
+1. sleep until the next timer is due, with a timer of the system, and let the clock catch up by the time that passed. That the clock
+   can do since `e3f4732a`; the hosts still have to sleep;
 2. decoration at 60 at most: one line in `display.rs`;
 3. a fade at 60, on both platforms;
 4. a vote for what the engine only scales or turns on Android 15 and later.

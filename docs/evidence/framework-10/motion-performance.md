@@ -156,31 +156,117 @@ Not done: a finger that takes a page back, returns to the edge and gives up. The
 
 ## 8. Many rows
 
-`cargo run --example rows`, all rounds in `benchmarks/perf/results/host-m1-rows-63af52ea.txt`. Milliseconds of thread CPU on an Apple M1, median of three rounds. **headless**: no native view, so a phone pays more.
+`cargo run --example rows`, in `benchmarks/perf/results/host-m1-rows-*.txt` as it was printed. Milliseconds of thread CPU on an Apple M1, median of three rounds, the trees of each pair in turns, no device running. **headless**: no native view, so a phone pays more. Three states of the same code: `63af52ea` before the repair of restoration, `f611ce2c` with it, `46fed30a` with three searches less. `3aadaa7a`, on which the repair sits, differs from `63af52ea` only by generated documents, and nothing the measurement compiles reads them.
 
-| Release | Build | First frame | Leave the app | Go dark | Its frame |
-|---|---|---|---|---|---|
-| 2,000 rows, `cx.keyed` | 4.2 | 12.8 | 6.6 | 8.4 | 0.6 |
-| 8,000 rows, `cx.keyed` | 53.9 | 110.4 | 8.7 | 119.3 | 5.2 |
-| 2,000 rows, a plain loop | 5.0 | 13.6 | 0.2 | 6.2 | 0.6 |
-| 8,000 rows, a plain loop | 72.4 | 111.9 | 0.4 | 91.8 | 5.1 |
-| any number, `VirtualList` | 0.04 | 0.18 | 0.01 | 0.04 | 0.01 |
+8,000 rows, **release**:
 
-| Debug | Build | First frame | Leave the app | Go dark | Its frame |
-|---|---|---|---|---|---|
-| 2,000 rows, `cx.keyed` | 32.0 | 76.5 | 12.9 | 50.9 | 2.6 |
-| 8,000 rows, `cx.keyed` | 395.6 | 651.1 | 18.8 | 687.1 | 14.4 |
-| 2,000 rows, a plain loop | 57.1 | 73.9 | 11.1 | 57.9 | 2.5 |
-| 8,000 rows, a plain loop | 845.4 | 637.3 | 11.9 | 840.6 | 14.4 |
-| any number, `VirtualList` | 0.17 | 0.84 | 0.34 | 0.17 | 0.06 |
+| | Build | First frame | Leave the app | Go dark |
+|---|---|---|---|---|
+| `cx.keyed` | 49.7 → 32.7 → 32.7 | 104 → 104 → 64 | 8.4 → 13.1 → 13.4 | 113 → 134 → 134 |
+| a plain loop | 64.8 → 156 → **27.8** | 105 → 104 → 63 | 0.4 → 1.3 → 1.3 | 85 → 160 → **30.9** |
+| a plain loop, one signal for all | 4.0 → 4.4 → 4.5 | 103 → 104 → 65 | 0.05 → 0.05 → 0.05 | 4.5 → 4.9 → 5.0 |
+| a plain loop, only text | – → 0.8 → 0.8 | – → 89 → 79 | – → 0.01 → 0.01 | – → 1.1 → 1.2 |
+| `VirtualList` | 0.04 → 0.04 → 0.04 | 0.16 → 0.16 → 0.18 | 0.01 → 0.01 → 0.01 | 0.04 → 0.06 → 0.06 |
 
-**Twice the rows cost four times as much, to build and to go dark, in both.** `cx.keyed` does not help against it. In a debug build a plain loop says that none of its values come back and to use `cx.keyed`: following that gives a developer their values back, not a cheaper list. What is cheap is a `VirtualList`, at any length.
+8,000 rows, **debug**:
 
-By reading, the two have different causes: `scope/hooks.rs:96` and `runtime/keyed.rs` for `cx.keyed`, `signal.rs:389` for a plain loop. `63af52ea` is a fair "before" for a change of these: the walk over all children and the comparison of every key with every other are both the old code there, and in the files of the scope, the signals, the stores and the restoring it differs from `c4238268` by 17 lines in `runtime.rs`. The "after" is *not executed*.
+| | Build | First frame | Leave the app | Go dark |
+|---|---|---|---|---|
+| `cx.keyed` | 376 → 207 → 206 | 627 → 653 → 355 | 19 → 39 → 41 | 666 → 505 → 534 |
+| a plain loop | 793 → 1,307 → 184 | 625 → 654 → 351 | 12 → 11 → 11 | 813 → 1,323 → 201 |
 
-## 9. Open
+- **A list built the plain way costs less than half what it did before this work**, to build and to go dark. In the same breath: **`cx.keyed` still goes dark slower than before the repair, 134 ms against 113, and leaves slower, 13 against 8.** The third state changed nothing there. What it buys is that no value turns up in the field of another.
+- One of the three rounds of the plain loop was 41.2 and 44.4 ms, with something else on the machine.
+- **Debug gives the opposite answer** for `cx.keyed` going dark: faster there, slower in release. Measure both.
+- It is still worse than linear. From 4,000 to 8,000 rows, `cx.keyed` takes 3.1 times as long to build and 3.6 to go dark, a plain loop 3.2 and 3.0.
+- All typed values that were looked at were there again after going dark, in every state.
+- The tests of `f611ce2c` had passed when it was measured; of the two apps only those of restoration had run. `46fed30a` was not green: five tests of the two apps failed (`a_write_that_fails_half_way_leaves_the_last_good_save` in both, `a_change_the_disk_refused_is_not_called_saved`, `no_screen_claims_a_save_the_disk_refused`, `what_the_app_holds_survives_a_restart`), and two lint remarks were open. None is in code that is measured.
+- `hot/mod.rs:213` looks through everything as well, in a debug build only, and is in all three.
 
-- no frame rate was measured: no phone is here;
+**What somebody who writes an app does with it:** use a `VirtualList`. It costs 0.2 ms at any length. A plain loop says in a debug build that none of its values come back, and to use `cx.keyed`: following that gives back the values, not a cheaper list.
+
+How the shapes tell the causes apart:
+
+| A plain loop | One signal for all | The square comes from |
+|---|---|---|
+| square | straight | the signals, one for each row |
+| square | square | the rows |
+| square | square, much weaker | both |
+
+| Place | Runs in | Touches |
+|---|---|---|
+| `signal.rs:389` | building, and building again when it goes dark | a line that makes several signals |
+| `runtime.rs:2033` | the first frame | every view |
+| `focus.rs:46` | the first frame | fields |
+
+So the square of building and going dark was in the signals: with one signal it is straight. The first frame bends in every shape. What `46fed30a` took off it is 10 ms where there is only text and 40 where there are fields, so most of that was the order of the fields.
+
+The first measurement, with the same program less two shapes, is in `host-m1-rows-63af52ea.txt`. An earlier attempt at the second one stood still for ten minutes: it called `reclaim.sh`, which waits for the lock that the job itself held. The guard ended it and named the cause: "ENDED: it did nothing for 600 s and held the build lock. Waiting: /usr/bin/lockf".
+
+## 9. A second independent reading
+
+It was done at `f84b2016` and said *not ready*: one critical fault, seven major and four minor. All twelve are corrected. The reader's two programs are tests now, `hands_syncs_and_rebuilds.rs` and `layout_follows_from_the_tree.rs`, with the same sequences and the same random numbers; where they printed, they assert. "Before" is what the reader measured, "after" the same program at `a6ea55d5`.
+
+| Finding | Before | After |
+|---|---|---|
+| 1. Critical: rows fly when a list is flung within 0.7 s of a drop | up to 466 points from their place | at most one row, of those that still make room |
+| 2. The layout depended on what was shown before | 2 of 12,000 trees | 0 of 12,002, among them those two |
+| 3. Android: a flick had no speed | 1,500 px/s told as 14, calculated; −39 in the runner's own Java | 1,500, within 60 (JVM) |
+| 4. Android: the drag jumps to the other finger | read; seen in the runner's own Java | the drag ends with the finger that began it (JVM) |
+| 5. A row is missing after a sync during a drag | 180 of 400 lists | 0 of 400 |
+| 6. The phone goes dark with a row in the hand | it stays at 1.03 times its size; rows fly up to 800 points later | the finger keeps the row, and nothing flies |
+| 7. A tree is replaced under a finger | the card hangs 30 points from its place | it goes home |
+| 8. A card grows through `request_rebuild()` | the title at 30 % of its height | at its height, all the way |
+| 9. A picture leaves its card on the way | it stays cropped | the host hears that it is whole |
+| 10. Android keeps the first settings of a zoom | read | new ones are sent. *Compiled*, no test |
+| 11. Zoom becomes no number | 1 of 4,000 sequences of fingers, 39 of 4,000 with absurd factors | 0 of 4,000 each. A place that is none is refused; where it came from was not found |
+| 12. An exit under Reduce Motion ends at once | read | it fades in its place, as it did in a rebuild. *Compiled*, no test |
+
+Tiers: **headless**, and **JVM** where it says so. None of the twelve was looked at on a device since.
+
+**What the reader said of this record's honesty:**
+
+- `a_drag_ends_when_its_item_goes_away` passed without the correction it was written for. It looks now at what a person sees: the finger is still down, and every row is at home.
+- These tests of Android's pictures and gestures only look for text in the Java source: `the_android_pan_recognizer_only_reports_samples`, `a_draggable_view_still_gets_its_taps`, `a_cropping_image_is_clipped_to_its_own_frame`, `a_picture_that_grows_is_never_away_in_between`, `no_picture_is_decoded_on_the_main_thread`, `pictures_are_given_back_when_memory_is_short`, and half of `java_velocity_and_pacing_match_rust`. The finger, the taps on a zoomed picture and the page out of its card run the runner's own Java since (`runner_jvm_tests.rs`). For the pictures the loader would have to become a class of its own, as the finger's is, or the tests would have to run on a device.
+- Neither Finance nor Travel uses `ReorderableList` or `zoomable_image`. Only the gestures app does.
+
+**What follows from the tree, exactly:** the place and the size of everything follow from the tree, its texts and the window, also in rows that give way. A layout engine that had been through up to 14 changes gave the same as a new one in 12,002 random trees. An independent reading had found two in 12,000 where it did not: a rule for another window had a row wrap that had given way before. Not covered: a patch like `set_width_pct(None)` leaves `Auto`, and not the width that the builder wrote.
+
+More that the reader measured: the first start ever, 7.0 ms for Finance and 5.7 ms for Travel of Rust; and a release after an edit takes 15 s instead of 9 with `lto = "fat"` for hello-lippie, 41 instead of 28 for Finance.
+
+## 10. The clock of an app that rests
+
+| Why there are no frames | What is right | Until now |
+|---|---|---|
+| the app is in the background | the clock stands still, and goes on where it was | so it was |
+| the app is on the screen and nothing goes on | the time goes on, and the clock has to catch up | it was lost |
+
+So an app that asked `now_ms()` how long ago something was heard "just now" after ten seconds of rest. No timer was late: as long as one waits, the host has frames. The clock catches up before anything looks at it, and not with the next frame, or a timer set by a touch would be due too early.
+
+Three tests: two **headless** in `display.rs`, for what is counted and for a timer after a rest; and one in the real UIKit host (**catalyst**, `mac_answers/poses.rs`), which presses a button, lets the app rest for most of three seconds, presses it again and compares the two clocks. Only the last shows that a host does it. Android does the same by reading and is *compiled*.
+
+The rate that is asked of the screen was not touched. That a timer holds it at its highest until it is due stays open until there is a phone, and what it costs is *not measured*.
+
+## 11. From the launch to the first frame
+
+`benchmarks/perf/results/start-3aadaa7a.txt`: three rounds of five starts each, nothing else on the machine. Milliseconds of the wall clock, median of the medians.
+
+| Release | On a Mac, in the real UIKit host (**catalyst**) | On an Android emulator, API 36 (**emulator**) |
+|---|---|---|
+| hello-lippie | 246 | 152 |
+| Finance | 295 | 159 |
+| Travel | 279 | 151 |
+
+On the Mac UIKit needs about 130 ms before it asks for the screen, building it takes 12 ms in the two apps, and 95 to 130 more pass until the first frame after that. On Android, in one start of Finance that was traced, most of it is the system and the host; the layout of the first frame takes 31 ms, and the whole app is made in there, so what the system calls "Displayed" is a frame with content.
+
+`emulator-start-api36.json` is no "before" for this: it is another app, on a busy machine. Android's packages were compiled ahead, which one is not right after it was installed. The Mac's program was linked with `lto = "thin"`.
+
+## 12. Open
+
+- no frame rate was measured: no phone is here. What is asked of a screen is in [refresh-rate.md](refresh-rate.md);
+- the first frame of many rows still grows faster than they do, without a field and without a signal as well: where, is not found;
+- Finance's first screen was still drawn in every frame 0.8 s after it was shown (one trace on the emulator). Whether that ends was not looked at;
+- the release link with `lto = "fat"` fails for Mac Catalyst ("failed to load bitcode"), and "thin" works. The cause was not looked for;
 - while a finger takes a page back in Travel on iOS 26, a veil comes over the top of the screen beneath, title and filters alike, and goes when the status bar is dark again (**simulator**, one recording). By reading it is UIKit's own effect at the edge of a scroller under a bar, which `mounter/chrome.rs` asks for. Not corrected: no Simulator is here to see a correction on;
 - in a browser a picture in a growing card is not cropped, and a page does not come out of its card;
 - how smoothly a thrown list of photographs scrolls: no phone is here. A row is built and its picture asked for five rows before it is seen, and not three, because the spare rows are on the side the list moves to; and a picture that nobody waits for any more is not decoded;
