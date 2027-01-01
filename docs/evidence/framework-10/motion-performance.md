@@ -281,7 +281,16 @@ The fifth came to one sheet and not to another for no other reason than their he
 | Finance, Overview, nothing open | 364 and 363 | none |
 | Finance, Goals, a sheet open and low | 586 and 326 | none |
 
-By reading, the reason in Travel is the name of a node and not its shape: what `cx.dynamic` or `cx.keyed` has built again since the start has new names, and a tree that is built from nothing has the first ones. From that it would follow that an app which was used for a while mostly has its views made anew. That is not shown: all four screens were looked at right after a start. What it costs was not measured here either. The figures for going dark in section 8 are for a tree that is kept.
+By reading, the reason in Travel is the name of a node and not its shape: what `cx.dynamic` or `cx.keyed` has built again since the start has new names, and a tree that is built from nothing has the first ones. How little it takes was looked at by the same workstream, on Travel's page Discover with nothing open, each run from a fresh start and after one action (package of `e75e6823`, **emulator**, API 36; the first two runs twice, the others once). What was expected had been written down before:
+
+| Action | New views after it | Left of 377 in the dark |
+|---|---|---|
+| a menu opened and closed, nothing chosen | none | 377 |
+| the same menu, and a place saved | one, in the closed sheet "Add to a list" | 0 |
+| that sheet opened and closed | one, at the same place | 0 |
+| another tab opened, and back | 163, all of the tab that was opened | 0 |
+
+So one empty view of 377 was another one, and the host made all of them anew. That fits the names of the nodes, and the views do not show them. It is one page of one app. What it costs was not measured here. The figures for going dark in section 8 are for a tree that is kept.
 
 A correction for the sheet was written for views that are kept, was green, and was taken back before it was published: where the views are new, the component remembered a height that the sheet no longer had. The control on the emulator showed it, before anybody had run the corrected package.
 
