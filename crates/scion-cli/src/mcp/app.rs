@@ -11,7 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash as _, Hasher as _};
 use std::io::{BufRead as _, BufReader, Read, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -400,7 +400,7 @@ pub(super) struct Running {
     said: Arc<Mutex<VecDeque<String>>>,
     next: u64,
     /// The source that it was built from.
-    source: u64,
+    source: Source,
 }
 
 impl Drop for Running {
@@ -434,7 +434,7 @@ fn each_line(pipe: impl Read + Send + 'static, mut with: impl FnMut(&str) + Send
 }
 
 impl Running {
-    fn start(mut command: Command, source: u64) -> Result<Self, String> {
+    fn start(mut command: Command, source: Source) -> Result<Self, String> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -509,10 +509,50 @@ impl Running {
     }
 }
 
-/// A number for the files below `root` as they are: names, sizes and times. What is built is no source.
-fn source_of(root: &Path) -> u64 {
-    let mut left = vec![root.to_path_buf()];
-    let mut files = Vec::new();
+/// What an app is built from, and how it was then.
+#[derive(Clone, Debug, Default)]
+struct Source {
+    places: Vec<PathBuf>,
+    state: u64,
+}
+
+impl Source {
+    /// The source of the app at `root`: its directory, and every crate beside it that it is built with, with the manifest and the
+    /// lockfile of its workspace. A crate that two apps share is source of both.
+    fn of(root: &Path) -> Self {
+        let asked = crate::lockfile::cargo().args(["metadata", "--offline", "--format-version", "1"]).current_dir(root).output();
+        let metadata: Value = asked.ok().and_then(|out| serde_json::from_slice(&out.stdout).ok()).unwrap_or_default();
+        let mut places = vec![root.canonicalize().unwrap_or_else(|_| root.to_path_buf())];
+        // From the app on: another member of the workspace is not in it.
+        let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let (nodes, mut built_with) = (list(&metadata["resolve"]["nodes"]), vec![metadata["resolve"]["root"].clone()]);
+        let mut at = 0;
+        while let Some(id) = built_with.get(at).cloned() {
+            let needs = nodes.iter().find(|node| node["id"] == id).map(|node| list(&node["dependencies"])).unwrap_or_default();
+            built_with.extend(needs.into_iter().filter(|need| !built_with.contains(need)).collect::<Vec<_>>());
+            at += 1;
+        }
+        let packages = list(&metadata["packages"]);
+        let beside = packages.iter().filter(|package| package["source"].is_null() && built_with.contains(&package["id"]));
+        for dir in beside.filter_map(|package| Path::new(package["manifest_path"].as_str()?).parent()) {
+            if !places.iter().any(|place| dir.starts_with(place)) {
+                places.push(dir.to_path_buf());
+            }
+        }
+        places.extend(metadata["workspace_root"].as_str().into_iter().flat_map(|dir| ["Cargo.toml", "Cargo.lock"].map(|file| Path::new(dir).join(file))));
+        Self { state: state_of(&places), places }
+    }
+
+    fn has_changed(&self) -> bool {
+        self.state != state_of(&self.places)
+    }
+}
+
+/// A number for the files in `places` as they are: names, sizes and times. What is built is no source.
+fn state_of(places: &[PathBuf]) -> u64 {
+    let (mut left, single): (Vec<PathBuf>, Vec<PathBuf>) = places.iter().cloned().partition(|place| place.is_dir());
+    let about = |file: PathBuf| fs::metadata(&file).ok().map(|about| (file, about.len(), about.modified().ok()));
+    let mut files: Vec<_> = single.into_iter().filter_map(about).collect();
     while let Some(dir) = left.pop() {
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name();
@@ -582,7 +622,7 @@ impl McpServer {
         if name == AUDIT {
             point_at_source(&mut answer, &ws);
         }
-        if self.running.as_ref().is_some_and(|running| running.source != source_of(ws.root())) {
+        if self.running.as_ref().is_some_and(|running| running.source.has_changed()) {
             answer["stale"] = json!(format!("the source has changed since this build; `{OPEN}` builds it again and keeps the screen"));
         }
         Ok(answer)
@@ -605,12 +645,13 @@ impl McpServer {
 
     fn open_app(&mut self, ws: &Workspace, args: &Value) -> Result<Value, String> {
         let fresh = args["fresh"].as_bool().unwrap_or(false);
-        let source = source_of(ws.root());
         let route = &args["route"];
-        if !fresh && self.running.as_ref().is_some_and(|running| running.source == source) {
+        if !fresh && self.running.as_ref().is_some_and(|running| !running.source.has_changed()) {
             return self.ask_app(OPEN, &json!({ "route": route }));
         }
         let began = Instant::now();
+        // Before the build: what is changed while it runs is not in it.
+        let source = Source::of(ws.root());
         // The one that runs goes on until there is another.
         let built = verify::build_app_to_serve(ws.root()).map_err(|why| {
             let note = if self.running.is_some() { "The app that ran goes on, from the source before.\n" } else { "" };

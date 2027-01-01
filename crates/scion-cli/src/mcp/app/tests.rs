@@ -162,7 +162,7 @@ fn a_finding_says_where_it_is_written_and_no_password() {
 fn program(text: &str) -> Result<Running, String> {
     let mut command = std::process::Command::new("sh");
     command.args(["-c", text]);
-    Running::start(command, 0)
+    Running::start(command, Source::default())
 }
 
 /// The app an agent drives is the real one: a tap on "Pay" is a request to the real server.
@@ -218,12 +218,44 @@ fn a_change_of_a_source_file_is_seen_and_one_of_what_is_built_is_not() {
     };
     write("src/lib.rs", "one");
     write("target/debug/app", "one");
-    let first = source_of(dir.path());
+    let source_of = || state_of(&[dir.path().to_path_buf()]);
+    let first = source_of();
     write("target/debug/app", "another");
     write(".git/index", "x");
-    assert_eq!(source_of(dir.path()), first);
+    assert_eq!(source_of(), first);
     write("src/lib.rs", "another");
-    assert_ne!(source_of(dir.path()), first);
+    assert_ne!(source_of(), first);
+}
+
+/// An app in a workspace is built with crates that do not lie below it, and an edit of one was not seen.
+#[test]
+fn a_crate_beside_the_app_is_source_of_the_app() {
+    let dir = TempDirGuard::new("beside").unwrap();
+    let write = |path: &str, text: &str| {
+        fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+        fs::write(dir.path().join(path), text).unwrap();
+    };
+    let krate = |name: &str, needs: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\n{needs}");
+    write("Cargo.toml", "[workspace]\nmembers = [\"apps/shop\", \"crates/shared\", \"crates/other\"]\nresolver = \"3\"\n");
+    write("apps/shop/Cargo.toml", &krate("shop", "shared = { path = \"../../crates/shared\" }\n"));
+    write("crates/shared/Cargo.toml", &krate("shared", ""));
+    write("crates/other/Cargo.toml", &krate("other", ""));
+    for file in ["apps/shop/src/lib.rs", "crates/shared/src/lib.rs", "crates/other/src/lib.rs"] {
+        write(file, "");
+    }
+    assert!(std::process::Command::new("cargo").args(["generate-lockfile", "--offline"]).current_dir(dir.path()).output().unwrap().status.success());
+    let source = Source::of(&dir.path().join("apps/shop"));
+    write("crates/other/src/lib.rs", "// of another app");
+    assert!(!source.has_changed(), "{:?}", source.places);
+    for file in ["apps/shop/src/lib.rs", "crates/shared/src/lib.rs", "Cargo.toml"] {
+        let source = Source::of(&dir.path().join("apps/shop"));
+        assert!(!source.has_changed(), "before the edit of {file}");
+        let text = fs::read_to_string(dir.path().join(file)).unwrap();
+        write(file, &(text + "\n# edited"));
+        assert!(source.has_changed(), "an edit of {file} is not seen: {:?}", source.places);
+        write(file, "");
+        write("Cargo.toml", "[workspace]\nmembers = [\"apps/shop\", \"crates/shared\", \"crates/other\"]\nresolver = \"3\"\n");
+    }
 }
 
 #[test]
