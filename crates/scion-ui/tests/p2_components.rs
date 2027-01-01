@@ -321,6 +321,31 @@ fn bottom_sheet_detents_dismiss_on_downward_velocity_fling() {
     assert!(!rt.enter(|| visible.get_untracked()), "downward fling dismisses detented sheet");
 }
 
+/// It rests at the lower of two heights. From there a short drag closes it: what counts is how far down it is.
+#[test]
+fn a_sheet_that_rests_low_is_closed_by_a_short_drag() {
+    let mut rt = Runtime::new();
+    let visible = rt.build(|cx| {
+        let visible = cx.use_state(true);
+        BottomSheet::new(Theme::light()).detents(vec![0.45, 0.9]).mount(cx, visible, |cx| {
+            cx.text("Sheet body");
+        });
+        visible
+    });
+    rt.flush_mutations();
+    let pan = rt.nodes().find(|(_, n)| n.tag.as_deref() == Some(SHEET_CONTENT_TAG)).and_then(|(_, n)| n.event_handlers.get(&EventKind::Pan).copied()).unwrap();
+    let mut drag = |dy: f32| {
+        for event in [PanEvent::Began, PanEvent::Changed { dx: 0.0, dy, vx: 0.0, vy: 0.0 }, PanEvent::Ended { vx: 0.0, vy: 0.0 }] {
+            rt.dispatch_event(pan, EventPayload::Pan(event));
+        }
+        rt.flush_mutations();
+        rt.enter(|| visible.get_untracked())
+    };
+    assert!(drag(300.0), "it goes down to its lower height");
+    assert!(drag(40.0), "and a touch does not close it");
+    assert!(!drag(150.0), "a short drag does");
+}
+
 #[test]
 fn time_picker_and_calendar_picker_update_bound_signals() {
     let mut rt = Runtime::new();

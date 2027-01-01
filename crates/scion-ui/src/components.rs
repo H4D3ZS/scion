@@ -1997,7 +1997,8 @@ impl BottomSheet {
         }
         let dismiss_y = (vp_h * max_detent).max(260.0);
         let dismiss_threshold = snaps.last().copied().unwrap_or(0.0) + 110.0;
-        let last_dy = Rc::new(Cell::new(0.0_f32));
+        // How far down it rests, and how far down the finger has it. A drag counts from where the sheet was, and not from the top.
+        let (rests, at) = (Cell::new(0.0_f32), Cell::new(0.0_f32));
 
         cx.overlay(visible, dismiss, move |cx| {
             cx.vstack(move |cx| {
@@ -2010,18 +2011,19 @@ impl BottomSheet {
                     move || visible.set(false),
                     children,
                 );
-                let pan_dy = Rc::clone(&last_dy);
+                let detents = snaps.clone();
                 let mut pan_cfg = PanMotionConfig::new(PanMotionAxis::Y)
                     .bounds_y(0.0, dismiss_y);
                 pan_cfg.snap_y = snaps;
                 surface
                     .on_pan_motion(pan_cfg)
                     .on_pan(move |ev| match ev {
-                        PanEvent::Began => pan_dy.set(0.0),
-                        PanEvent::Changed { dy, .. } => pan_dy.set(dy),
+                        PanEvent::Began => at.set(rests.get()),
+                        PanEvent::Changed { dy, .. } => at.set(rests.get() + dy),
                         PanEvent::Ended { vy, .. } => {
-                            let projected = pan_dy.get() + vy * 0.2;
-                            if projected > dismiss_threshold {
+                            // As the engine lets it rest.
+                            rests.set(scion_core::nearest_detent(at.get(), &detents).unwrap_or(0.0));
+                            if at.get() + vy * 0.2 > dismiss_threshold {
                                 visible.set(false);
                             }
                         }
