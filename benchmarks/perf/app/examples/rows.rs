@@ -1,11 +1,12 @@
 //! What a screen with many rows costs when it is built, when the app leaves the screen, and when the phone goes dark: the three
 //! moments at which every row is looked at. The time is the CPU time of the thread, and belongs to the machine it ran on.
 //!
-//!     cargo run --release --example rows [keyed|plain|shared|virtual] [rows...]
+//!     cargo run --release --example rows [keyed|plain|shared|words|virtual] [rows...]
 //!
 //! `keyed` is one child of `cx.keyed` for each row, with a text field and its signal. `plain` has the same rows in a plain column,
 //! so what only `keyed` costs is the difference. `shared` is `plain` with one signal for all the fields, so what a signal for each
-//! row costs is the difference. `virtual` is the list the guide asks for when there are many rows.
+//! row costs is the difference. `words` has no field and no signal, only a text for each row: what fields cost is the difference to
+//! `shared`. `virtual` is the list the guide asks for when there are many rows.
 //!
 //! | column | what runs |
 //! |---|---|
@@ -27,7 +28,7 @@ fn main() {
     if sizes.is_empty() {
         sizes = vec![500, 1_000, 2_000, 4_000, 8_000];
     }
-    let shapes = ["keyed", "plain", "shared", "virtual"];
+    let shapes = ["keyed", "plain", "shared", "words", "virtual"];
     let is_any = !named.iter().any(|word| shapes.contains(&word.as_str()));
     let kind = if cfg!(debug_assertions) { "debug" } else { "release" };
     println!("{:<8} {:<8} {:>6} {:>10} {:>10} {:>10} {:>10} {:>10}  ms, median of {}", kind, "shape", "rows", "build", "mount", "leave", "dark", "show", host::TIMES);
@@ -100,6 +101,15 @@ mod host {
                     cx.vstack(|cx| {
                         for _ in 0..rows {
                             cx.text_input(note);
+                        }
+                    });
+                });
+            }
+            "words" => {
+                cx.scroll_view(ScrollAxis::Vertical, |cx| {
+                    cx.vstack(|cx| {
+                        for row in 0..rows {
+                            cx.text(format!("Row {row}"));
                         }
                     });
                 });

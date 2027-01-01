@@ -1,0 +1,267 @@
+63af52ea against f611ce2c: `examples/rows.rs`, 1 January 2027. Apple M1, 8 GB, macOS 26.2. Three rounds in turns, as they were printed. mp-rows is 63af52ea and mp-rows-after is f611ce2c.
+CPU time of the thread, no native view (headless), no device running, devtools on. so3-6, the tests of f611ce2c: passed; of the two apps only the restoration tests ran.
+
+== round 1, mp-rows at 63af52ea, release, load { 7.53 6.06 5.44 }
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed       500       0.79       2.84       3.64       1.09       0.19  500 of 500 typed values kept, 55903 bytes
+release  keyed      1000       1.81       6.04       6.77       2.83       0.28  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      2000       4.18      12.62       6.64       8.46       0.63  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      4000      13.16      34.40       7.45      32.08       1.71  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      8000      51.83     104.91       8.47     118.28       5.17  1000 of 1000 typed values kept, 111904 bytes
+release  plain       500       0.59       2.39       0.05       0.64       0.11  500 of 500 typed values kept, 118 bytes
+release  plain      1000       1.56       5.28       0.10       1.79       0.23  1000 of 1000 typed values kept, 118 bytes
+release  plain      2000       4.81      12.59       0.15       5.96       0.60  1000 of 1000 typed values kept, 118 bytes
+release  plain      4000      18.25      34.51       0.24      21.97       1.61  1000 of 1000 typed values kept, 118 bytes
+release  plain      8000      64.75     103.58       0.38      85.11       4.86  1000 of 1000 typed values kept, 118 bytes
+release  shared      500       0.22       2.39       0.01       0.25       0.11  1 of 1 typed values kept, 180 bytes
+release  shared     1000       0.45       5.23       0.01       0.51       0.23  1 of 1 typed values kept, 180 bytes
+release  shared     2000       0.90      12.78       0.03       1.02       0.53  1 of 1 typed values kept, 180 bytes
+release  shared     4000       1.90      34.08       0.04       2.04       1.42  1 of 1 typed values kept, 180 bytes
+release  shared     8000       3.99     102.84       0.05       4.49       4.90  1 of 1 typed values kept, 180 bytes
+release  virtual     500       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    1000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    2000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    4000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    8000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+== round 1, mp-rows at 63af52ea, debug, load { 7.24 6.03 5.43 }
+debug    shape      rows      build      mount      leave       dark       show  ms, median of 5
+debug    keyed       500       4.09      14.45       6.08       5.11       0.59  500 of 500 typed values kept, 55905 bytes
+debug    keyed      1000      10.01      29.60      11.30      14.60       1.15  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      2000      36.67      87.84      14.51      58.40       3.14  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      4000     107.64     214.90      16.32     185.26       5.81  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      8000     390.62     642.06      18.63     691.96      14.21  1000 of 1000 typed values kept, 111906 bytes
+debug    plain       500       4.91      13.62       5.50       5.16       0.59  500 of 500 typed values kept, 120 bytes
+debug    plain      1000      15.69      29.52      10.57      15.80       1.16  1000 of 1000 typed values kept, 120 bytes
+debug    plain      2000      59.05      74.87      10.77      58.84       2.74  1000 of 1000 typed values kept, 120 bytes
+debug    plain      4000     214.22     206.20      11.21     213.26       5.71  1000 of 1000 typed values kept, 120 bytes
+debug    plain      8000     816.66     630.85      12.10     831.26      14.13  1000 of 1000 typed values kept, 120 bytes
+debug    shared      500       1.20      13.01       0.05       1.28       0.55  1 of 1 typed values kept, 182 bytes
+debug    shared     1000       2.43      30.50       0.04       2.62       1.17  1 of 1 typed values kept, 182 bytes
+debug    shared     2000       4.96      73.56       0.05       5.21       2.31  1 of 1 typed values kept, 182 bytes
+debug    shared     4000      10.09     203.43       0.06      10.77       5.43  1 of 1 typed values kept, 182 bytes
+debug    shared     8000      20.93     626.78       0.07      22.08      13.65  1 of 1 typed values kept, 182 bytes
+debug    virtual     500       0.17       0.84       0.34       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    1000       0.17       0.83       0.34       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    2000       0.17       0.83       0.33       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    4000       0.16       0.83       0.33       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    8000       0.16       0.83       0.33       0.17       0.06  21 of 21 typed values kept, 120 bytes
+== round 1, mp-rows-after at f611ce2c, release, load { 5.49 5.73 5.35 }
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed       500       0.78       2.39       3.62       1.54       0.15  500 of 500 typed values kept, 72335 bytes
+release  keyed      1000       1.70       5.25       7.23       3.97       0.32  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      2000       4.05      12.53       8.02      11.53       0.78  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      4000      10.73      34.22       9.66      37.81       2.02  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      8000      32.74     103.95      13.07     133.74       4.70  1000 of 1000 typed values kept, 144836 bytes
+release  plain       500       1.04       2.39       0.09       1.25       0.13  500 of 500 typed values kept, 120 bytes
+release  plain      1000       3.21       5.22       0.18       3.64       0.26  1000 of 1000 typed values kept, 120 bytes
+release  plain      2000      11.02      12.59       0.35      11.85       0.60  1000 of 1000 typed values kept, 120 bytes
+release  plain      4000      39.94      33.50       0.66      42.10       1.62  1000 of 1000 typed values kept, 120 bytes
+release  plain      8000     155.74     104.18       1.31     159.82       4.99  1000 of 1000 typed values kept, 120 bytes
+release  shared      500       0.24       2.39       0.01       0.27       0.12  1 of 1 typed values kept, 190 bytes
+release  shared     1000       0.50       5.24       0.01       0.55       0.23  1 of 1 typed values kept, 190 bytes
+release  shared     2000       0.99      12.44       0.02       1.10       0.51  1 of 1 typed values kept, 190 bytes
+release  shared     4000       2.02      33.05       0.04       2.24       1.42  1 of 1 typed values kept, 190 bytes
+release  shared     8000       4.38     103.18       0.04       4.88       4.90  1 of 1 typed values kept, 190 bytes
+release  virtual     500       0.05       0.17       0.01       0.06       0.02  21 of 21 typed values kept, 120 bytes
+release  virtual    1000       0.05       0.17       0.02       0.06       0.02  21 of 21 typed values kept, 120 bytes
+release  virtual    2000       0.05       0.18       0.02       0.07       0.02  21 of 21 typed values kept, 120 bytes
+release  virtual    4000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    8000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+== round 1, mp-rows-after at f611ce2c, debug, load { 5.03 5.62 5.31 }
+debug    shape      rows      build      mount      leave       dark       show  ms, median of 5
+debug    keyed       500       3.91      13.13       6.79       6.83       0.76  500 of 500 typed values kept, 72337 bytes
+debug    keyed      1000       9.00      29.79      13.47      16.93       1.54  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      2000      22.79      74.63      16.97      47.18       3.34  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      4000      64.80     208.42      23.91     146.39       7.37  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      8000     207.13     652.99      38.84     504.90      17.49  1000 of 1000 typed values kept, 144838 bytes
+debug    plain       500       7.19      13.20       3.66       8.11       0.60  500 of 500 typed values kept, 122 bytes
+debug    plain      1000      24.32      29.74       5.01      26.18       1.23  1000 of 1000 typed values kept, 122 bytes
+debug    plain      2000      88.32      74.42       5.75      91.94       2.63  1000 of 1000 typed values kept, 122 bytes
+debug    plain      4000     337.97     208.03       7.30     342.97       5.79  1000 of 1000 typed values kept, 122 bytes
+debug    plain      8000    1311.51     656.46      10.47    1325.78      14.22  1000 of 1000 typed values kept, 122 bytes
+debug    shared      500       1.32      13.05       0.03       1.39       0.55  1 of 1 typed values kept, 192 bytes
+debug    shared     1000       2.67      29.63       0.04       2.82       1.11  1 of 1 typed values kept, 192 bytes
+debug    shared     2000       5.42      74.11       0.05       5.71       2.31  1 of 1 typed values kept, 192 bytes
+debug    shared     4000      11.04     206.74       0.07      11.62       5.32  1 of 1 typed values kept, 192 bytes
+debug    shared     8000      22.81     651.26       0.07      24.14      13.55  1 of 1 typed values kept, 192 bytes
+debug    virtual     500       0.21       0.84       0.17       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    1000       0.21       0.84       0.16       0.27       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    2000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    4000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    8000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes
+== round 2, mp-rows at 63af52ea, release, load { 3.69 5.17 5.16 }
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed       500       0.65       2.40       3.14       0.88       0.12  500 of 500 typed values kept, 55903 bytes
+release  keyed      1000       1.56       5.27       6.31       2.50       0.25  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      2000       4.18      12.57       6.65       8.47       0.68  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      4000      13.08      34.08       7.23      30.38       1.68  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      8000      49.65     104.27       8.42     113.06       4.93  1000 of 1000 typed values kept, 111904 bytes
+release  plain       500       0.59       2.40       0.05       0.64       0.11  500 of 500 typed values kept, 118 bytes
+release  plain      1000       1.56       5.33       0.11       1.84       0.30  1000 of 1000 typed values kept, 118 bytes
+release  plain      2000       4.84      12.55       0.15       5.83       0.55  1000 of 1000 typed values kept, 118 bytes
+release  plain      4000      16.56      34.32       0.24      21.59       1.55  1000 of 1000 typed values kept, 118 bytes
+release  plain      8000      64.75     105.00       0.39      85.11       4.86  1000 of 1000 typed values kept, 118 bytes
+release  shared      500       0.22       2.40       0.01       0.25       0.11  1 of 1 typed values kept, 180 bytes
+release  shared     1000       0.45       5.24       0.01       0.51       0.23  1 of 1 typed values kept, 180 bytes
+release  shared     2000       0.89      12.49       0.02       1.00       0.51  1 of 1 typed values kept, 180 bytes
+release  shared     4000       1.83      33.84       0.03       2.04       1.39  1 of 1 typed values kept, 180 bytes
+release  shared     8000       3.99     103.32       0.05       4.49       4.95  1 of 1 typed values kept, 180 bytes
+release  virtual     500       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    1000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    2000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    4000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    8000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+== round 2, mp-rows at 63af52ea, debug, load { 3.71 5.15 5.16 }
+debug    shape      rows      build      mount      leave       dark       show  ms, median of 5
+debug    keyed       500       3.69      13.20       5.65       4.92       0.56  500 of 500 typed values kept, 55905 bytes
+debug    keyed      1000      10.01      29.38      11.38      14.62       1.14  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      2000      30.63      72.58      12.38      48.92       2.52  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      4000     103.47     200.75      14.43     176.26       5.59  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      8000     375.66     626.95      18.66     663.70      14.24  1000 of 1000 typed values kept, 111906 bytes
+debug    plain       500       4.90      13.08       7.63       4.94       0.56  500 of 500 typed values kept, 120 bytes
+debug    plain      1000      15.61      29.48      15.35      15.79       1.15  1000 of 1000 typed values kept, 120 bytes
+debug    plain      2000      54.80      72.46      10.93      55.76       2.51  1000 of 1000 typed values kept, 120 bytes
+debug    plain      4000     205.74     201.05      11.28     209.07       5.62  1000 of 1000 typed values kept, 120 bytes
+debug    plain      8000     792.56     622.53      16.49     808.64      14.18  1000 of 1000 typed values kept, 120 bytes
+debug    shared      500       1.19      12.97       0.02       1.26       0.55  1 of 1 typed values kept, 182 bytes
+debug    shared     1000       2.43      29.25       0.04       2.57       1.11  1 of 1 typed values kept, 182 bytes
+debug    shared     2000       4.93      72.36       0.06       5.20       2.30  1 of 1 typed values kept, 182 bytes
+debug    shared     4000      10.07     200.20       0.05      10.65       5.45  1 of 1 typed values kept, 182 bytes
+debug    shared     8000      20.93     620.58       0.07      22.08      13.59  1 of 1 typed values kept, 182 bytes
+debug    virtual     500       0.17       0.84       0.35       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    1000       0.17       0.83       0.34       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    2000       0.16       0.83       0.34       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    4000       0.16       0.83       0.34       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    8000       0.16       0.83       0.34       0.17       0.06  21 of 21 typed values kept, 120 bytes
+== round 2, mp-rows-after at f611ce2c, release, load { 3.03 4.79 5.02 }
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed       500       0.78       2.39       3.61       1.54       0.15  500 of 500 typed values kept, 72335 bytes
+release  keyed      1000       1.70       5.24       7.24       3.96       0.32  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      2000       4.05      12.51       8.02      11.52       0.77  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      4000      10.88      34.61       9.62      37.64       2.01  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      8000      32.54     103.61      13.14     133.98       4.73  1000 of 1000 typed values kept, 144836 bytes
+release  plain       500       1.04       2.39       0.09       1.25       0.13  500 of 500 typed values kept, 120 bytes
+release  plain      1000       3.20       5.23       0.18       3.66       0.28  1000 of 1000 typed values kept, 120 bytes
+release  plain      2000      10.96      12.48       0.33      11.86       0.59  1000 of 1000 typed values kept, 120 bytes
+release  plain      4000      39.97      33.51       0.66      42.07       1.63  1000 of 1000 typed values kept, 120 bytes
+release  plain      8000     156.31     104.11       1.32     160.18       4.98  1000 of 1000 typed values kept, 120 bytes
+release  shared      500       0.25       2.38       0.01       0.27       0.12  1 of 1 typed values kept, 190 bytes
+release  shared     1000       0.50       5.26       0.01       0.55       0.24  1 of 1 typed values kept, 190 bytes
+release  shared     2000       0.99      12.46       0.02       1.11       0.52  1 of 1 typed values kept, 190 bytes
+release  shared     4000       2.05      33.11       0.04       2.25       1.40  1 of 1 typed values kept, 190 bytes
+release  shared     8000       4.39     103.82       0.05       4.89       4.93  1 of 1 typed values kept, 190 bytes
+release  virtual     500       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    1000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    2000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    4000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    8000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+== round 2, mp-rows-after at f611ce2c, debug, load { 3.03 4.76 5.01 }
+debug    shape      rows      build      mount      leave       dark       show  ms, median of 5
+debug    keyed       500       3.91      13.08       6.77       6.81       0.75  500 of 500 typed values kept, 72337 bytes
+debug    keyed      1000       9.07      29.92      13.65      16.98       1.58  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      2000      22.81      74.34      16.95      46.87       3.41  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      4000      64.83     208.97      23.95     146.54       7.75  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      8000     207.02     652.10      38.74     504.34      17.20  1000 of 1000 typed values kept, 144838 bytes
+debug    plain       500       7.24      13.08       2.55       8.11       0.60  500 of 500 typed values kept, 122 bytes
+debug    plain      1000      24.36      29.75       5.13      26.09       1.24  1000 of 1000 typed values kept, 122 bytes
+debug    plain      2000      88.34      74.26       5.79      91.99       2.65  1000 of 1000 typed values kept, 122 bytes
+debug    plain      4000     335.22     208.00       7.33     342.79       5.91  1000 of 1000 typed values kept, 122 bytes
+debug    plain      8000    1306.73     653.51      10.54    1321.72      14.18  1000 of 1000 typed values kept, 122 bytes
+debug    shared      500       1.32      13.04       0.02       1.39       0.55  1 of 1 typed values kept, 192 bytes
+debug    shared     1000       2.68      29.62       0.04       2.83       1.12  1 of 1 typed values kept, 192 bytes
+debug    shared     2000       5.44      74.07       0.06       5.73       2.36  1 of 1 typed values kept, 192 bytes
+debug    shared     4000      11.10     206.39       0.07      11.62       5.26  1 of 1 typed values kept, 192 bytes
+debug    shared     8000      22.91     652.82       0.08      24.05      13.86  1 of 1 typed values kept, 192 bytes
+debug    virtual     500       0.21       0.84       0.17       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    1000       0.20       0.83       0.17       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    2000       0.20       0.83       0.17       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    4000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    8000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes
+== round 3, mp-rows at 63af52ea, release, load { 2.81 4.47 4.89 }
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed       500       0.65       2.40       3.14       0.88       0.12  500 of 500 typed values kept, 55903 bytes
+release  keyed      1000       1.56       5.26       6.32       2.47       0.24  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      2000       4.17      12.57       6.63       8.44       0.57  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      4000      13.03      34.29       7.24      30.61       1.68  1000 of 1000 typed values kept, 111904 bytes
+release  keyed      8000      49.28     104.13       8.39     112.62       4.84  1000 of 1000 typed values kept, 111904 bytes
+release  plain       500       0.59       2.39       0.05       0.64       0.12  500 of 500 typed values kept, 118 bytes
+release  plain      1000       1.55       5.26       0.09       1.77       0.23  1000 of 1000 typed values kept, 118 bytes
+release  plain      2000       4.80      12.52       0.14       5.83       0.54  1000 of 1000 typed values kept, 118 bytes
+release  plain      4000      17.20      34.55       0.24      22.03       1.67  1000 of 1000 typed values kept, 118 bytes
+release  plain      8000      64.12     104.81       0.39      85.40       4.90  1000 of 1000 typed values kept, 118 bytes
+release  shared      500       0.22       2.41       0.01       0.26       0.12  1 of 1 typed values kept, 180 bytes
+release  shared     1000       0.45       5.23       0.01       0.51       0.23  1 of 1 typed values kept, 180 bytes
+release  shared     2000       0.89      12.51       0.02       1.01       0.53  1 of 1 typed values kept, 180 bytes
+release  shared     4000       1.84      34.09       0.05       2.05       1.38  1 of 1 typed values kept, 180 bytes
+release  shared     8000       4.00     103.49       0.05       4.49       4.90  1 of 1 typed values kept, 180 bytes
+release  virtual     500       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    1000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    2000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    4000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+release  virtual    8000       0.04       0.16       0.01       0.04       0.01  21 of 21 typed values kept, 118 bytes
+== round 3, mp-rows at 63af52ea, debug, load { 2.75 4.42 4.87 }
+debug    shape      rows      build      mount      leave       dark       show  ms, median of 5
+debug    keyed       500       3.69      12.96       5.56       4.89       0.55  500 of 500 typed values kept, 55905 bytes
+debug    keyed      1000      10.00      29.27      11.25      14.61       1.17  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      2000      30.47      72.39      12.31      48.61       2.48  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      4000     103.16     200.60      14.32     175.52       5.57  1000 of 1000 typed values kept, 111906 bytes
+debug    keyed      8000     375.28     624.47      18.68     665.72      15.01  1000 of 1000 typed values kept, 111906 bytes
+debug    plain       500       4.84      12.96       7.86       4.88       0.56  500 of 500 typed values kept, 120 bytes
+debug    plain      1000      15.61      29.41      10.86      15.79       1.15  1000 of 1000 typed values kept, 120 bytes
+debug    plain      2000      54.93      72.41      15.50      56.23       2.53  1000 of 1000 typed values kept, 120 bytes
+debug    plain      4000     204.41     201.14      11.37     209.22       5.57  1000 of 1000 typed values kept, 120 bytes
+debug    plain      8000     791.88     624.58      11.93     813.09      14.55  1000 of 1000 typed values kept, 120 bytes
+debug    shared      500       1.19      12.96       0.02       1.26       0.54  1 of 1 typed values kept, 182 bytes
+debug    shared     1000       2.43      29.29       0.04       2.58       1.12  1 of 1 typed values kept, 182 bytes
+debug    shared     2000       4.93      72.28       0.05       5.21       2.31  1 of 1 typed values kept, 182 bytes
+debug    shared     4000      10.09     200.19       0.06      10.98       5.43  1 of 1 typed values kept, 182 bytes
+debug    shared     8000      20.98     622.13       0.07      22.12      14.00  1 of 1 typed values kept, 182 bytes
+debug    virtual     500       0.17       0.83       0.25       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    1000       0.16       0.83       0.24       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    2000       0.16       0.83       0.24       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    4000       0.16       0.83       0.24       0.17       0.06  21 of 21 typed values kept, 120 bytes
+debug    virtual    8000       0.16       0.82       0.24       0.17       0.06  21 of 21 typed values kept, 120 bytes
+== round 3, mp-rows-after at f611ce2c, release, load { 2.76 4.21 4.77 }
+release  shape      rows      build      mount      leave       dark       show  ms, median of 5
+release  keyed       500       0.78       2.39       3.65       1.54       0.15  500 of 500 typed values kept, 72335 bytes
+release  keyed      1000       1.70       5.25       7.31       3.95       0.32  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      2000       4.08      12.60       8.17      11.60       0.87  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      4000      10.80      34.33       9.73      37.82       2.18  1000 of 1000 typed values kept, 144836 bytes
+release  keyed      8000      32.84     105.03      13.18     134.15       4.78  1000 of 1000 typed values kept, 144836 bytes
+release  plain       500       1.04       2.40       0.10       1.26       0.13  500 of 500 typed values kept, 120 bytes
+release  plain      1000       3.21       5.23       0.18       3.65       0.26  1000 of 1000 typed values kept, 120 bytes
+release  plain      2000      11.00      12.49       0.33      11.85       0.59  1000 of 1000 typed values kept, 120 bytes
+release  plain      4000      40.13      33.63       0.66      42.17       1.73  1000 of 1000 typed values kept, 120 bytes
+release  plain      8000     156.57     106.04       1.32     160.14       5.07  1000 of 1000 typed values kept, 120 bytes
+release  shared      500       0.24       2.40       0.01       0.27       0.12  1 of 1 typed values kept, 190 bytes
+release  shared     1000       0.50       5.23       0.01       0.55       0.23  1 of 1 typed values kept, 190 bytes
+release  shared     2000       0.99      12.50       0.03       1.10       0.67  1 of 1 typed values kept, 190 bytes
+release  shared     4000       2.03      33.74       0.04       2.26       1.40  1 of 1 typed values kept, 190 bytes
+release  shared     8000       4.40     103.67       0.05       4.90       4.88  1 of 1 typed values kept, 190 bytes
+release  virtual     500       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    1000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    2000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    4000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+release  virtual    8000       0.04       0.16       0.01       0.06       0.01  21 of 21 typed values kept, 120 bytes
+== round 3, mp-rows-after at f611ce2c, debug, load { 2.72 4.16 4.74 }
+debug    shape      rows      build      mount      leave       dark       show  ms, median of 5
+debug    keyed       500       3.91      13.10       6.85       6.83       0.74  500 of 500 typed values kept, 72337 bytes
+debug    keyed      1000       8.99      29.94      13.77      16.92       1.54  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      2000      22.74      74.29      17.13      46.74       3.28  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      4000      64.72     208.50      24.39     146.72       7.37  1000 of 1000 typed values kept, 144838 bytes
+debug    keyed      8000     207.00     652.70      39.09     504.59      17.53  1000 of 1000 typed values kept, 144838 bytes
+debug    plain       500       7.21      13.12       3.62       8.17       0.61  500 of 500 typed values kept, 122 bytes
+debug    plain      1000      24.31      29.76       7.04      26.12       1.23  1000 of 1000 typed values kept, 122 bytes
+debug    plain      2000      88.22      74.24       5.78      92.09       2.63  1000 of 1000 typed values kept, 122 bytes
+debug    plain      4000     335.59     207.52       7.35     342.37       5.97  1000 of 1000 typed values kept, 122 bytes
+debug    plain      8000    1307.40     652.97      12.51    1322.63      14.99  1000 of 1000 typed values kept, 122 bytes
+debug    shared      500       1.31      13.04       0.03       1.39       0.55  1 of 1 typed values kept, 192 bytes
+debug    shared     1000       2.67      29.65       0.04       2.81       1.12  1 of 1 typed values kept, 192 bytes
+debug    shared     2000       5.40      73.96       0.06       5.67       2.32  1 of 1 typed values kept, 192 bytes
+debug    shared     4000      11.00     207.14       0.07      11.62       5.33  1 of 1 typed values kept, 192 bytes
+debug    shared     8000      22.78     654.02       0.08      23.99      13.69  1 of 1 typed values kept, 192 bytes
+debug    virtual     500       0.21       0.84       0.17       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    1000       0.20       0.83       0.17       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    2000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    4000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes
+debug    virtual    8000       0.20       0.83       0.16       0.26       0.06  21 of 21 typed values kept, 122 bytes

@@ -1,0 +1,49 @@
+Start of an app in the real UIKit host on a Mac (catalyst): `examples/mac_start.rs` at 3aadaa7a, 1 January 2027. Apple M1. Milliseconds of the wall clock since the launch. Linked with lto = "thin": the fat link failed.
+{ 4.05 3.86 4.41 }
+round  app          main    asked    built    shown   slowest
+1      hello        23.0    151.5    151.6    246.4   262.9
+1      finance      23.4    155.3    166.1    294.7   294.9
+1      travel       23.6    150.9    162.6    278.8   295.6
+2      hello        23.8    155.0    155.1    262.7   262.9
+2      finance      23.4    151.8    164.8    294.7   294.9
+2      travel       23.2    151.4    163.1    278.9   279.2
+3      hello        22.2    153.0    153.1    246.5   263.3
+3      finance      23.6    151.3    163.2    294.6   311.3
+3      travel       23.3    152.8    164.6    278.8   279.0
+{ 3.75 3.80 4.38 }
+
+Start of an app on an Android emulator (API 36, AOSP arm64, software GPU): `android_start.py` at 3aadaa7a, release packages, compiled ahead (-m speed). The system's own time, "Displayed".
+{ 3.42 3.72 4.32 }
+round 1  com.scion.hello_lippie       median    173 ms  of [160, 167, 173, 181, 249]
+round 1  com.scion.scion_finance      median    173 ms  of [152, 156, 173, 183, 193]
+round 1  com.scion.scion_travel       median    150 ms  of [145, 150, 150, 154, 170]
+trace 1  com.scion.hello_lippie: 210 ms
+trace 1  com.scion.scion_finance: 192 ms
+trace 1  com.scion.scion_travel: 146 ms
+round 2  com.scion.hello_lippie       median    152 ms  of [145, 152, 152, 166, 168]
+round 2  com.scion.scion_finance      median    152 ms  of [149, 150, 152, 159, 192]
+round 2  com.scion.scion_travel       median    151 ms  of [149, 150, 151, 154, 175]
+trace 2  com.scion.hello_lippie: 155 ms
+trace 2  com.scion.scion_finance: 190 ms
+trace 2  com.scion.scion_travel: 167 ms
+round 3  com.scion.hello_lippie       median    143 ms  of [132, 138, 143, 157, 175]
+round 3  com.scion.scion_finance      median    159 ms  of [145, 153, 159, 171, 233]
+round 3  com.scion.scion_travel       median    160 ms  of [140, 151, 160, 161, 223]
+trace 3  com.scion.hello_lippie: 165 ms
+trace 3  com.scion.scion_finance: 177 ms
+trace 3  com.scion.scion_travel: 187 ms
+{ 5.10 4.20 4.45 }
+
+The main thread of Finance in the second trace, up to its first frame:
+        20.9     14.6 ms  ActivityThreadMain
+        35.7     13.5 ms  bindApplication
+        49.3     50.1 ms  clientTransactionExecuted
+        49.3     29.2 ms    activityStart
+        56.0     22.4 ms      performCreate:dev.scion.runner.ScionActivity
+        78.7     20.7 ms    activityResume
+        78.7      4.6 ms      performResume:dev.scion.runner.ScionActivity
+        99.5     63.9 ms  Choreographer#doFrame 51136
+        99.5     63.8 ms    traversal
+       100.1      5.5 ms      VRI[ScionActivity]-relayoutWindow#first=true/resize=true/vis=false/params=true/force=false
+       105.7     31.3 ms      layout
+       125.9      5.0 ms        res/drawable/switch_thumb_material_anim.xml

@@ -27,8 +27,9 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 scion-android = { path = "../../../crates/scion-android", features = ["devtools"] }
 scion-ios = { path = "../../../crates/scion-ios" }
 
-# The apps whose start and memory `examples/start.rs` measures.
-[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dev-dependencies]
+# The apps whose start and memory `examples/start.rs` measures, and `examples/mac_start.rs` their start in a window on a Mac.
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+scion-ios = { path = "../../../crates/scion-ios" }
 scion-finance = { path = "../../../examples/scion-finance" }
 scion-travel = { path = "../../../examples/scion-travel" }
 hello-lippie = { path = "../../../examples/hello-lippie" }
