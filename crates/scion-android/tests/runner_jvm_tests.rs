@@ -1052,3 +1052,103 @@ public class Harness {
     // A decoded one is found by its name, and the name has the count in it.
     assert!(method("    private static String pictureName(").contains(r#"return PEOPLE.get() + "|" + wanted.payload;"#));
 }
+
+/// A sheet that was dragged down left a dead box behind: a tap above it was taken for one on the sheet, because that had been laid
+/// out there. And Back left the page beneath an open sheet.
+#[test]
+fn a_tap_beside_a_dragged_sheet_reaches_the_scrim_and_back_closes_what_is_open() {
+    let overlays = runner("ScionOverlays");
+    run_harness("overlays", &[
+        ("android/graphics/Color.java", "package android.graphics; public class Color { public static int alpha(int color) { return color >>> 24; } }"),
+        ("android/graphics/Matrix.java", r#"
+package android.graphics;
+/** Grown by `scale` about a point and then moved. */
+public class Matrix {
+    public float scale = 1, x, y;
+    public boolean isIdentity() { return scale == 1 && x == 0 && y == 0; }
+    public boolean invert(Matrix to) { if (scale == 0) return false; to.scale = 1 / scale; to.x = -x / scale; to.y = -y / scale; return true; }
+    public void mapPoints(float[] at) { at[0] = at[0] * scale + x; at[1] = at[1] * scale + y; }
+}"#),
+        ("android/graphics/drawable/Drawable.java", "package android.graphics.drawable; public class Drawable {}"),
+        ("android/graphics/drawable/ColorDrawable.java", "package android.graphics.drawable; public class ColorDrawable extends Drawable { final int color; public ColorDrawable(int color) { this.color = color; } public int getColor() { return color; } }"),
+        ("android/view/ViewParent.java", "package android.view; public interface ViewParent { ViewParent getParent(); }"),
+        ("android/view/View.java", r#"
+package android.view;
+public class View {
+    public static final int VISIBLE = 0, GONE = 8;
+    ViewGroup parent; final int left, top, width, height; public int visibility;
+    public android.graphics.drawable.Drawable background; public final android.graphics.Matrix matrix = new android.graphics.Matrix();
+    public View(int left, int top, int width, int height) { this.left = left; this.top = top; this.width = width; this.height = height; }
+    public View painted() { background = new android.graphics.drawable.ColorDrawable(0xFFFFFFFF); return this; }
+    public int getLeft() { return left; }
+    public int getTop() { return top; }
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+    public int getScrollX() { return 0; }
+    public int getScrollY() { return 0; }
+    public int getVisibility() { return visibility; }
+    public boolean isShown() { return visibility == VISIBLE && (parent == null || parent.isShown()); }
+    public ViewParent getParent() { return parent; }
+    public android.graphics.drawable.Drawable getBackground() { return background; }
+    public android.graphics.Matrix getMatrix() { return matrix; }
+}"#),
+        ("android/view/ViewGroup.java", r#"
+package android.view;
+public class ViewGroup extends View implements ViewParent {
+    private final java.util.ArrayList<View> children = new java.util.ArrayList<>(); public int scrolled;
+    public ViewGroup(int left, int top, int width, int height) { super(left, top, width, height); }
+    public <V extends View> V add(V child) { children.add(child); child.parent = this; return child; }
+    public int getScrollY() { return scrolled; }
+    public int getChildCount() { return children.size(); }
+    public View getChildAt(int i) { return children.get(i); }
+    public int indexOfChild(View child) { return children.indexOf(child); }
+}"#),
+        ("dev/scion/runner/ScionOverlays.java", &overlays),
+        ("dev/scion/runner/Harness.java", r#"
+package dev.scion.runner;
+import android.view.View;
+import android.view.ViewGroup;
+public class Harness {
+    static void check(boolean is, String what) { if (!is) throw new AssertionError(what); }
+    static ViewGroup all(ViewGroup in) { return in.add(new ViewGroup(0, 0, 400, 800)); }
+    public static void main(String[] args) {
+        // A scrim over the window, what holds the sheet at its foot, and the sheet, 260 high.
+        ViewGroup scrim = new ViewGroup(0, 0, 400, 800);
+        View sheet = all(scrim).add(new ViewGroup(0, 540, 400, 260).painted());
+        check(ScionOverlays.isBackdrop(scrim, 200, 500), "a tap above the sheet closes it");
+        check(!ScionOverlays.isBackdrop(scrim, 200, 600), "one on it does not");
+        sheet.matrix.y = 150;
+        check(ScionOverlays.isBackdrop(scrim, 200, 600), "the sheet was dragged down, and a tap where it was is still taken for one on it");
+        check(!ScionOverlays.isBackdrop(scrim, 200, 700), "where it is now, a tap is on it");
+        sheet.matrix.y = 272;
+        check(ScionOverlays.isBackdrop(scrim, 200, 700), "the sheet is out of sight, and the box it left takes every tap");
+        sheet.matrix.y = -100;
+        check(!ScionOverlays.isBackdrop(scrim, 200, 500), "it was pulled up, and a tap on it closes it");
+        sheet.matrix.y = 0; sheet.matrix.scale = 0;
+        check(ScionOverlays.isBackdrop(scrim, 200, 600), "what has no size is not touched");
+        ViewGroup list = all(scrim); list.scrolled = 300; list.add(new View(0, 400, 400, 100).painted());
+        check(!ScionOverlays.isBackdrop(scrim, 200, 150) && ScionOverlays.isBackdrop(scrim, 200, 450), "a list that was scrolled has its rows elsewhere");
+
+        // A page over another, each with a sheet, and a layer of the app over both.
+        ViewGroup root = new ViewGroup(0, 0, 400, 800), pages = all(root), beneath = all(pages), page = all(pages);
+        ViewGroup old = all(beneath), own = all(page), app = all(root);
+        ScionOverlays open = new ScionOverlays();
+        open.present(1, old, true); open.present(2, own, true); open.present(3, app, true);
+        check(open.toClose(page) == 3, "the foremost closes first");
+        app.visibility = View.GONE;
+        check(open.toClose(page) == 2, "then the sheet of the page");
+        own.visibility = View.GONE;
+        check(open.toClose(page) == null, "the sheet beneath the page is not seen, and Back is for the page");
+        check(open.toClose(null) == 1, "without a page over it, it is");
+        page.visibility = View.GONE;
+        check(open.toClose(null) == 1, "nor when that page is gone");
+        page.visibility = own.visibility = View.VISIBLE;
+        open.present(2, own, false);
+        check(open.toClose(page) == null, "what does not close beside its content is not closed by Back, nor is what lies under it");
+        open.forget(2); open.forget(1);
+        check(open.toClose(page) == null, "what is gone is forgotten");
+        System.out.println("OK");
+    }
+}"#),
+    ]);
+}

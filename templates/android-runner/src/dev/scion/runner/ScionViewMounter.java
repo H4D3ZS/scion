@@ -459,11 +459,23 @@ public final class ScionViewMounter {
 
     /** Whether pressing or swiping Back stays inside the app (false lets Android preview home). */
     public boolean canHandleBack() {
-        return predictiveBackView() != null || !routeStack.isEmpty();
+        return overlayToClose() != null || predictiveBackView() != null || !routeStack.isEmpty();
     }
 
-    /** Handles Android system back gesture/button by popping routes. */
+    /** What closes the sheet or dialog over the page, as a tap beside it does, or null. Back is for that first. */
+    private Long overlayToClose() {
+        Long id = overlays.toClose(backView());
+        View view = id == null ? null : views.get(id);
+        return view instanceof ScionFrameLayout ? ((ScionFrameLayout) view).tap : null;
+    }
+
+    /** Handles the system's Back: closes what is open over the page, or else leaves the page. */
     public boolean handleBackPress() {
+        Long close = overlayToClose();
+        if (close != null) {
+            activity.dispatchClick(close);
+            return true;
+        }
         // A visible predictive-back screen commits by delivering its Swipe handler.
         View back = predictiveBackView();
         if (back != null) {
@@ -1098,9 +1110,11 @@ public final class ScionViewMounter {
                     break;
                 }
                 case OP_PRESENT_OVERLAY: {
-                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
-                    oi++; // Rust binds its own tap handler to dismiss on a backdrop tap.
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    boolean closes = opcodes[oi++] != 0;
+                    View view = views.get(id);
                     if (view != null) {
+                        overlays.present(id, view, closes);
                         view.bringToFront();
                         view.setElevation(dpToPx(24f));
                         if (view instanceof ScionFrameLayout) {
@@ -1935,6 +1949,7 @@ public final class ScionViewMounter {
     // ---------------------------------------------------------------------------------------
 
     private final HashMap<Long, Long> swipeHandlers = new HashMap<>();
+    private final ScionOverlays overlays = new ScionOverlays();
     private final HashMap<Long, long[]> anchors = new HashMap<>();
     private final HashMap<Long, Float> anchorGaps = new HashMap<>();
     private long predictiveBackId;
@@ -2167,7 +2182,12 @@ public final class ScionViewMounter {
         });
     }
 
+    /** The page that a Back gesture moves. None while something is open over it: that closes, and the page stays. */
     private View predictiveBackView() {
+        return overlayToClose() == null ? backView() : null;
+    }
+
+    private View backView() {
         if (predictiveBackId == 0) {
             return null;
         }
@@ -2225,7 +2245,8 @@ public final class ScionViewMounter {
 
     /** Springs the predictive-back screen home (cancelled gesture, or after committing). */
     public void predictiveBackCancelled() {
-        View v = predictiveBackView();
+        // A page that is held is let go, also when something has opened over it since.
+        View v = backView();
         if (v == null) {
             return;
         }
@@ -2837,6 +2858,8 @@ public final class ScionViewMounter {
         ShaderDrawable ripple;
         /** Overlay scrim: its tap only dismisses when the touch-down landed on the backdrop. */
         boolean backdrop;
+        /** What a tap on it tells Rust, or null. */
+        Long tap;
         /** Leaving content: touches fall through to what is behind it. */
         boolean ghost;
         /** Holds a native view that keeps every touch that begins on it. */
@@ -2949,6 +2972,7 @@ public final class ScionViewMounter {
         glass.remove(id);
         natives.forget(id);
         swipeHandlers.remove(id);
+        overlays.forget(id);
         ScionPage page = pages.remove(id);
         if (page != null) {
             page.detach();
@@ -4935,33 +4959,6 @@ public final class ScionViewMounter {
         }
     }
 
-    /**
-     * Whether a touch at ({@code x}, {@code y}) in {@code group}'s space reaches the scrim: no
-     * visible view with a painted background lies under it (mirrors iOS's backdrop delegate).
-     */
-    private static boolean isBackdrop(ViewGroup group, float x, float y) {
-        for (int i = group.getChildCount() - 1; i >= 0; i--) {
-            View child = group.getChildAt(i);
-            if (child.getVisibility() != View.VISIBLE
-                    || x < child.getLeft() || x >= child.getRight()
-                    || y < child.getTop() || y >= child.getBottom()) {
-                continue;
-            }
-            android.graphics.drawable.Drawable bg = child.getBackground();
-            boolean painted = bg != null
-                    && !(bg instanceof android.graphics.drawable.ColorDrawable
-                            && Color.alpha(((android.graphics.drawable.ColorDrawable) bg).getColor()) == 0);
-            if (painted) {
-                return false;
-            }
-            if (child instanceof ViewGroup
-                    && !isBackdrop((ViewGroup) child, x - child.getLeft(), y - child.getTop())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     private void bindEvent(long id, int eventKind, long handlerId) {
         View view = views.get(id);
         if (view == null) {
@@ -4969,10 +4966,13 @@ public final class ScionViewMounter {
         }
         if (eventKind == EVENT_TAP) {
             view.setClickable(true);
+            if (view instanceof ScionFrameLayout) {
+                ((ScionFrameLayout) view).tap = handlerId;
+            }
             view.setOnClickListener(v -> {
                 if (v instanceof ScionFrameLayout && ((ScionFrameLayout) v).backdrop) {
                     ScionFrameLayout overlay = (ScionFrameLayout) v;
-                    if (!isBackdrop(overlay, overlay.downX, overlay.downY)) {
+                    if (!ScionOverlays.isBackdrop(overlay, overlay.downX, overlay.downY)) {
                         return;
                     }
                 }
