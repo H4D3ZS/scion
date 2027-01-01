@@ -12,6 +12,13 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - A field that masks its text, or asks for a password or a code, is left out, though not yet in every case (the note in `docs/STATE.md`);
   `.private()` marks another one. The boxes for a passcode
   no longer show their digits in DevTools and `scion mcp`.
+- A value comes back only where it is certain: the same line, as many of them, the same start. Elsewhere the screen starts afresh and
+  `cx.started_afresh()` says so. What that costs: a list built the plain way is faster than before (8,000 rows build in 27.8 ms against 64.8 and go dark in
+  30.9 against 85; 1,000 rows build in 1.2 against 1.6), and one built with `cx.keyed` is slower to leave and to go dark (8,000 rows 13 ms
+  against 8 and 134 against 113; 1,000 rows 7.5 against 6.3 and 4.0 against 2.5). The first frame of 8,000 rows with `cx.keyed` takes 64 ms against 104.
+  Release, Apple M1, median of three; before and now were measured in two sessions, which differed by up to 9 % for the plain list and 2 % for
+  `cx.keyed`, and both differences at 8,000 rows are far larger than that. 1,000 typed rows
+  take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit where about 1,828 did.
 - **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
   `StorageError::Snapshot` are gone. Nothing takes their place, because nobody has to call anything. `Runtime::snapshot_state` takes a
   function for the scroll offsets.

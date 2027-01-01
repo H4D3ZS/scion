@@ -163,10 +163,112 @@ The lesson under most of it is one: the framework guessed where a value belongs.
 the app, as many of that line as before, the same one of them, and the same start. Everywhere else the screen starts afresh, `started_afresh` says
 so, and a debug build says which screen and why.
 
-**Cost.** Not measured yet. What will be measured is the repair of C1 to C9 and M1 to M6 as a whole, at two sizes, 2,000 and 8,000 rows, against
-the commit it was branched from: how the growth changed. Which part of the repair did it is not measured. (The reader had named a search through
-all children for each new one, `scope/hooks.rs:96` as it was. It is gone, and a list does not compare each of its keys with every other one where
-they are numbers or text.)
+**Cost: a list built the plain way became faster than before this work, and one built with `cx.keyed` slower to leave and to go dark.** Measured by
+another workstream in release on an Apple M1, three rounds of two pairs; each figure is the median of the three, in milliseconds. Before is `3aadaa7a` (the
+code of `63af52ea`), the repair of C1 to C9 and M1 to M6 as a whole is `f611ce2c`, and with the three corrections after it `46fed30a`.
+
+| | 1,000 rows: before | repair | now | 8,000 rows: before | repair | now |
+|---|---|---|---|---|---|---|
+| Build, a plain loop | 1.56 | 3.21 | **1.19** | 64.8 | 156 | **27.8** |
+| Go dark, a plain loop | 1.79 | 3.65 | **1.61** | 85.1 | 160 | **30.9** |
+| Leave, a plain loop | 0.10 | 0.18 | 0.18 | 0.39 | 1.32 | 1.31 |
+| Build, `cx.keyed` | 1.56 | 1.70 | 1.71 | 49.7 | 32.7 | **32.7** |
+| Go dark, `cx.keyed` | 2.50 | 3.96 | **3.98** | 113 | 134 | **134** |
+| Leave, `cx.keyed` | 6.32 | 7.24 | **7.48** | 8.42 | 13.1 | **13.4** |
+| First frame, `cx.keyed` | 5.27 | 5.25 | 4.66 | 104 | 104 | **63.7** |
+
+- The plain loop costs less than half at 4,000 rows and more, and at 1,000 rows a quarter less to build and a tenth less to go dark. The search in
+  `signal.rs` and the two others cost more the more rows there were. They are older than the repair, or came with part two.
+- **The loss with `cx.keyed` is larger in share the fewer rows there are**: going dark takes 59 % longer at 1,000 rows, which is 1.5 ms, and 19 % at 8,000,
+  which is 21 ms.
+- A `VirtualList` costs next to nothing before and after.
+- Most of the first-frame gain is the search in `focus.rs`, and the smaller part the mounting in `runtime.rs`. That is a conclusion from two shapes of row, not a
+  measurement of each place: at 8,000 rows with a text field the first frame went from 104 to 64 ms, and with text only, which takes no focus, from
+  89 to 79.
+- The before was measured in the first pair only, so now is compared with it over two sessions. What both pairs measured, `f611ce2c`, was the same within
+  2 % with `cx.keyed` and up to 9 % slower in the second with a plain loop.
+  Both claims survive that: 64.8 to 27.8 is far outside of 9 %, and 113 to 134 is about nine times the 2 % of its own series. At 1,000 rows the two
+  pairs agreed within 1 % for a plain loop; its gain in going dark there, a tenth, is small all the same, and one of the three rounds did not show it.
+- One of the three rounds of the plain loop now was slower as a whole: 41.2 and 44.4 at 8,000 rows. The median leaves it out.
+- Which part of the repair cost what is not measured. What came after `46fed30a` is not measured either; that it changes the work
+  only above the 200 KiB is a reading. A smaller form of what is saved will need a measurement of its own, of the size and of going dark.
+- A debug build is no judge of this: there going dark got *faster* with `cx.keyed`.
+
+One debug round of this workstream's own, `cx.keyed`, on `f611ce2c`, with no matching before: 2,000 rows build 48 ms, dark 76 ms; 8,000 rows build 556 ms,
+dark 895 ms; 200 screens of 5 kB, leave 230 ms. *A debug build shows going dark as faster with `cx.keyed`, so these figures are no measure of it.*
+
+**What is kept grew too, by 29 %.** 1,000 typed rows with `cx.keyed`, measured: 112 kB before, **145 kB** after. There is room for 204,800 bytes.
+
+| | before | after |
+|---|---|---|
+| Bytes for one row of about ten typed characters, measured | 112 | **145** |
+| Rows that fit, worked out from that | about 1,828 | **about 1,412** |
+
+Where the growth is, worked out from the format and not measured, 32 of the 33 bytes of a row: 21 are the place of the list, which is written again in
+each row and is a number of 20 digits now, where it was one digit; 7 say whether anybody would miss the value; 2 are an empty count of the lists in
+the row; 1 says that there is a text. Two thirds of it is one number, the same in every row. Written once for each list it costs nothing. *Not done yet.*
+
+**What happens above that.** Nothing is cut off in the middle. The largest store, screen or list is left out as a whole, then the next, until the rest
+fits. The next process has the names in `left_out()`, `started_afresh()` is true, and a debug build prints a line. Read in `restore.rs`, `fit`.
+- *At `859e8f4e`*, without a router the list was left out and the fields beside it returned: half a form.
+- **The rule now: everything somebody typed on a screen comes back together or not at all, and the app is told. What nobody would miss may be left
+  out alone.** It goes first, where that is enough. The mark that is already in each value carries it. *Passed*, `so3-14`.
+- **No app in this repository asks.** No host, lab or example calls `left_out()` or `started_afresh()`, so a person there is not told.
+- A test at the edge, with and without a router: the last number of typed rows that fits comes back whole, and with one more nothing of that screen
+  does. *Passed*, `so3-14`: 1,408 rows, which is what was worked out from the bytes (1,412) less the names around them.
+
+**Three limits of that rule.** It is not complete.
+1. The mark cannot tell what a person wrote from what the app wrote. A list that the app fetched into a signal that is restored counts as typed. **It
+   errs on the safe side**: too much goes together, never too little.
+2. An app cannot mark anything as not missed. `restores_if_it_fits` is hidden, so only the components of the framework do.
+3. **A store has no mark at all.** A draft in a store can be left out while the form beside it stays. This is the next hole in the rule.
+
+**Three defects found while this was answered.** By reading.
+
+| What | What happens | State |
+|---|---|---|
+| `fit` runs for ever | A screen that is left out keeps its name and was left out again. It needs more than 200 KiB of names, such as one huge id of a route. The app hangs as it leaves the screen, the system ends it, and everything is lost | corrected, `so3-14`. **The test proves its own failure**: the job puts the old line back and asks that the test has *not* ended after 20 seconds |
+| `left_out()` is empty after the switch to dark | `hand_over` did not take it along, so a line that is built from it disappears | the same |
+| A start after a crash is silent | The state is used once, on purpose. Neither call says that there was one | **open**: `last_start_did_not_leave`, prepared, see below |
+
+**`last_start_did_not_leave`** says that the last start came back and did not leave in the normal way. It does not say that it crashed. The file that keeps a
+state from being used twice answers it, with a second word once the app is no longer in front. *Not in the sources yet.*
+- The first thought, to take the absence of a saved state for it, was wrong: Android saves none of an activity that finishes, so Back on the first screen
+  would have been told as such an end. The word is written at `onPause` and `sceneWillResignActive`, before the user can close the app.
+- The file cannot be removed there instead. It is what keeps Android from giving the same state to an app that crashes on it, again and again.
+- **The rule for every line of this kind: a line that is missing is better than one that is false.** An app that leaves the front for a moment, returns
+  and ends then says nothing.
+- It is told once. A sign-out clears it, in the one list that everything else is on: `scion_platform::signed_out()`, `scion_core::signed_out()`, what
+  `forgets` has put there, and in it `SCREENS_OF_THE_SYSTEM`, which is `Person::another`. The four parts of push are on the same list
+  (`sdk/push.rs:754-757`). Whoever has a further thing to forget adds one line of `forgets`.
+- **Finding: a sign-out that cannot finish must say which part it could not clear.** The first draft of this clearing did not: on a full disk the sign-out
+  looked complete, and the next person could be told how the app of the last one ended. It is named in `left` now. *Prepared, not run.*
+- *Read from the code, not executed*, and for the next run on a device, by name: an app that is swiped away from the app switcher of an iPhone,
+  and an activity that finishes on Android. Neither may be told.
+
+**When the answers are final.** `left_out()` before the build. `started_afresh()` on a screen of a router, or in a child of `cx.keyed`, in the build that
+stays: one that does not fit is thrown away and built again, and the second says so from its first line. Without a router only after the first flush,
+because the root cannot be built twice: **there "ask while it is built" is a trap**, and a signal is to take its place. A part that is built later
+answers for itself.
+
+**Finding: our own recipe lost saved lists.** `saved-list.md` read with `.ok().flatten().unwrap_or_default()`. An update of an app gives the type one more required
+field, the list cannot be read, the screen shows an empty one, and the next save writes that over the real list. That is an ordinary update, and it meets
+somebody who did everything as we said. By reading, not run.
+- The recipe, the guide and the changelog are corrected, and public since `51d053b2`. Its code compiles: 24 of 24 recipes of the guide ran as tests in `so3-14`.
+- `KvStore` is to put a value it could not read aside before it writes over it, which protects an app that copied the recipe and only updates. At
+  most one for each key, the write fails where the value cannot be put aside, and the guide says how to get at it. *Not written yet.*
+- There is no rule in `scion check`: a theme that is read with a default looks the same and is right, so it would raise false alarms.
+- `benchmarks/agentic/tasks/todo-persist/reference` and five variants of `field-journal` carry the old line. Results were graded against them, so they
+  stay as they are while they are a baseline, and have to be corrected before anybody takes them for an example.
+
+**Open: going dark with `cx.keyed`.** It costs about 2.6 µs for each kept value of a row, by the estimate of who measured it: 19 % more than before the
+repair at 8,000 rows, 59 % at 1,000. The three corrections changed nothing there. From 4,000 to
+8,000 rows building grows 3.1 times and going dark 3.6 times, where twice would be the share of the rows: something still goes through many for each
+row. Leaving the screen is the other place to look. No correction yet.
+
+**What was decided with this.** A PIN in the wrong field, a secret on the disk and the data of one person with the next are faults of security; 20 ms at 8,000 rows
+and 3 ms at 2,000 are a cost. The repair lands with the cost of `cx.keyed`. It was not to land with that of the plain loop, which is how most first
+screens are written, until that was back to about what it had been. It is, and below it.
 
 **A third search that walks everything, and it is this work's own.** `signal.rs:389` at `63af52ea`, found by whoever measures. When one line makes
 several signals, each new one looked through all signals of its screen for one that was given something. Part two brought it in. It was not the
@@ -212,4 +314,57 @@ The hosts install `Person` at their start as well, which another workstream adds
 | `p1` (C6) | the core's half, with a `Person` nobody installed, makes the mark worthless | see C6 above |
 | `q1` (C9) | the server has 99, nobody is asked, and the queue sends **once** | 99, and nobody is asked. **Two** sends: the reader's own proposal, which was followed, is to send again what had been sent, and then the correction on top |
 | `q1c` (C9) | the payments add up to 25 | 20 had been paid before the user made it 25, so the server can no longer have that sum. 20 is paid once, and the correction waits for the user as `Held::Made`, which carries both: "20 was paid. Your change to 25 was not made." |
+
+**How the results were read.** The scripts of this workstream ended with `true`, so a job with red steps exited with 0: `so3-8` did, with two of three. A
+check that cannot fail, in what runs the tests and not in them. A job now ends with every step or is red, its last line says which, and a planted
+fault that is not found makes it red as well. Every earlier job was gone through again, step by step, in its log:
+
+| Job | On | Steps | |
+|---|---|---|---|
+| `so-6`, `so-7` | part one | 21 and 5 | two 101 in each, corrected afterwards |
+| `so-8` | part one | 5 | four 101: three of an import that was missing, corrected; the tests of the CLI with one red of 728, the generated documents, reported |
+| `so-9` | part one | 4 | one 101: the command named a package that does not exist, so the recipes of the guide were *not executed*, reported as that |
+| `so2-9` | part two | the first 11, then the disk was full | all 0; the planted faults did not run |
+| `so2-11` | part two | 9 | all 0; its step of planted faults was 0 with 2 of 34 not found, which was said then |
+| `so2-14` | part two | 3 | all 0 |
+| `so3-3` | the repair | 2 | one 101, reported |
+| `so3-4` | the repair | 4 | three 101, reported, with an exit of 0 |
+| `so3-5b` | the repair, base before | 6 | all 0 |
+| `so3-6` | `f611ce2c` | 8 | all 0; of the two apps only `--test restoration` |
+| `so3-8` | `46fed30a` | 3 | two 101, reported, with an exit of 0 |
+| `so3-9` | `859e8f4e` | 4 | one 101, and the job red: the lint of the workspace, one remark in `storage.rs`, so what is built after that crate was not judged. Three 0: both apps with all their tests, core and `scion-ui`, `scion-platform`; 1,077 passed, 7 ignored |
+| `so3-10` | the narrowed rule | 6 | all red: the code did not compile, so nothing was judged |
+| `so3-12` | the same, corrected | 10 | four red: the lint of the workspace at the tests of `scion-ui`, one test of `fit`, and two about the recipes, for a package name that does not exist; 1,123 passed, 1 failed, 8 ignored |
+| `so3-14` | the same, corrected | 10 | one red, and no fault: the expectation was wrong, the behaviour was right, see above; the lint went through the whole workspace and is clean; 1,148 passed, 1 failed, 12 ignored |
+| `so3-15` | `f03d0eda` and the corrected test | 2 | all 0: that file, 24 tests, and the lint of `scion-ui` with its tests |
+
+**A test that compared an app with itself.** "What the app holds survives a restart", in Travel, compares the store of the app that was opened again with
+that of the one before. Every runtime counted its stores from the same number (C5), so both handles led to the same store, and the test was green for as
+long as it existed. The defect hid its own test. Since C5 is corrected a handle belongs to one runtime, and a plain read through another ends the
+test; that is how this one was found.
+
+**Four tests that read a value and checked it nowhere.** In `second_reading_tests.rs`, which came in with `3c11fc59`: what a form of four fields holds after going dark and the end of the process,
+a note after two ends, a note after an update of the app, and a country beside its city. The lint found them as unused variables. They are checked
+now, and all four are right. **In one the expectation was wrong, and the behaviour was right**: the new
+assertion asked for the PIN after the end of the process. The field is masked, so it must never reach the disk and has to be empty. The test asks for exactly that now. The first lint after the file came in was that of `so3-9`, which stopped at another crate before it, so they were green for
+one round. A lint that stops early has judged nothing that comes after it.
+
+**Checks that did not check, found while this was done.** None of them was a fault of what they were to check.
+
+| What | How it showed |
+|---|---|
+| A test that compared an app with itself | C5 was corrected, and it went red |
+| Four tests that read a value and checked it nowhere | the lint for unused variables |
+| A filter that selects nothing, and is green: `--doc cookbook` for the recipes of the guide, which are not there | by reading, before it ran. The recipes are counted since, and the count found the wrong name of the package next |
+| A lint that stops at the first crate with a remark | its log says where it stopped |
+| The coordinator's: a comparison whose own wrapper wrote into the file it compared, and so was red for a guide that was right | another test of the same text was green in the same run |
+| "It is only text, so no test ran", said of `docs/TESTING.md`. That is a claim about the checks and not about the text, and nobody had looked | somebody looked: `intelligence_tests.rs` reads that file. Run since: 44 of 44 passed |
+
+What of this is of use to everybody is in `docs/TESTING.md`, public since `3640c5ba`.
+
+Looked for the same elsewhere: 113 tests of both apps, core, `scion-ui` and the router start more than one runtime, by a search of their text. No plain
+read among them is of that kind, or `so3-9` would be red. Ids of views carry no such mark; 22 of the 113 use some, and none compares a view
+with itself, by reading. *A write through an old handle, and a read that may answer "nothing", are silent, and not counted yet.*
+
+No result that was called green had a red step. What was too wide was a sentence: "the tests of both labs" for one file of each.
 

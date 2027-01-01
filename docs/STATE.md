@@ -47,8 +47,23 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
 - **Secrets are left out**: a masked field, a `content_type` of a password, a code or a card, and one marked `Field::private(..)` or `.private()`. The
   signal is a secret from then on, for life. A keypad of your own is not bound to a field, so it is not saved either, unless you ask for it with
   `restores`. Do not.
-- 200 KiB is all there is room for. Of what is more, the largest store or screen goes first; a debug build says which, and the app can ask `left_out()`.
+- 200 KiB is all there is room for: about 1,400 rows with ten typed characters each. Of what is more, what nobody would miss goes first, such as how far
+  a list was scrolled, and then the largest store or screen. **Everything typed on one screen goes together.** A draft in a store can go while the
+  form beside it stays, because a store does not say what was typed. What your app itself writes into a signal that is restored counts as typed.
 - An app that ends itself while it comes back, starts afresh the time after.
+
+What did not come back, you can say:
+
+- **On the screen**, `cx.started_afresh()`: "What you had typed here could not be kept", at the top of the form. With a router, and in a child of `cx.keyed`, the answer is
+  final in the build that stays. One that does not fit is thrown away and built again, so do not store the answer or count with it while you build.
+  A part that is built later, such as the form in a sheet, answers for itself.
+- **Without a router** ask `rt.started_afresh()` after the first flush. While the app is built, the answer can still be `false` and become `true`.
+- **For a store**, `rt.left_out()`. It is known before the app is built and says `LeftOut::{Store, Screen, Other}`. A screen that is in it says so itself as
+  well, so show only one of the two. Its names are for you and not for the user.
+- A line that is missing is better than one that is false. Where the framework is not certain that something was lost, it says nothing.
+
+Further:
+
 - Alerts, menus, toasts, the keyboard and the focus do not come back.
 
 Try it: `rt.snapshot_state(|_| None)`, a new `Runtime`, `restore_state(&saved)`, your builder. `examples/scion-finance/tests/restoration.rs`
