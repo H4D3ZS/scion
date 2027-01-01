@@ -4,6 +4,16 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ## [Unreleased]
 
+### Android's own search field, keyboards and way back (`scion-core`, `scion-android`)
+- **Android's Back closes the sheet, dialog, menu or viewer that was opened last.** It took the page beneath away, or ended the app. It does
+  so also where `dismiss_on_backdrop` is `false`: call `.requires_answer()` on an overlay that only the app may close.
+- After a `Replace` at the root, Back is no longer swallowed once.
+- `keyboard`, `content_type`, `capitals` and `autocorrect` work on Android. What a field masks, what asks for a password, a code or a card, and
+  what is `.private()` is never corrected, suggested or learnt, and Android saves the text of no field by itself.
+- `SearchBar::mount_native` is `SearchView` on Android. A text field has no underline of the theme's, and a progress bar is as high as you say.
+- `scion-plugin-material-expressive`: Google's Material 3 Expressive controls, for an app that names the plugin. Others have nothing of it.
+- None of this has been seen on a phone or an emulator yet.
+
 ### An app is packaged as itself (`scion-cli`)
 - **If you packaged an app by name from the root of a workspace, look at what you have.** `--package <app>` took the identifier, the name,
   the assets and the plugin settings of the directory it was typed in, and not those in the `scion.toml` of the app.

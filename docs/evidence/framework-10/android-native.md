@@ -51,3 +51,80 @@ resources of the SDK platforms 36, 36.1 and 37.0. Nothing in it ran on a device.
 | `android.jar` has no equivalent of a toolbar (component contracts, 5.12) | **false**: `Toolbar` and `ActionMenuView`, API 21 |
 | `SearchView` is out of reach of Scion's text, focus and placeholder ops (component contracts, 5.7) | **false**: its field is an `EditText` among its children, and those ops can be given to it |
 | The platform has a bottom sheet | **false** |
+
+## 4. What was built
+
+The runner's Java here is newer than `classes.dex`. **Nothing of this is in an Android package before the runner is rebuilt**, and the packager
+refuses until then. No line below was seen on an emulator or a phone: "host test" runs Rust, or the runner's own Java on a desktop JVM, and
+"source" means that a test reads the Java.
+
+| What | Shown by | Tier | Outcome |
+|---|---|---|---|
+| The runner compiles against android-37.0, and `d8` takes it | `javac --release 11`, `d8 --min-api 24`, in a temporary directory | compiled | passed |
+| **Back closes the overlay that was opened last**, one for each press, also one that a tap outside leaves open. `requires_answer()` keeps one open | `overlay_tests.rs`; `back_is_for_the_overlay_that_was_opened_last` | host test | passed |
+| A back gesture that begins, or is given up, closes nothing | `overlay_tests.rs` | host test | passed |
+| Java has no stack of routes: Back is the overlay's, then the router's, then ends the activity | `back_belongs_to_the_overlay_on_top_and_then_to_the_router` | source | passed |
+| **Every keyboard, content, capital and correction** has its `InputType` and its autofill hint | `entry_tests.rs` | host test | passed |
+| **No secret is corrected, suggested or learnt**, whatever the app asks: by content, by mask, by `.private()`, and once shown | `entry_tests.rs` | host test | passed |
+| Android saves no field's text by itself | `android_saves_no_fields_text_by_itself` | source | passed |
+| `SearchView` for a field tagged as search; its clear button is heard as typing is | `a_search_field_is_the_platforms_and_keeps_rusts_text` | source | passed |
+| A progress bar is as high as its frame | `a_progress_bar_fills_its_frame_from_where_reading_starts` | source | passed |
+| From right to left: a progress bar, a select and a calendar | the same | source | **not executed**: somebody has to see it |
+| No underline of the theme's under a field | `a_text_field_has_no_line_of_the_themes` | source | passed |
+
+Five faults were planted, one at a time: a handler that closes on any payload, correction always on, a secret known by its mask alone, a field
+without `setSaveEnabled(false)`, and an overlay opened twice. Each was found by the test named for it.
+
+**What sends `Swipe` on Android**, by reading: `handleBackPress` alone, once Back is committed. From Android 14 on the gesture's start and its
+end without a commit go to the same handler as `Pan`, for the route's screen only. With an overlay open neither is sent.
+
+**Saving.** `SearchView` has an id of the platform's on its field, so its text would have gone into the activity's saved state. The field, the
+view around it and Scion's root are all told not to save. Whether that id also brings the field into autofill is *inconclusive*, so a
+private field that is no password is taken out of autofill by name.
+
+**What it costs the runner.** `classes.dex` built in a temporary directory from the sources of `95a265fe` has 342,928 bytes, which is the size
+of the one in the repository. From these sources it has 347,628: **4,700 bytes more**, for every app.
+
+## 5. Material 3 Expressive
+
+`plugins/material-expressive` has Google's own controls out of `com.google.android.material` 1.14.0: a connected group of buttons, a switch, a
+slider, a bar of tabs, a progress bar with a wave, the loading shape, and a sheet of choices.
+
+| What | Tier | Outcome |
+|---|---|---|
+| An app that does not ask for it: **0 bytes** in the runner, no path in it, no library. The runner finds a plugin by its class name as before, and a test holds that no source of it names Material or androidx | host test | passed |
+| A change reaches the app's signal, and a control that the app overruled is told again | host test | passed |
+| A slider is never given a value or a range for which the library ends the app | host test | passed |
+| The adapter compiles over the real library and nine more archives, all held to their SHA-256, and every resource it names is in the library's list | compiled | passed |
+| Packaged by Gradle; its size in an app that asks for it | | not executed |
+| How any of it looks or feels | | not executed |
+
+**Unsupported, and why:**
+
+- **A Material sheet that holds a tree of Scion's.** Only the runner's mounter can move a view of Scion's into another window, and a hook for that
+  would be paid for by every app. The sheet here has a title and choices. `BottomSheet` goes on being drawn.
+- **`mount_native` does not change over by itself.** The app calls the plugin's functions.
+- Badges on the tabs. Before Android 12 the palette is Material's own and not the app's accent.
+
+## 6. Gaps that are known
+
+| Gap | Closed by |
+|---|---|
+| A drawn `AlertDialog` with `dismiss_on_backdrop(false)` is closed by Back. Its native form is not | one line in `scion-ui/src/components.rs`, `.requires_answer()`, which waits for the holder of that file. Not committed yet |
+| Title bar and toolbar are drawn although the platform has `Toolbar`. Deliberate: `NativeAppBar::page` takes a host with a bar for one that collapses it, which no class of the platform does | a decision about `scion-ui` |
+| The window slides on a push and a pop, over the router's own transition | to be decided, and looked at first |
+| A guest of `scion dev`'s hot reload gets the plain keyboard, as it gets no native component | |
+| A progress bar of unknown length keeps the height of the theme's drawing | |
+| The camera and the microphone are not stopped at a sign-out | a rule in `scion-platform`, which comes first |
+
+## 7. To run on the emulator
+
+*Not executed.* After the rebuild, in this order:
+
+1. Back with a sheet, a menu, a dialog and the photo viewer open; with two open; on a second screen; after a `Replace` at the root.
+2. The back gesture, begun and given up, with a sheet open and without.
+3. Each keyboard. A password typed, the app sent to the background, and **the saved state searched for it**.
+4. A search field: does the keyboard open by itself when its screen does, is large type cut, does the clear button empty the signal.
+5. In Arabic: the bar fills from the right, the week begins on the right, the select opens from the right.
+6. A progress bar 4, 8 and 16 points high.
+7. Whether a push moves the page twice.

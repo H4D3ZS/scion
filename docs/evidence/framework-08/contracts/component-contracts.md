@@ -355,7 +355,7 @@ UNVERIFIED: content width against the real sheet width in an iPad split view.
 | API | `SearchBar::mount_native(cx, query, on_cancel)`. Same builder and arguments as `mount` |
 | Tag | `scion:native:search`, **on the `TextInput` itself** |
 | iOS | `UISearchTextField` (check C5) |
-| Android | Custom `SearchBar`. `SearchView` is reachable and rejected |
+| Android | `android.widget.SearchView`, since 1 January 2027. It was rejected here before |
 | Web | Custom `SearchBar`. UNSUPPORTED natively |
 
 - `UISearchTextField` replaces the pill, magnifier and clear button. Create it where `UITextField` is
@@ -364,7 +364,7 @@ UNVERIFIED: content width against the real sheet width in an iPad split view.
 - The clear button must arrive as `TextChanged("")`. UNVERIFIED that UIKit sends `EditingChanged` for it.
 - Cancel stays a Scion button beside the field. It clears, closes the keyboard and runs `on_cancel`.
 - **Both forms set `ReturnKeyType::Search`.** Neither does today. It works on both hosts.
-- Why not `SearchView` on Android: it is a layout around a private `EditText`, so Scion's focus, text and
+- *Corrected 1 January 2027: its field is among its children and takes those ops, so it is mounted now.* Why not `SearchView` on Android: it is a layout around a private `EditText`, so Scion's focus, text and
   placeholder ops would not reach it. The custom bar already has a real `EditText`.
 - Why not `UISearchController`: it needs a navigation item and presents its own results.
 - Accessibility: UIKit's search field role. The placeholder is the label.
@@ -507,7 +507,7 @@ UNVERIFIED: the height a lone bar wants on iOS 26.
 | Tag | `scion:native:toolbar` |
 | Parts | one `item` per action |
 | iOS | `UIToolbar` on its own, with flexible space between items |
-| Android, web | Custom: `sticky_bar` with one `icon_button` per item. No native equivalent in `android.jar` |
+| Android, web | Custom: `sticky_bar` with one `icon_button` per item. `android.jar` has `Toolbar` and `ActionMenuView`; this said that it has none |
 
 - 44 pt and a `scion:safe-bottom` spacer that the bar fills. A screen has a toolbar or a tab bar, not both.
 - Labels are spoken. A disabled item is dimmed and announced as such.

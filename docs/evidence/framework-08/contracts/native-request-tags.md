@@ -413,7 +413,7 @@ declare it, and `scion-ui` builds the custom component.
 | `scion:native:sheet` | `View` | `persistent`, `detents=a/b` | `UISheetPresentationController` | C4 | No | No |
 | `scion:native:segmented` | `View` | none | `UISegmentedControl` | none needed | No | No |
 | `scion:native:stepper` | `View` | none | `UIStepper` | none needed | No | No |
-| `scion:native:search` | **`TextInput`** | none | `UISearchTextField` | C5 | No | No |
+| `scion:native:search` | **`TextInput`** | none | `UISearchTextField` | C5 | `android.widget.SearchView`, since 1 January 2027 | No |
 | `scion:native:tab-bar` | `View` | none | `UITabBar`, standalone | none needed | No | No |
 | `scion:native:nav-bar` | `View` | none | `UINavigationBar`, standalone | none needed | No | No |
 | `scion:native:toolbar` | `View` | none | `UIToolbar`, standalone | none needed | No | No |
