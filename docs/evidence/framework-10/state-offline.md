@@ -145,8 +145,13 @@ from before was read again. Shown with a stand-in for `adb`, and corrected; on a
 
 # Part three: a second reading
 
-**State.** The checks of the reading have passed, headless on a Mac, apart from the three named below. Of what was corrected after that run: only the
-compiler has seen these corrections in part, and no test has run on them.
+**State, on `3aadaa7a`, headless on a Mac.** Passed: the checks of the reading for the nine critical and six major points, apart from C7, which no check
+without a device can show, and from the three checks named below; the restoration of both apps, ended and switched to dark after every step; 945
+tests in all; the lints of the hosts for iOS and for Android. No screen of the two apps empties itself in the dark.
+
+**What the full tests of both apps showed afterwards.** Four made saving fail with a folder where the `.part` file goes, which has a name of its own
+for each write now; they make the folder of the app read-only instead. One compared an app that had been opened again with the one before, and had
+always read the same store twice, because a signal of the one was a signal of the other. That was C5. It compares two now.
 
 1 January 2027. Another reader, who knew neither text, found nine critical points and proved eight. **Part two was not ready.** The worst: after a
 switch to dark the digits of a PIN stood in clear in the field for the recipient, when the form had one field more by then; and a tax number in a
@@ -164,8 +169,20 @@ all children for each new one, `scope/hooks.rs:96` as it was. It is gone, and a 
 they are numbers or text.)
 
 **A third search that walks everything, and it is this work's own.** `signal.rs:389` at `63af52ea`, found by whoever measures. When one line makes
-several signals, each new one looks through all signals of its screen for one that was given something. Part two brought it in. It is not the
-search of `hooks.rs` in another dress, and the repair has it still. **Open.**
+several signals, each new one looked through all signals of its screen for one that was given something. Part two brought it in. It was not the
+search of `hooks.rs` in another dress. *Found by reading, corrected, cost not measured.*
+
+**Three more places that go through everything for each row.** Found by reading. Each is older than this work. The first two are corrected in one commit
+with `signal.rs:389`, the third is not; cost not measured.
+
+| Place at `3aadaa7a` | For each row | In |
+|---|---|---|
+| `scion-core/src/runtime.rs:2033`, `emit_mount_ops` | a view that is mounted looks for its place among all its siblings | every build |
+| `scion-core/src/focus.rs:46`, `register` | a field looks whether it is in the order of the focus already | every build |
+| `scion-core/src/hot/mod.rs:213`, `forget` | goes through all signals of the app when the app goes dark | **debug builds only**: it costs a developer and the checks, and no user |
+
+**The pattern.** With the search in `hooks.rs`, the keys in `keyed.rs` and `signal.rs:389` these are six of one kind: *for each, look at all the others*. That is
+where the cost of this framework lives, and where to look for the next one.
 
 **C6, a sign-out in a process without a screen.** Can an app reach `signed_out()` without `Person` ever having been installed? **Yes.** `Person`
 was installed in two places, and both ran only when a screen was built. A push or a background task starts the process without one, its handler
@@ -178,12 +195,15 @@ The reader's own C6 check describes a process that never installs `Person`, so a
 core's half with a `Person` in a folder of its own, which no app can have. It is no part of the suite; it lies with the reading, with the reason.
 The hosts install `Person` at their start as well, which another workstream adds: that is for whoever calls the core's half.
 
-**Pictures after a sign-out without a screen: open.** What an app has loaded is named for deletion only when a screen is built. After a sign-out in
-a process that a push has started, what Mia loaded is still on the disk. This is a leak of its own, of the same shape as C6, and neither C6 nor C7
-closes it: C6 is the mark of the screens, C7 the pictures of an app that has a screen.
+**What is left of the last person after a sign-out.** Three leaks of one shape, and no one of the corrections closes another.
 
-**C7, cookies and pictures.** iOS: *compiled; not executed on a device, the reason being the swap* of the Simulator for the emulator. Android: *not
-executed* yet.
+| What | Where | State |
+|---|---|---|
+| The screens, in a process without a screen (C6) | both | corrected, headless |
+| The pictures that were loaded, in an app with a screen, and the cookies (C7) | iOS | corrected; *compiled for iOS; not executed on a device, the reason being the swap* |
+| The same pictures | Android | **open**: written, and comes with the runner that is built from it. It keeps no cookies |
+| The pictures, in a process without a screen | iOS | **open** |
+| The same | Android | **open** |
 
 **Three checks of the reading that ask for what cannot be.** They are not in the suite; they lie with the reading, each with its reason.
 
