@@ -194,12 +194,12 @@ The API digest changes with any public declaration.
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 173 | `f4fd2ff7ab33` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 779 | `b4f3210d0409` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 787 | `d7f50cdb266e` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 501 | `21162097bc2b` |
-| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 107 | `a39207b0dafc` |
-| `scion-framework` | # Scion, batteries included | 2 | `bd0a51f9926a` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 503 | `74735efd416a` |
+| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 108 | `d35e1ec320f5` |
+| `scion-framework` | # Scion, batteries included | 2 | `070a0e494780` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
 | `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 19 | `e3e779e7f06e` |
@@ -208,7 +208,7 @@ The API digest changes with any public declaration.
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 87 | `553a1f57ac3b` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
-| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 383 | `d8700e920f45` |
+| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 384 | `712e24793498` |
 | `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 59 | `089e7797507d` |
 | `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
 | `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
@@ -236,7 +236,7 @@ The API digest changes with any public declaration.
 | `scion-store-contract` | What an app and its server agree on about purchases: products and prices, one purchase, what it opens, and the words they say to each other about it. | 54 | `c908bb88e3ea` |
 | `scion-store-server` | The server's half of purchases, for a server in Rust. | 61 | `941842ddf059` |
 | `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 128 | `453b1cb67f18` |
-| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 365 | `b4644c6340ab` |
+| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 366 | `215376255620` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 59 | `790e6adc9b75` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 6 | `8616ac0084fc` |
 | `store-paywall` | `store-paywall`: a subscription, a purchase for good and coins, over the App Store and Google Play. | 7 | `e5a45dbba198` |
