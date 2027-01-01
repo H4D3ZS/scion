@@ -40,7 +40,8 @@ pub(crate) fn install(vm: &JavaVM) {
         Ok(class) => {
             let _ = SERVICE.set(Service { vm: vm.clone(), class });
             background::install_scheduler(schedule);
-            // Android stops no thread of an app that was left, until it needs the memory. Nothing longer is promised.
+            // Android freezes the process of an app about a minute after it was left, and sooner once two others were opened. The
+            // work stands still with it until the user comes back.
             background::install_carrier(|work| {
                 let started = std::thread::Builder::new().name("scion-carry-on".to_owned()).spawn(move || {
                     scion_core::crash::guard_mut("carry_on", || (), || work.run(|_| {}, drop, |_| {}));

@@ -7,14 +7,15 @@
 //! then given again by the next process ([`super::kept`]), and a silent push is not.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 
 use super::kept;
 
 /// How long the system waits for the handler of [`super::on_response`]. iOS ends an app after 30 seconds; Android calls
-/// one unresponsive that keeps a button of a notification waiting for ten. A handler that takes longer goes on, but the
-/// system may stop the process at any moment. What it was given is given again then.
+/// one unresponsive that keeps a button of a notification waiting for ten. Nothing is promised to a handler that takes longer:
+/// Android freezes the process ten seconds after it stopped waiting, and either system may end it. What it was given is
+/// given again then.
 pub const HANDLER_MS: u64 = if cfg!(target_os = "android") { 8_000 } else { 25_000 };
 
 /// How long a handler of [`super::on_background_push`] has. Firebase keeps an Android phone awake for 20 seconds.
@@ -189,15 +190,28 @@ fn handle(handler: &super::Handler<Response>, response: Response) {
     kept::over(&key);
 }
 
+/// How many calls of [`run_again`] are at work, and what tells the others of an end.
+static AGAIN: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
 /// Host only: gives the answers that an earlier process did not finish to the app's handler, one after the other, and says
 /// once when it has seen them all or a minute has gone by, less what Android wants for itself.
+///
+/// All, also those that another call is giving at this moment: the backend begins with them as soon as it is there, and the
+/// receiver that Android waits for comes after it. Android freezes a process that it waits for no longer after ten seconds.
 #[doc(hidden)]
 pub fn run_again(done: impl FnOnce() + Send + 'static) {
     let Some(handler) = super::response_handler() else { return done() };
     let again = move || {
+        *AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         while let Some(response) = kept::next() {
             // One that panics must not cost the others.
             scion_core::crash::guard_mut("a push handler", || (), || handle(&handler, response));
+        }
+        let mut at_work = AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *at_work -= 1;
+        AGAIN.1.notify_all();
+        while *at_work > 0 {
+            at_work = AGAIN.1.wait(at_work).unwrap_or_else(PoisonError::into_inner);
         }
     };
     run(Duration::from_secs(50), (), Arc::default(), again, move |()| done());
@@ -383,6 +397,47 @@ mod tests {
         until(|done| run_response(Response { key: key.to_owned(), ..answer(Some("Yes")) }, done));
         assert_eq!((heard.lock().unwrap().len(), files()), (before + 1, 0));
 
+        push::reset();
+        kept::another_process(None);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Seen on the emulator: the receiver's own call found nothing left to give, Android heard at once that the app was done,
+    /// and froze it in the middle of the handler.
+    #[test]
+    fn who_asks_second_waits_for_the_answer_that_is_being_given_again() {
+        let _guard = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = std::env::temp_dir().join(format!("scion-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        push::reset();
+        kept::another_process(Some(&folder));
+        let mut answer = Response {
+            key: String::new(),
+            given_before: false,
+            id: "chat-7".into(),
+            action: Action::Button("answer".into()),
+            text: Some("On my way".into()),
+            link: None,
+            payload_json: "{}".into(),
+        };
+        kept::write_down(&mut answer);
+        kept::another_process(Some(&folder));
+
+        let (begun, has_begun) = mpsc::channel();
+        let (go_on, may_go_on) = mpsc::channel::<()>();
+        let may_go_on = Mutex::new(may_go_on);
+        push::on_response(move |_| {
+            begun.send(()).unwrap();
+            let _ = may_go_on.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        });
+        // As the backend does it when it is installed.
+        run_again(|| {});
+        has_begun.recv_timeout(Duration::from_secs(20)).expect("the answer is given again");
+        let (done, is_done) = mpsc::channel();
+        run_again(move || done.send(()).unwrap());
+        assert!(is_done.recv_timeout(Duration::from_millis(300)).is_err(), "the system must wait while the handler is at work");
+        go_on.send(()).unwrap();
+        is_done.recv_timeout(Duration::from_secs(20)).expect("and hears of the end");
         push::reset();
         kept::another_process(None);
         let _ = std::fs::remove_dir_all(folder);
