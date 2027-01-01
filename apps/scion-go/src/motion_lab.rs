@@ -110,10 +110,10 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                 cx.text("Collapsing Header")
                     .font_size(20.0)
                     .font_weight(800)
-                    .text_color(0xFFFFFFFF);
+                    .text_color(theme.accent_ink);
                 cx.text("scroll up — I scale, fade, and parallax-shift")
                     .font_size(12.0)
-                    .text_color(0xFFFFFFCC);
+                    .text_color(theme.accent_ink);
             })
             .gap(4.0)
             .padding(Insets::all(18.0))
@@ -188,6 +188,7 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                                             border_width: 0.0,
                                             border_rgba: 0,
                                         });
+                                        patch.set_text_color(if active { theme.accent_ink } else { theme.chip_ink });
                                     });
                             }
                         })
@@ -240,10 +241,10 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                 cx.text("← drag me →")
                     .font_size(15.0)
                     .font_weight(800)
-                    .text_color(0xFFFFFFFF);
+                    .text_color(theme.accent_ink);
                 cx.text("flick to snap to a detent; grab it mid-spring")
                     .font_size(11.0)
-                    .text_color(0xFFFFFFCC);
+                    .text_color(theme.accent_ink);
             })
             .gap(4.0)
             .padding(Insets::all(16.0))

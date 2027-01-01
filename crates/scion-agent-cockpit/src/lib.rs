@@ -171,13 +171,20 @@ impl CockpitController {
     }
 }
 
+/// The look of both apps: amber. On a light surface it is the same hue and darker, because words are written in it, also on its own soft
+/// tint: the bright one is 2.15:1 on white and 1.85:1 on that tint.
+#[must_use]
+pub fn brand(dark_mode: bool) -> Theme {
+    Preset::Shadcn.theme(dark_mode).with_accent(if dark_mode { 0xF59E_0BFF } else { 0x7F52_05FF })
+}
+
 /// Mounts the complete standalone Scion Remote cockpit screen inside `rt`.
 pub fn build_cockpit_app(rt: &mut Runtime, title: &str) -> CockpitHandles {
     let controller = Rc::new(RefCell::new(CockpitController::with_mock()));
     let title_owned = title.to_string();
     let handles = create_handles(rt, &controller);
     rt.build(move |cx| {
-        let theme = Preset::Shadcn.resolve(cx).with_accent(0xF59E_0BFF);
+        let theme = brand(cx.viewport().dark_mode);
         cx.screen(move |cx| {
             mount_cockpit(cx, &title_owned, Rc::clone(&controller), handles, theme);
         })
@@ -1290,6 +1297,23 @@ fn render_diff_screen(
 mod tests {
     use super::*;
     use scion_layout::{LayoutEngine, MockTextMeasurer};
+
+    /// `scion verify` does not count a half-transparent tint, and most of these words stand on one. So it is counted here.
+    #[test]
+    fn what_is_written_in_the_accent_or_on_it_can_be_read() {
+        for dark_mode in [false, true] {
+            let theme = brand(dark_mode);
+            let chip = Theme::blend_over(theme.chip_bg, theme.surface);
+            for under in [theme.surface, theme.surface_elevated, chip] {
+                for behind in [under, Theme::blend_over(theme.accent_soft, under)] {
+                    let ratio = contrast_ratio(theme.accent, behind);
+                    assert!(ratio >= 4.5, "dark {dark_mode}: {ratio:.2} on #{behind:08X}");
+                }
+            }
+            let on_it = contrast_ratio(theme.accent_ink, theme.accent);
+            assert!(on_it >= 4.5, "dark {dark_mode}: {on_it:.2} on the accent");
+        }
+    }
 
     #[test]
     fn cockpit_mounts_across_phone_and_tablet_and_drives_core_flows() {

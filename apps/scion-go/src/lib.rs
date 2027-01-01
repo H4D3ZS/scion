@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use scion::prelude::*;
-use scion_agent_cockpit::{CockpitController, create_handles, mount_cockpit};
+use scion_agent_cockpit::{CockpitController, brand, create_handles, mount_cockpit};
 use scion_platform::qr::QR_SCANNER_SLOT;
 
 use crate::motion_lab::{MotionLabHandles, build_motion_lab};
@@ -70,7 +70,7 @@ pub fn build_scion_go(rt: &mut Runtime) -> ScionGoHandles {
     };
 
     rt.build(move |cx| {
-        let theme = Preset::Shadcn.resolve(cx).with_accent(0xF59E_0BFF);
+        let theme = brand(cx.viewport().dark_mode);
         let recents = vec![
             ("hello-lippie-wasm", "http://192.168.1.24:8787/manifest.json"),
             ("scion-commerce-wasm", "http://100.64.0.12:8787/manifest.json"),
