@@ -92,7 +92,7 @@ stand-ins for Android. **No phone has seen any of it.** What an emulator has see
 | m2 | Tokens in `Debug` | in the tests of `push-server` and of the generator | headless |
 | m3 | Line breaks in headers | `what_apple_would_refuse_is_refused_here` | headless |
 | m4 | A push while the app is open lost its channel and tag | with C6 | headless, JVM |
-| m5 | "Up to ten minutes late" | the guide names no limit. Measured: 0 seconds awake, 1 and 13 in the deep sleep | emulator |
+| m5 | "Up to ten minutes late" | the guide names no limit. Measured in three runs: up to 1 second awake, and 1 to 13 in the deep sleep | emulator |
 | m6 | An embedding app could not pass on silent pushes | `scion_embed_background_push`, `scion_embed_will_present` | compiled |
 | m7 | A share that failed left its files | the extension deletes them; `received` deletes what is older than an hour | compiled, headless |
 
@@ -169,19 +169,22 @@ correction of point 9.**
 
 | | Fault | Held by | State |
 |---|---|---|---|
-| M1 | Android: one share that hangs lost every share after it until the process ended. The copy was made under the lock. The runner before did not do that | `shared.txt`: ten shares arrive beside one that hangs, eight that give nothing lose their places to one that does, half a file of a dead process takes no room | @M1 |
-| M2 | A name said in `on_launch` signed the last person out, left what a screen names with `cx.forgets`, and the log said that it was cleared | `what_a_screen_named_goes_when_the_app_says_who_it_is_while_it_runs`. The log and the guide say what is left. **In part**: see below | @M2 |
-| M3 | A sign-out that was tried again named nothing while the work of `carry_on` still wrote | `a_sign_out_stops_what_carries_on_also_before_it_has_begun`: named until its thread has ended, also after it said that it is done | @M3 |
-| M4 | A host app on Android was not told where to load the library, and lost silent pushes while it was closed | both guides say `Application.onCreate`, with the lines. Loading it in `attachBaseContext` no longer throws | @M4 |
-| 5 to 7 | Transfers: one that was nearly there was given up, one went on for seven days, and one whose file is gone too | `transfers.txt`, with the servers of the reader | @J |
-| 8 | An old answer lost its time when something else had woken the app | `who_asks_second_waits_for_the_answer_that_is_being_given_again` | @8 |
-| 9 | A button pressed twice was given twice | `notifications.txt` | @J |
-| 10 | The phone registered by itself after everybody had signed out | `a_registration_that_could_not_end_is_ended_by_a_later_start` | @10 |
+| M1 | Android: one share that hangs lost every share after it until the process ended. The copy was made under the lock. The runner before did not do that | `shared.txt`: ten shares arrive beside one that hangs, eight that give nothing lose their places to one that does, half a file of a dead process takes no room | passed, JVM. The runner before these corrections fails it |
+| M2 | A name said in `on_launch` signed the last person out, left what a screen names with `cx.forgets`, and the log said that it was cleared | `what_a_screen_named_goes_when_the_app_says_who_it_is_while_it_runs`. The log and the guide say what is left. **In part**: see below | passed, headless |
+| M3 | A sign-out that was tried again named nothing while the work of `carry_on` still wrote | `a_sign_out_stops_what_carries_on_also_before_it_has_begun`: named until its thread has ended, also after it said that it is done | passed, headless |
+| M4 | A host app on Android was not told where to load the library, and lost silent pushes while it was closed | both guides say `Application.onCreate`, with the lines. Loading it in `attachBaseContext` no longer throws | the loading passed, JVM; the guides are words |
+| 5 to 7 | Transfers: one that was nearly there was given up, one went on for seven days, and one whose file is gone too | `transfers.txt`, with the servers of the reader | passed, JVM |
+| 8 | An old answer lost its time when something else had woken the app | `who_asks_second_waits_for_the_answer_that_is_being_given_again` | passed, headless |
+| 9 | A button pressed twice was given twice | `notifications.txt` | passed, JVM |
+| 10 | The phone registered by itself after everybody had signed out | `a_registration_that_could_not_end_is_ended_by_a_later_start` | passed, headless |
 | 11, 12 | `push::person()` is `None` in `on_launch` for everybody; the guide threw an answer away | the log and the guide say it; the line of the guide looks at the answer | words |
-| 13 | SCION035 warned about a right app and missed wrong ones | `how_it_is_written_makes_no_difference` | @13 |
-| 14 | `{:?}` of a launch reason and of a notification had their words | `no_log_has_what_was_typed_or_what_a_push_said` | @14 |
-| point 12 | no test | `a_second_tap_leaves_no_answer_behind`, which compares source text | @12 |
-| point 15 | no test | `mac_push`: the delegate is given the session of another library | @15 |
+| 13 | SCION035 warned about a right app and missed wrong ones | `how_it_is_written_makes_no_difference` | passed, headless |
+| 14 | `{:?}` of a launch reason and of a notification had their words | `no_log_has_what_was_typed_or_what_a_push_said` | passed, headless |
+| point 12 | no test | `a_second_tap_leaves_no_answer_behind`, which compares source text | passed, source text |
+| point 15 | no test | `mac_push`: the delegate is given the session of another library | passed, catalyst |
+
+Each of these tests was seen to fail with its fault put back, and to pass without it: 23 faults in Java and 26 in Rust, over all three readings.
+The one in which two threads race was put back six times and found six times.
 
 **Major 2, part B: not begun.** Every sign-out without a screen skips what a screen named, also one that a silent push calls; `left` names "the
 screens" then. Until the app says while it runs who is signed in, or if the process ends before, that stays on the phone. A note on the
@@ -206,17 +209,20 @@ yes.
 
 ## On an Android emulator, 1 January 2027
 
-Google's own image without Play, Android 16 (API 36), three buttons for the navigation. **Tier: emulator.** Run with the package
-`0fd42248d859853e…` (SHA-256) of a tree before the last rebase: passed. The head it was then moved to changes the Android build, with other
-work on motion, so the run was repeated with **`97d2da552a1ba0cf…`**, built from that head and with the runner of the same sources. The table
-is that run.
+Google's own image without Play, Android 16 (API 36), three buttons for the navigation. **Tier: emulator.** The run that counts has the package
+**`7efc676927607db2…`** (SHA-256), built from `6fefdd3e` on `2f5cb281` with the runner of the same sources. Two runs before it had earlier
+packages (`0fd42248…`, `97d2da55…`), and passed; they say nothing about this one. **It counts for a head with this runner and with these Rust
+sources, and for no other**: the digests in `scion.lock` answer for the runner alone.
 
-`scripts/android-notifications.sh`, all fifteen parts: **86 checks, 0 failed.** What a hand does and an eye reads went through the device
+`scripts/android-notifications.sh`, all fifteen parts: **86 checks, 84 passed and 2 failed**, both in `taps` and for
+one reason: the shade had not opened, and the script took a notification that was there, its symbol is in the picture, for one that had not
+come. Why it stayed closed was not found; a banner that takes the swipe was tried and is not it. The script looks now whether the shade is
+open, and tries again. `taps` ran three times after that with the same package: 10 of 10 each time. What a hand does and an eye reads went through the device
 tools, also the starts with extras; `adb` installed, set the clock, restarted, ended processes and read files.
 
 | Part | What was seen | State |
 |---|---|---|
-| `answers` | A typed answer arrives with the app closed, and one that opens the app has its text. A handler of twelve seconds ends and is not called unresponsive. An answer whose process was ended is given again after 114 seconds, and its handler comes to its end | passed |
+| `answers` | A typed answer arrives with the app closed, and one that opens the app has its text. A handler of twelve seconds ends and is not called unresponsive. An answer whose process was ended is given again after 115 seconds, and its handler comes to its end | passed |
 | `whose` | After a start by the icon it is still the next person's phone; a push for the one before is dropped and opens nothing | passed |
 | `transfers` | A `POST` whose job was stopped and whose process was killed reached the server once; an upload no job is long enough for ended after five beginnings | passed |
 | `many` | The 65th reminder is refused. Android has 64 alarms, none after a force stop, and 64 again after the next start | passed |
@@ -227,10 +233,10 @@ tools, also the starts with extras; `adb` installed, set the clock, restarted, e
 | `reminders` | It comes at its time, its button is heard, and it comes again tomorrow | passed |
 | `clock` | What a set clock went past is shown; half past eight is another moment in another time zone | passed |
 | `stop` | The alarm is gone after a force stop and is back after the next start | passed |
-| `taps` | Warm, cold, and behind the sign-in | passed |
+| `taps` | Warm, cold, and behind the sign-in | 2 checks failed by the script, then passed three times |
 | `leave` | An export of twelve seconds ends with the app out of sight | passed |
 | `restart` | The reminder is set again, the requested work is still requested, and it runs with no screen | passed |
-| `late` | With the process ended: 0 seconds late awake, and 13 in the deep sleep (1 in the run before) | passed |
+| `late` | With the process ended: 1 second late awake, and 9 in the deep sleep (0 and 1, and 0 and 13 in the runs before) | passed |
 
 Nothing crashed. No part needs Google Play services.
 
@@ -256,7 +262,7 @@ the refusal of a stranger in the wrong list.
 ## An app with Live Activities on a Mac
 
 `scion verify --native` could not build one: Apple has no ActivityKit for a Mac, and the adapter of the plugin did not compile there. It now
-answers there that a Mac shows none. With it the example's screens passed the native check, before the last rebase. Tier: catalyst.
+answers there that a Mac shows none. With it the example's screens passed the native check, in one look of eleven. Tier: catalyst.
 
 ## Between these sources and the compiled runner
 
@@ -271,6 +277,9 @@ zone, language and at another time (shown on one computer with one JDK, and not 
 `scion.lock` says whether a head has that runner.
 
 ## Not done, and why
+
+- **Major 2, part B**: *not begun*, [above](#after-the-third-reading-of-1-january-2027).
+- **The whole gate** on the head that was handed in: *not executed*. `scion verify --native`: one look of eleven.
 
 - **Delivery by Apple** and a token: *blocked*. The owner's step: an App ID with Push Notifications, a profile made after that, and
   a push key for the server.

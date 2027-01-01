@@ -87,8 +87,15 @@ opened_with() {
 }
 dark() { if [ -n "$ui" ]; then drive hardware-button sleep; else sh 'input keyevent SLEEP'; fi; }
 bright() { if [ -n "$ui" ]; then drive hardware-button wake; else sh 'input keyevent WAKEUP'; fi; }
-# From the edge at the top, as a finger does it.
-shade() { if [ -n "$ui" ]; then drive swipe 300 5 300 1400; else sh 'cmd statusbar expand-notifications'; fi; sleep 1; }
+# From the edge at the top, as a finger does it. It stayed closed once on a busy machine, for no reason that was found, and a notification
+# that was there was taken for one that did not come. So it is looked at, and tried again.
+shade() {
+  local _; for _ in 1 2 3 4; do
+    if [ -n "$ui" ]; then drive swipe 300 5 300 1400 || return 1; else sh 'cmd statusbar expand-notifications'; fi; sleep 1
+    [ -n "$(where 'systemui:id/expanded_qs_scroll_view')" ] && return 0; sleep 2
+  done
+  blind shade "the shade did not open"; return 1
+}
 shot() { if [ -n "$ui" ]; then drive screenshot "$out/$1.png"; else on exec-out screencap -p >"$out/$1.png"; fi; }
 screen() {
   local seen
