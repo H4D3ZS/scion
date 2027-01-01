@@ -117,8 +117,9 @@ pub fn has_app() -> bool {
 /// Clears what the app's builder has named, and starts the app over, for a sign-out in a process that had built no screen. For a
 /// platform host: it noted then that a sign-out is owed, and calls this once the builder has run and before anybody can type.
 ///
-/// **Only in the first process that builds the app after that sign-out.** Nobody can have signed in before it. Later somebody
-/// may have, nobody here can tell, and it would be their session that is cleared. So a host takes its note away first, calls
+/// **Only in the first process that builds the app after that sign-out.** Somebody can have signed in without a screen, so a host
+/// asks that first and does not call this then. Later somebody may have, nobody here can tell, and it would be their session that
+/// is cleared. So a host takes its note away first, calls
 /// this only when that worked, and does not ask again for what is [`SignedOut::left`]: it says it.
 ///
 /// What belongs to the process is not cleared again: a push token or a notification may be the next person's by now. The app
