@@ -32,8 +32,12 @@ public final class ScionPluginLiveActivities: NSObject {
 
     /// Live Activities came with iOS 16.1.
     private static func live(_ work: @escaping (ScionCall) -> Void) -> Work<ScionCall> {
+        #if targetEnvironment(macCatalyst)
+        return .missing("a Mac shows no Live Activities")
+        #else
         if #available(iOS 16.1, *) { return .does(work) }
         return .missing("needs iOS 16.1")
+        #endif
     }
 
     static let permissions: [String: (status: Work<ScionCall>, request: Work<ScionCall>)] = [:]
@@ -41,6 +45,15 @@ public final class ScionPluginLiveActivities: NSObject {
     static let views: [String: ScionView] = [:]
 }
 
+#if targetEnvironment(macCatalyst)
+/// Apple has not brought ActivityKit to the Mac. Nothing leads here on one: see `live`.
+private enum Activities {
+    static func start(_: ScionCall) {}
+    static func change(_: ScionCall, over _: Bool) {}
+    static func running(_: ScionCall) {}
+    static func tokens(_: ScionCall) {}
+}
+#else
 @available(iOS 16.1, *)
 private enum Activities {
     static func state(_ call: ScionCall) -> ScionActivity.ContentState? {
@@ -144,6 +157,7 @@ struct ScionActivity: ActivityAttributes {
     /// The name of the activity in scion.toml.
     let kind: String
 }
+#endif
 
 indirect enum ScionJSON: Codable, Hashable {
     case null
