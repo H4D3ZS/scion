@@ -67,6 +67,22 @@ const EDGE_ROWS_PER_SEC: f32 = 9.0;
 ///
 /// Dragging must not be the only way: someone who cannot drag needs a menu or a button that moves an item too.
 ///
+/// # When to save the new order
+///
+/// Give the list a copy of the order to work on, and not what the app saves. Open a page of its own for it, "Change the order", and
+/// put the items into a signal there. Each step of a drag changes that copy only. Save once, when the person taps "Done", and not at
+/// all if nothing moved; one write is also one thing to undo. So nothing is saved while a finger moves, and the page under the finger
+/// is not built again, because it does not read what the app saves.
+///
+/// If the saved list can change meanwhile, from a sync, take only the order from the copy: an item that was removed does not come
+/// back, and a new one goes to the end.
+///
+/// A page of its own is also the simple answer where the list would be inside a page that scrolls, and two scrollers would want the
+/// same finger.
+///
+/// The plan that comes to mind first is to save when a row is put down. The list does not report that moment, only each step, and
+/// the design that does not need it is the better one: a person who moves five rows has made one change.
+///
 /// ```
 /// use scion_ui::prelude::*;
 /// use scion_ui::gestures::{ReorderableList, move_onto};
