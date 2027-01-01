@@ -184,7 +184,11 @@ impl<'a> Judge<'a> {
     }
 
     fn word(&self, record: &Record) -> Word {
-        self.chain.word(&record.id, &self.records.digest(record), record.text("owner"))
+        let word = self.chain.word(&record.id, &self.records.digest(record), record.text("owner"));
+        match self.chain.unnamed(&record.id).first() {
+            Some(said) if word == Word::Approved => Word::Open(format!("{} (approved without a word about this: {said})", record.id)),
+            _ => word,
+        }
     }
 
     /// Whether work has to wait for the signature on `record`. While nobody may approve, and where nothing could be verified,
@@ -563,6 +567,10 @@ impl<'a> Judge<'a> {
                 found.missing.push(format!("{} was approved for another source: {what} was changed since. {again}", release.id));
             }
             Word::Approved => {}
+        }
+        match self.chain.rejected_elsewhere(self.root, &release.id) {
+            Ok(elsewhere) => found.missing.extend(elsewhere.into_iter().map(|said| format!("{said}. Merge it, and have {} approved again", release.id))),
+            Err(why) => found.missing.push(why),
         }
         Some(found)
     }

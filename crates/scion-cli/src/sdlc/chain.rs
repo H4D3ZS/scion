@@ -55,6 +55,11 @@ pub(super) struct Entry {
     pub(super) record: String,
     /// The source that a release is of, see `source`.
     pub(super) source: Vec<String>,
+    /// The stories of a release.
+    stories: Vec<String>,
+    because: String,
+    /// What an approval says it knows of: each rejection of the same work under another number, in the words of [`Entry::said`].
+    despite: Vec<String>,
     after: Vec<String>,
     people: People,
     pub(super) is_signed: bool,
@@ -256,6 +261,75 @@ impl Chain {
         self.latest(id).into_iter().map(|entry| entry.source.as_slice()).collect()
     }
 
+    /// The rejections that stand and are of the same work as the release `id`, which has the `stories` and the `source`, under another number: among
+    /// all that is here, or among what the approval `at` came after. Each in the words that an approval has to have.
+    fn rejected(&self, id: &str, stories: &[String], source: &[String], at: Option<usize>) -> Vec<String> {
+        let all = at.map_or_else(|| (0..self.entries.len()).collect(), |at| self.before[at].clone());
+        let about = |at: usize, is_approval: bool| Some(&self.entries[at]).filter(|entry| self.counts[at] && entry.is_approval == is_approval);
+        let is_same = |entry: &Entry| (!source.is_empty() && entry.source == source) || entry.stories.iter().any(|story| stories.contains(story));
+        let standing = all.iter().filter_map(|at| Some((*at, about(*at, false)?))).filter(|(at, rejection)| {
+            let is_undone = all.iter().any(|later| self.before[*later].contains(at) && about(*later, true).is_some_and(|later| later.about == rejection.about));
+            rejection.about != id && is_same(rejection) && !is_undone
+        });
+        standing.map(|(_, rejection)| rejection.said()).collect()
+    }
+
+    /// See [`Chain::rejected`], for somebody who is about to approve.
+    pub(super) fn rejected_before(&self, id: &str, stories: &[String], source: &[String]) -> Vec<String> {
+        self.rejected(id, stories, source, None)
+    }
+
+    /// What the last approval of the release `id` does not say it knows of. Whoever signs need not be who wrote the entry, and need not have
+    /// seen what a command said: so it has to be in the text that is signed.
+    pub(super) fn unnamed(&self, id: &str) -> Vec<String> {
+        let latest = self.latest(id);
+        let approvals = latest.into_iter().filter(|entry| entry.is_approval).filter_map(|entry| Some((entry, self.at(&entry.hash)?)));
+        approvals.flat_map(|(entry, at)| self.rejected(id, &entry.stories, &entry.source, Some(at)).into_iter().filter(|said| !entry.despite.contains(said))).collect()
+    }
+
+    /// Who of those who may approve has rejected the release `id` in a part of this chain that is on another branch or tag, with no approval after
+    /// it: a commit from before the rejection does not know of it. Only what this clone has can be asked.
+    ///
+    /// # Errors
+    /// When Git or `ssh-keygen` cannot say.
+    pub(super) fn rejected_elsewhere(&self, root: &Path, id: &str) -> Result<Vec<String>, String> {
+        let (had, texts) = history(root, "--all", &format!(":(top,glob,icase)**/{DIR}/*"))?;
+        let mut all: BTreeMap<String, (Entry, String)> = BTreeMap::new();
+        for (file, blobs) in &had {
+            for blob in blobs {
+                let Ok(entry) = Entry::parse(&texts[blob]) else { continue };
+                let signatures = had.get(&format!("{file}.sig")).into_iter().flatten();
+                let mut is_signed = self.at(&entry.hash).is_some();
+                for signature in signatures {
+                    is_signed = is_signed || entry.signed_by(&self.people, &texts[blob], &texts[signature])?.is_some();
+                }
+                if is_signed {
+                    all.insert(entry.hash.clone(), (entry, blob.clone()));
+                }
+            }
+        }
+        let before = |entry: &Entry| {
+            let (mut found, mut pending) = (BTreeSet::new(), entry.after.clone());
+            while let Some(hash) = pending.pop() {
+                pending.extend(all.get(&hash).filter(|_| !found.contains(&hash)).map(|(entry, _)| entry.after.clone()).unwrap_or_default());
+                found.insert(hash);
+            }
+            found
+        };
+        let of_it = |is_approval: bool| all.values().filter(move |(entry, _)| entry.about == id && entry.is_approval == is_approval);
+        let mut found = Vec::new();
+        for (rejection, blob) in of_it(false).filter(|(entry, _)| self.at(&entry.hash).is_none()) {
+            // Another project of the repository can have a release of the same number, and a chain of its own.
+            let is_ours = before(rejection).iter().any(|hash| self.at(hash).is_some());
+            if is_ours && !of_it(true).any(|(approval, _)| before(approval).contains(&rejection.hash)) {
+                let commit = git(root, &["log", "--all", "-1", "--format=%H", &format!("--find-object={blob}")])?;
+                let place = git(root, &["for-each-ref", "--count=1", "--format=%(refname:short)", "--contains", commit.trim()])?;
+                found.push(format!("{}, on `{}`, which this commit does not have", rejection.said(), place.trim()));
+            }
+        }
+        Ok(found)
+    }
+
     /// How many entries count.
     pub(super) fn verified(&self) -> usize {
         self.counts.iter().filter(|counts| **counts).count()
@@ -263,6 +337,11 @@ impl Chain {
 }
 
 impl Entry {
+    /// What this says, in one line that means no other entry.
+    fn said(&self) -> String {
+        format!("{} was {} by {}: {} ({})", self.about, if self.is_approval { "approved" } else { "rejected" }, self.by, self.because, &self.hash[..16])
+    }
+
     fn read(path: &Path) -> Result<Self, String> {
         let source = read_text(path)?;
         let mut entry = Self::parse(&source)?;
@@ -276,7 +355,7 @@ impl Entry {
         let of = |key: &str| text(&keys, key).unwrap_or_default().to_string();
         let all = |key: &str| list(&keys, key).into_iter().map(str::to_string).collect::<Vec<_>>();
         let must: &[&str] = if of("about") == APPROVERS { &["about", "decision", "by", "after", APPROVERS] } else { &["about", "decision", "by", "after", "record"] };
-        let mut wrong = misuses("", &keys, must, &["because", "source"], &["after", APPROVERS, "source"]);
+        let mut wrong = misuses("", &keys, must, &["because", "source", "stories", "despite", "begins"], &["after", APPROVERS, "source", "stories", "despite"]);
         if !["approve", "reject"].contains(&of("decision").as_str()) {
             wrong.push("`decision` is approve or reject".to_string());
         }
@@ -291,6 +370,9 @@ impl Entry {
             by: of("by"),
             record: of("record"),
             source: all("source"),
+            stories: all("stories"),
+            because: of("because"),
+            despite: all("despite"),
             after: all("after"),
             people: all(APPROVERS).into_iter().collect(),
             ..Self::default()
@@ -372,6 +454,33 @@ fn is_plain(root: &Path) -> Result<(), (String, String)> {
     }
 }
 
+/// Files by their path in small letters, each with the blobs it ever had.
+type Had = BTreeMap<String, BTreeSet<String>>;
+
+/// Every blob that the `files` ever had in the history of `from`, and the text of each. Each commit against each of its parents: without that,
+/// Git leaves out the side of a merge that lost. With `-z`, or it writes `caf\303\251` for `café`.
+///
+/// # Errors
+/// When Git does not have all of it.
+fn history(root: &Path, from: &str, files: &str) -> Result<(Had, BTreeMap<String, String>), String> {
+    let log = ["log", "--full-history", "-m", "--root", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=", from, "--", files];
+    let log = git(root, &log)?;
+    let (mut had, mut texts) = (Had::new(), BTreeMap::new());
+    let mut parts = log.split('\0').map(|part| part.trim_start_matches('\n'));
+    while let Some(part) = parts.next() {
+        // `:<mode> <mode> <blob> <blob> <letter>`, before and after, and then the path.
+        if let Some(about) = part.strip_prefix(':') {
+            let blobs = about.split(' ').skip(2).take(2).filter(|blob| blob.bytes().any(|b| b != b'0'));
+            had.entry(parts.next().unwrap_or_default().to_lowercase()).or_default().extend(blobs.map(str::to_string));
+        }
+    }
+    for blob in had.values().flatten() {
+        let text = git(root, &["cat-file", "blob", blob]).map_err(|_| "this clone does not have every earlier file: `git fetch --refetch` from a full one".to_string())?;
+        texts.insert(blob.clone(), text.replace("\r\n", "\n"));
+    }
+    Ok((had, texts))
+}
+
 /// The entries that Git ever had with a good signature, on any side of a merge, and that are not among `here`, by file. Of this project:
 /// those of every directory that this chain ever was in, which is one that had an entry of it. And those of a directory that is no project
 /// any more, or the chain could be left behind and another begun.
@@ -391,31 +500,10 @@ fn gone(root: &Path, here: &BTreeSet<String>) -> Result<BTreeSet<String>, String
     if git(root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
         return Err("this clone has only the newest commits: `git fetch --unshallow`".to_string());
     }
-    // Every text that each file ever had, by its path in small letters. Each commit against each of its parents: without that, Git leaves
-    // out the side of a merge that lost. With `-z`, or it writes `caf\303\251` for `café`.
-    let ask = |files: &str| {
-        let log = ["log", "--full-history", "-m", "--root", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=", "HEAD", "--", files];
-        let log = git(root, &log)?;
-        let mut had: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut parts = log.split('\0').map(|part| part.trim_start_matches('\n'));
-        while let Some(part) = parts.next() {
-            // `:<mode> <mode> <blob> <blob> <letter>`, before and after, and then the path.
-            if let Some(about) = part.strip_prefix(':') {
-                let blobs = about.split(' ').skip(2).take(2).filter(|blob| blob.bytes().any(|b| b != b'0'));
-                had.entry(parts.next().unwrap_or_default().to_lowercase()).or_default().extend(blobs.map(str::to_string));
-            }
-        }
-        Ok::<_, String>(had)
-    };
-    let had = ask(&format!(":(top,glob,icase)**/{DIR}/*"))?;
+    let (had, texts) = history(root, "HEAD", &format!(":(top,glob,icase)**/{DIR}/*"))?;
     let directory = |file: &str| file.rsplit_once('/').map_or(String::new(), |(directory, _)| directory.to_string());
-    let mut own: BTreeSet<String> = ask(&format!(":(glob,icase){DIR}/*"))?.keys().map(|file| directory(file)).collect();
-    let mut texts: BTreeMap<&str, String> = BTreeMap::new();
-    for blob in had.values().flatten() {
-        let text = git(root, &["cat-file", "blob", blob]).map_err(|_| "this clone does not have every earlier file: `git fetch --refetch` from a full one".to_string())?;
-        texts.insert(blob, text.replace("\r\n", "\n"));
-    }
-    let of = |file: &str| had.get(file).into_iter().flatten().map(|blob| texts[blob.as_str()].as_str());
+    let mut own: BTreeSet<String> = history(root, "HEAD", &format!(":(glob,icase){DIR}/*"))?.0.keys().map(|file| directory(file)).collect();
+    let of = |file: &str| had.get(file).into_iter().flatten().map(|blob| texts[blob].as_str());
     let everybody: People = texts.values().filter_map(|text| Entry::parse(text).ok()).flat_map(|entry| entry.people).collect();
     // The signed entries of each directory.
     let mut signed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();

@@ -94,6 +94,7 @@ pub fn approval(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if is_reject && because.is_none() {
         return Err("say why: --because \"...\"".into());
     }
+    let mut knows = String::new();
     let what = if about == APPROVERS {
         let mut people = chain.people.clone();
         match (add, key, remove) {
@@ -112,6 +113,12 @@ pub fn approval(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         if people.is_empty() || is_reject {
             return Err("a list has at least one name in it, and is changed by the next list".into());
         }
+        if chain.ends().is_empty() {
+            // The same person begins each of their projects with the same words. Without this, two chains in one repository would be one.
+            let mut bytes = [0_u8; 16];
+            getrandom::getrandom(&mut bytes).map_err(|e| format!("no randomness to begin the chain with: {e}"))?;
+            lines.push(("begins", quoted(&sha256_hex(&bytes)[..32])));
+        }
         lines.push((APPROVERS, list(&people.iter().cloned().collect::<Vec<_>>())));
         format!("that {} may approve", names(&people).join(", "))
     } else {
@@ -123,7 +130,13 @@ pub fn approval(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             if !changed.trim().is_empty() {
                 return Err(format!("a release is of a source that others can have too: commit first\n{}", changed.trim_end()).into());
             }
-            lines.push(("source", list(&source(&root)?)));
+            let (now, stories) = (source(&root)?, super::list(&record.keys, "scope").into_iter().map(str::to_string).collect::<Vec<_>>());
+            let despite = if is_reject { Vec::new() } else { chain.rejected_before(&about, &stories, &now) };
+            lines.extend([("source", list(&now)), ("stories", list(&stories))]);
+            if !despite.is_empty() {
+                knows = format!("\nThe same work was rejected, and whoever signs this says that they know:\n  {}", despite.join("\n  "));
+                lines.push(("despite", list(&despite)));
+            }
         }
         let with: Vec<&str> = stories_of(&records, &about).into_iter().filter(|story| story.id != about).map(|story| story.id.as_str()).collect();
         let with = if with.is_empty() { String::new() } else { format!(" with {}", with.join(", ")) };
@@ -140,7 +153,7 @@ pub fn approval(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let file = format!("{DIR}/{about}-{}.toml", &sha256_hex(entry.as_bytes())[..12]);
     fs::create_dir_all(root.join(DIR)).and_then(|()| fs::write(root.join(&file), entry)).map_err(|e| format!("{file}: {e}"))?;
-    println!("{file} {} {what}. It counts once {by} has signed it:\n  {}\nThen commit it with its .sig.", if is_reject { "rejects" } else { "approves" }, how_to_sign(&file).trim_matches('`'));
+    println!("{file} {} {what}. It counts once {by} has signed it:\n  {}\nThen commit it with its .sig.{knows}", if is_reject { "rejects" } else { "approves" }, how_to_sign(&file).trim_matches('`'));
     Ok(())
 }
 

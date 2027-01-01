@@ -817,3 +817,128 @@ fn ship_looks_for_records_above_the_app() {
     let said = inner.scion(&args, &[]).1;
     assert!(said.contains("the records of this app (docs/sdlc) are in"), "{said}");
 }
+
+/// A released project: everything done, approved and committed.
+fn released() -> Home {
+    let home = approved();
+    home.story("done", "requirement = \"REQ-0001\"\n");
+    home.write(RELEASE, "version = \"1.0\"\nscope = [\"STORY-0001\"]\n");
+    home.commit();
+    home.approve("REL-0001", "owner");
+    home.commit();
+    home
+}
+
+/// What the gate has against the signatures. That no test ran here is another matter.
+fn unsigned(home: &Home) -> Vec<String> {
+    home.judge().release.unwrap().missing.into_iter().filter(|why| !why.contains("not executed here")).collect()
+}
+
+/// A rejection is of the release and not of one text or one source.
+#[test]
+fn a_rejection_holds_whatever_is_changed_afterwards() {
+    let home = released();
+    assert_eq!(unsigned(&home), Vec::<String>::new());
+    home.reject("REL-0001", "owner");
+    home.commit();
+    let holds = |home: &Home| unsigned(home).len() == 1 && unsigned(home)[0].contains("owner rejected it");
+    assert!(holds(&home), "{:?}", unsigned(&home));
+    home.write("src/more.rs", "// one comment\n");
+    home.commit();
+    assert!(holds(&home), "the source was changed: {:?}", unsigned(&home));
+    home.write(RELEASE, "version = \"1.0\"\nscope = [\"STORY-0001\"]\ntext = \"other words\"\n");
+    home.commit();
+    assert!(holds(&home), "the text was changed: {:?}", unsigned(&home));
+    home.approve("REL-0001", "owner");
+    home.commit();
+    assert_eq!(unsigned(&home), Vec::<String>::new());
+}
+
+/// The same work under another number is another release. Whoever approves it signs that they know of the rejection, whoever wrote the entry.
+#[test]
+fn rejected_work_under_another_number_is_approved_knowingly() {
+    let second = "docs/sdlc/releases/REL-0002.toml";
+    // By the same source, by the same story, and by neither.
+    for (change, is_same) in [("", true), ("source", true), ("both", false)] {
+        let home = released();
+        home.reject("REL-0001", "owner");
+        home.commit();
+        if !change.is_empty() {
+            home.write("src/more.rs", "// x\n");
+        }
+        let story = if change == "both" { "STORY-0002" } else { "STORY-0001" };
+        home.write("docs/sdlc/stories/STORY-0002.toml", &home.read(STORY));
+        home.write(second, &format!("version = \"1.1\"\nscope = [\"{story}\"]\n"));
+        home.commit();
+        let entry = home.draft(&["REL-0002"]).unwrap();
+        let text = home.read(&entry);
+        assert_eq!(text.contains("despite = [\"REL-0001 was rejected by owner: no ("), is_same, "{change}: {text}");
+        // Somebody writes it by hand, without the words, or with others.
+        let without: String = text.lines().filter(|line| !line.starts_with("despite")).map(|line| format!("{line}\n")).collect();
+        home.remove(&entry);
+        for (by_hand, counts) in [(without, !is_same), (text.replace("rejected by owner: no", "approved by owner: yes"), !is_same), (text, true)] {
+            let mine = "docs/sdlc/approvals/mine.toml";
+            home.write(mine, &by_hand);
+            home.sign(mine, "owner");
+            assert_eq!(unsigned(&home).iter().all(|why| !why.contains("approved without a word about this")), counts, "{change}: {by_hand}\n{:?}", unsigned(&home));
+        }
+    }
+    // A rejection that was taken back is none.
+    let home = released();
+    home.reject("REL-0001", "owner");
+    home.approve("REL-0001", "owner");
+    home.write(second, "version = \"1.1\"\nscope = [\"STORY-0001\"]\n");
+    home.commit();
+    assert!(!home.read(&home.draft(&["REL-0002"]).unwrap()).contains("despite"));
+}
+
+/// One person begins two projects of one repository, with the same key. Neither is asked for the entries of the other.
+#[test]
+fn two_projects_of_one_person_are_two_chains() {
+    let home = Home::new("");
+    let (one, two) = (project_in(&home, "one"), project_in(&home, "two"));
+    for project in [&one, &two] {
+        rejected(project);
+        project.approve("REQ-0001", "owner");
+        project.commit();
+    }
+    for project in [&one, &two] {
+        project.accepts();
+        assert!(matches!(project.judge().approvals, Line::Ran(_)), "{:?}", project.judge().approvals);
+    }
+}
+
+/// The commit before a rejection has the approval and does not know of the rejection. The clone does.
+#[test]
+fn a_rejection_on_another_branch_stops_the_release() {
+    let home = released();
+    home.git(&["branch", "build"]);
+    home.reject("REL-0001", "owner");
+    home.commit();
+    home.git(&["checkout", "--quiet", "build"]);
+    let why = unsigned(&home);
+    assert!(why.len() == 1 && why[0].contains("REL-0001 was rejected by owner: no") && why[0].contains("on `main`"), "{why:?}");
+    // Nobody is stopped by somebody who may not approve, nor by what was taken back.
+    home.git(&["checkout", "--quiet", "main"]);
+    home.approve("REL-0001", "owner");
+    home.commit();
+    home.git(&["checkout", "--quiet", "build"]);
+    assert_eq!(unsigned(&home), Vec::<String>::new());
+    home.git(&["checkout", "--quiet", "-b", "mallory"]);
+    let entry = home.draft(&["REL-0001", "--reject", "--because", "mine"]).unwrap();
+    home.sign(&entry, "mallory");
+    home.commit();
+    home.git(&["checkout", "--quiet", "build"]);
+    assert_eq!(unsigned(&home), Vec::<String>::new());
+    // A release of the same number in another project of the repository is another one.
+    home.git(&["checkout", "--quiet", "-b", "other"]);
+    let other = project_in(&home, "other");
+    rejected(&other);
+    other.story("done", "requirement = \"REQ-0001\"\n");
+    other.write(RELEASE, "version = \"1.0\"\nscope = [\"STORY-0001\"]\n");
+    other.commit();
+    other.reject("REL-0001", "owner");
+    other.commit();
+    home.git(&["checkout", "--quiet", "--force", "build"]);
+    assert_eq!(unsigned(&home), Vec::<String>::new());
+}
