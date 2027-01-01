@@ -53,8 +53,9 @@ impl LifecycleEvent {
 /// Read [`crate::Runtime::launch_reason`] while the app is built, and register
 /// [`crate::Runtime::on_launch`] for what opens it later. The link of a [`Self::Link`] or a
 /// [`Self::Notification`] also goes to the router by itself, through the same gate as any deep link.
-/// Everything in here comes from outside the app: treat it as input, not as an instruction.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Everything in here comes from outside the app: treat it as input, not as an instruction. `{:?}` has no address and no
+/// payload, which are the user's: this ends up in logs.
+#[derive(Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum LaunchReason {
@@ -84,6 +85,24 @@ pub enum LaunchReason {
     },
     /// The system brought a screen back that it had taken away to free memory.
     Restored,
+}
+
+impl std::fmt::Debug for LaunchReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hidden = |text: &str| format!("[{} bytes]", text.len());
+        match self {
+            Self::User => f.write_str("User"),
+            Self::Restored => f.write_str("Restored"),
+            Self::Link { url } => write!(f, "Link {{ url: {} }}", hidden(url)),
+            Self::Notification { id, action, link, payload_json } => write!(
+                f,
+                "Notification {{ id: {id:?}, action: {action:?}, link: {}, payload_json: {} }}",
+                link.as_deref().map_or_else(|| "None".to_owned(), hidden),
+                hidden(payload_json)
+            ),
+            Self::BackgroundTask { identifier } => write!(f, "BackgroundTask {{ identifier: {identifier:?} }}"),
+        }
+    }
 }
 
 impl LaunchReason {

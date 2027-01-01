@@ -127,7 +127,7 @@ fn what_is_said_before_the_app_is_up_never_takes_the_place_of_who_is_kept() {
     assert_eq!(run("/ben").0, who("", "", "ben"));
     let (whose, heard, _, log) = run("mia/");
     assert_eq!((whose.as_str(), heard.as_str()), (who("", "", "").as_str(), "[]"), "Mia's pushes do not come back to Ben's phone");
-    assert!(log.contains("nobody is signed in until") && !log.contains("ben"), "{log}");
+    assert!(log.contains("Nobody is signed in until") && !log.contains("ben"), "{log}");
 
     // Mia left an answer that no handler has finished, and nobody called `signed_out()`. It is not Ben's to send.
     run("/mia");
@@ -141,5 +141,46 @@ fn what_is_said_before_the_app_is_up_never_takes_the_place_of_who_is_kept() {
     types("Mia's own");
     let (_, heard, cleared, _) = run("/mia");
     assert!(heard.contains("Mia's own") && cleared == "false", "{heard}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A name said before the app is up signs the last person out where there is no screen yet. What a screen names cannot go
+/// there. The log says so, and the next `signed_in` while the app runs makes up for it.
+#[test]
+fn what_a_screen_named_goes_when_the_app_says_who_it_is_while_it_runs() {
+    if std::env::var_os("WHOSE_DRAFT").is_none() {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "what_a_screen_named_goes_when_the_app_says_who_it_is_while_it_runs", "--nocapture"])
+            .env("WHOSE_DRAFT", "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{}{log}", String::from_utf8_lossy(&out.stdout));
+        assert!(log.contains("NOT EVERYTHING OF THEIRS IS CLEARED") && !log.contains("mia"), "{log}");
+        assert!(log.contains("push::person() was asked before the app was up"), "{log}");
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("scion-whose-draft-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("push")).unwrap();
+    std::fs::write(folder.join("push/who"), "mia").unwrap();
+    let draft = folder.join("draft.txt");
+    std::fs::write(&draft, "Mia's letter").unwrap();
+
+    assert_eq!(push::person(), None, "where the name is kept is not known yet");
+    push::signed_in("ben").unwrap();
+    push::keep_in(folder.join("push"));
+    push::install(Phone);
+    let mut app = scion_core::Runtime::new();
+    let file = draft.clone();
+    app.build(move |cx| {
+        let file = file.clone();
+        cx.forgets("the draft", move || Ok(std::fs::remove_file(&file)?));
+    });
+    assert!(draft.exists(), "there was no screen to ask");
+    let before = push::signed_in("ben").unwrap().expect("the app has to hear that there was somebody");
+    assert!(before.left.iter().all(|part| part.what != "the screens" && part.what != "the draft"), "{before:?}");
+    assert!(!draft.exists(), "Mia's draft is not there for Ben");
+    assert_eq!((push::signed_in("ben").unwrap(), push::person().as_deref()), (None, Some("ben")), "once is enough");
     std::fs::remove_dir_all(folder).unwrap();
 }

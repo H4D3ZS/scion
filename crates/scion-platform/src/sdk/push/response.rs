@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::kept;
 
@@ -180,7 +180,9 @@ pub fn run_response(mut response: Response, done: impl FnOnce() + Send + 'static
         return done();
     };
     kept::begins(&response.key);
-    run(Duration::from_millis(HANDLER_MS), (), Arc::default(), move || handle(&handler, response), move |()| done());
+    let limit = Duration::from_millis(HANDLER_MS);
+    let until = Instant::now() + limit;
+    run(limit, (), Arc::default(), move || handle(&handler, response), move |()| after_the_old_ones(until, done));
 }
 
 /// Not over if the handler panics: then it is given again.
@@ -193,6 +195,36 @@ fn handle(handler: &super::Handler<Response>, response: Response) {
 /// How many calls of [`run_again`] are at work, and what tells the others of an end.
 static AGAIN: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
+/// One that is at work, from before its thread begins: whoever comes next has to see it.
+struct AtWork;
+
+impl AtWork {
+    fn begin() -> Self {
+        *AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        *AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        AGAIN.1.notify_all();
+    }
+}
+
+/// Calls `done` once no old answer is being given again, or at `until`. The event that woke the app is over, and with it the
+/// time that the system gives: an old answer that began in the same process would stand still in the middle.
+fn after_the_old_ones(until: Instant, done: impl FnOnce() + Send + 'static) {
+    let (count, changed) = &AGAIN;
+    let mut at_work = count.lock().unwrap_or_else(PoisonError::into_inner);
+    while *at_work > 0 {
+        let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
+        at_work = changed.wait_timeout(at_work, left).unwrap_or_else(PoisonError::into_inner).0;
+    }
+    drop(at_work);
+    done();
+}
+
 /// Host only: gives the answers that an earlier process did not finish to the app's handler, one after the other, and says
 /// once when it has seen them all or a minute has gone by, less what Android wants for itself.
 ///
@@ -201,17 +233,16 @@ static AGAIN: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 #[doc(hidden)]
 pub fn run_again(done: impl FnOnce() + Send + 'static) {
     let Some(handler) = super::response_handler() else { return done() };
+    let at_work = AtWork::begin();
     let again = move || {
-        *AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         while let Some(response) = kept::next() {
             // One that panics must not cost the others.
             scion_core::crash::guard_mut("a push handler", || (), || handle(&handler, response));
         }
-        let mut at_work = AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *at_work -= 1;
-        AGAIN.1.notify_all();
-        while *at_work > 0 {
-            at_work = AGAIN.1.wait(at_work).unwrap_or_else(PoisonError::into_inner);
+        drop(at_work);
+        let mut others = AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while *others > 0 {
+            others = AGAIN.1.wait(others).unwrap_or_else(PoisonError::into_inner);
         }
     };
     run(Duration::from_secs(50), (), Arc::default(), again, move |()| done());
@@ -232,7 +263,8 @@ fn run_background_within(limit: Duration, payload_json: String, done: impl FnOnc
     };
     let expired = Arc::new(AtomicBool::new(false));
     let push = BackgroundPush { payload_json, expired: Arc::clone(&expired) };
-    run(limit, Fetched::Failed, expired, move || handler(push), done);
+    let until = Instant::now() + limit;
+    run(limit, Fetched::Failed, expired, move || handler(push), move |fetched| after_the_old_ones(until, move || done(fetched)));
 }
 
 /// How long something waits for a handler that is not there yet.
@@ -261,7 +293,7 @@ impl<T> Inbox<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdk::push::{self, tests::GUARD};
+    use crate::sdk::push::{self, tests::{LONG, guard}};
 
     #[test]
     fn what_waited_is_the_newest_and_does_not_wait_for_ever() {
@@ -277,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_silent_push_is_answered_once_also_when_the_handler_panics_or_is_late() {
-        let _guard = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = guard();
         let answers = |limit: u64| {
             let (tell, told) = mpsc::channel();
             run_background_within(Duration::from_millis(limit), "{}".to_owned(), move |end| tell.send(end).unwrap());
@@ -302,7 +334,7 @@ mod tests {
             Fetched::New
         });
         assert_eq!(answers(20), [Fetched::Failed], "too late to count");
-        seen.recv().unwrap();
+        seen.recv_timeout(LONG).unwrap();
         push::reset();
     }
 
@@ -327,7 +359,7 @@ mod tests {
 
     #[test]
     fn an_answer_is_on_disk_until_the_handler_has_returned_and_is_given_again_if_it_has_not() {
-        let _guard = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = guard();
         push::reset();
         let folder = std::env::temp_dir().join(format!("scion-answers-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -406,7 +438,7 @@ mod tests {
     /// and froze it in the middle of the handler.
     #[test]
     fn who_asks_second_waits_for_the_answer_that_is_being_given_again() {
-        let _guard = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = guard();
         let folder = std::env::temp_dir().join(format!("scion-again-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         push::reset();
@@ -436,8 +468,14 @@ mod tests {
         let (done, is_done) = mpsc::channel();
         run_again(move || done.send(()).unwrap());
         assert!(is_done.recv_timeout(Duration::from_millis(300)).is_err(), "the system must wait while the handler is at work");
+        // Another event comes meanwhile, and its own handler is quick. Its end is the end of the time for the old answer too.
+        push::on_background_push(|_| Fetched::New);
+        let (tell, told) = mpsc::channel();
+        run_background("{}".to_owned(), move |fetched| tell.send(fetched).unwrap());
+        assert!(told.recv_timeout(Duration::from_millis(300)).is_err(), "nor does a silent push end the time of the old one");
         go_on.send(()).unwrap();
         is_done.recv_timeout(Duration::from_secs(20)).expect("and hears of the end");
+        assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(Fetched::New), "with its own answer");
         push::reset();
         kept::another_process(None);
         let _ = std::fs::remove_dir_all(folder);

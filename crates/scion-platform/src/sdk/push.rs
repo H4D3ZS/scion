@@ -753,12 +753,11 @@ pub fn unregister() -> Answer<()> {
     let (done, answer) = Answer::open();
     match (remote, provider) {
         (Some(remote), _) => {
-            kept::owe_unregister(true);
-            let which = kept::registration();
+            let which = kept::unregisters();
             let again = Arc::clone(&remote);
             remote.stop(done.and_if_passed(move || {
-                if !kept::is_unregistered(which) {
-                    // Somebody has registered since, and the service may have ended that one with the other.
+                if !kept::is_unregistered(which) && kept::is_wanted() {
+                    // Somebody has registered since and is still here, and the service may have ended that one with the other.
                     let _ = again.start();
                 }
             }));
@@ -830,7 +829,6 @@ pub fn register() -> Result<(), PlatformError> {
     let (remote, provider) = with_registry(|r| (r.remote.clone(), r.provider.clone()));
     match (remote, provider) {
         (Some(remote), _) => {
-            kept::owe_unregister(false);
             kept::registers();
             remote.start()
         }
@@ -903,7 +901,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex as StdMutex};
 
-    pub(super) static GUARD: StdMutex<()> = StdMutex::new(());
+    static GUARD: StdMutex<()> = StdMutex::new(());
 
     #[test]
     fn apns_token_hex_is_lowercase_and_zero_padded() {
@@ -917,7 +915,7 @@ mod tests {
 
     #[test]
     fn register_without_backend_is_unavailable() {
-        let _g = GUARD.lock().unwrap();
+        let _g = guard();
         with_registry(|r| r.provider = None);
         assert!(matches!(register(), Err(PlatformError::Unavailable(_))));
         assert_eq!(permission_status(), PermissionStatus::NotDetermined);
@@ -925,7 +923,7 @@ mod tests {
 
     #[test]
     fn token_and_tap_callbacks_fire_and_persist() {
-        let _g = GUARD.lock().unwrap();
+        let _g = guard();
         let tokens = Arc::new(StdMutex::new(Vec::new()));
         let t2 = Arc::clone(&tokens);
         on_token(move |t| t2.lock().unwrap().push(t.token));
@@ -948,11 +946,16 @@ mod tests {
         });
     }
 
-    fn guard() -> std::sync::MutexGuard<'static, ()> {
+    /// One test at a time, and each as a new process finds it: what a failed one left must not make the next ones fail or wait.
+    pub(super) fn guard() -> std::sync::MutexGuard<'static, ()> {
         let guard = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
         reset();
+        kept::another_process(None);
         guard
     }
+
+    /// No test waits for ever: it would hold up whoever runs it.
+    pub(super) const LONG: std::time::Duration = std::time::Duration::from_secs(30);
 
     /// A phone that says what it is told to.
     #[derive(Default)]
@@ -1100,10 +1103,10 @@ mod tests {
         let done = tell.clone();
         let answered = Response { key: "k-1".into(), given_before: false, id: "chat-1".into(), action: Action::Button("answer".into()), text: Some("On my way".into()), link: None, payload_json: "{}".into() };
         run_response(answered.clone(), move || done.send(None).unwrap());
-        assert_eq!(told.recv().unwrap(), None, "the system is not kept waiting");
+        assert_eq!(told.recv_timeout(LONG).unwrap(), None, "the system is not kept waiting");
         let tell = StdMutex::new(tell);
         on_response(move |response| tell.lock().unwrap().send(Some(response)).unwrap());
-        assert_eq!(told.recv().unwrap(), Some(answered));
+        assert_eq!(told.recv_timeout(LONG).unwrap(), Some(answered));
         reset();
     }
 
@@ -1158,7 +1161,16 @@ mod tests {
             payload_json: r#"{"a":"secret"}"#.into(),
             given_before: false,
         };
-        let shown = format!("{message:?} {response:?}");
+        let mut note = Notification::new("chat", "secret", "secret").link("app://secret");
+        note.data.insert("a".into(), "secret".into());
+        let opened = scion_core::LaunchReason::Notification {
+            id: "chat".into(),
+            action: None,
+            link: Some("app://secret".into()),
+            payload_json: r#"{"a":"secret"}"#.into(),
+        };
+        let link = scion_core::LaunchReason::Link { url: "app://secret".into() };
+        let shown = format!("{message:?} {response:?} {note:?} {opened:?} {link:?}");
         assert!(!shown.contains("secret") && shown.contains("chat") && shown.contains("bytes"), "{shown}");
     }
 
@@ -1212,8 +1224,17 @@ mod tests {
         assert_eq!(slow.starts.load(Ordering::SeqCst), 3, "the service may have ended Ben's with it, so it is asked again");
         assert!(matches!(forget_token(), Err(Failure::Inconclusive(_))), "and his sign-out ends his");
         assert_eq!(slow.stops.lock().unwrap().len(), 1);
+        // Clara registers and leaves, too, before Ben's has ended. Nobody is here who wants to be reached again.
+        register().unwrap();
+        let _claras = unregister();
+        slow.stops.lock().unwrap().remove(0).finish(Ok(()));
+        assert_eq!(slow.starts.load(Ordering::SeqCst), 4, "everybody has signed out, and the phone registers by itself");
+        assert!(kept::is_registered(), "hers has not ended");
+        slow.stops.lock().unwrap().remove(0).finish(Ok(()));
+        assert!(!kept::is_registered());
 
         install_remote(Endless);
+        register().unwrap();
         assert!(matches!(unregister().wait(), Err(Failure::Unsupported(why)) if why.contains("endless") && why.contains("token")));
         assert!(matches!(forget_token(), Err(Failure::Unsupported(_))), "a sign-out says so");
         reset();
@@ -1291,9 +1312,9 @@ mod tests {
             };
             let done = tell.clone();
             run_response(answered, move || done.send(()).unwrap());
-            told.recv().unwrap();
+            told.recv_timeout(LONG).unwrap();
             run_background(payload.into(), move |_| tell.send(()).unwrap());
-            told.recv().unwrap();
+            told.recv_timeout(LONG).unwrap();
             let mut heard = std::mem::take(&mut *heard.lock().unwrap());
             heard.sort_unstable();
             (shown, heard)

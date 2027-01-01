@@ -18,10 +18,15 @@ struct State {
     said: Option<String>,
     /// Whether the host has: from then on the name on disk is the one that counts.
     is_settled: bool,
+    /// Whether the last person was cleared away before there was a screen: what the app names with `cx.forgets` is still there.
+    owes: bool,
     hear: Option<Hear>,
 }
 
-const UNSETTLED: State = State { said: None, is_settled: false, hear: None };
+const UNSETTLED: State = State { said: None, is_settled: false, owes: false, hear: None };
+
+/// The part that [`signed_out`] names where there is no app on the thread to start over.
+const SCREENS: &str = "the screens";
 
 static STATE: Mutex<State> = Mutex::new(UNSETTLED);
 
@@ -41,8 +46,14 @@ fn who() -> Option<String> {
 
 /// Who pushes are for, by the name that [`signed_in`] was given: empty after a sign-out, and `None` when nobody was ever
 /// named. It is kept over the end of the app.
+///
+/// **Not in `on_launch`**, which runs before it is known where the name is kept: there it is `None` for everybody, and the log
+/// says so. Ask in a handler, or while the app is built.
 #[must_use]
 pub fn person() -> Option<String> {
+    if !with_state(|state| state.is_settled) {
+        eprintln!("[scion] push::person() was asked before the app was up: it cannot know yet who is signed in, and says `None`");
+    }
     who()
 }
 
@@ -53,11 +64,25 @@ pub fn person() -> Option<String> {
 /// calls this gets every push. [`signed_out`] forgets the name, and then every named push is for somebody else.
 ///
 /// The answer is `None` as it should be. `Some` is that **somebody else was still signed in**: the app has forgotten
-/// [`signed_out`] on the way, so it was done here, the app starts over, and this is what it could not clear.
+/// [`signed_out`] on the way, so it was done here, the app starts over, and this is what it could not clear. Look at it:
+///
+/// ```no_run
+/// # use scion_platform::sdk::push;
+/// # fn say(_: String) {}
+/// # fn sign_in() -> Result<(), scion_core::Failure> {
+/// if let Some(before) = push::signed_in("user-7")? {
+///     for left in before.left {
+///         say(format!("{} of the last person is still here: {}", left.what, left.why.message()));
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// **Not in `on_launch`.** What runs there runs before the app knows who uses it, so a call there never takes the place of a
-/// name that is kept. If it says another one, what the kept one left is cleared, and nobody is signed in until the app
-/// says it while it runs. A sign-out is not undone there either.
+/// name that is kept. If it says another one, **the kept one is signed out, at each such start**. What a screen names with
+/// `cx.forgets` cannot be cleared there, because there is no screen: it is when the app next calls this while it runs, and
+/// until then it is still on the phone. Nobody is signed in meanwhile. A sign-out is not undone there either.
 ///
 /// # Errors
 /// When the name could not be written down. Nothing has changed then, but for what was cleared.
@@ -71,7 +96,12 @@ pub fn signed_in(name: &str) -> Result<Option<SignedOut>, Failure> {
         return Ok(None);
     }
     let before = who();
-    let cleared = before.as_ref().is_some_and(|before| !before.is_empty() && before != name).then(signed_out);
+    let is_other = before.as_ref().is_some_and(|before| !before.is_empty() && before != name);
+    let cleared = (is_other || with_state(|state| state.owes)).then(signed_out);
+    if let Some(cleared) = &cleared {
+        let has_screens = cleared.left.iter().all(|part| part.what != SCREENS);
+        with_state(|state| state.owes = !has_screens);
+    }
     if before.as_deref() != Some(name) {
         say(name)?;
     }
@@ -105,12 +135,15 @@ pub(super) fn settle() {
              count. Call it after a sign-in"
         ),
         Some(_) => {
-            // No name in the log. There is no app yet that could start over, so that one is not left.
-            let left = signed_out().left.into_iter().filter(|part| part.what != "the screens");
-            let left: Vec<_> = left.map(|part| format!("; {} is still there: {}", part.what, part.why.message())).collect();
+            let left = signed_out().left;
+            with_state(|state| state.owes = true);
+            let left: Vec<_> =
+                left.iter().filter(|part| part.what != SCREENS).map(|part| format!("; {}: {}", part.what, part.why.message())).collect();
+            // No name in the log.
             eprintln!(
-                "[scion] push::signed_in was called before the app was up, for somebody else than who was signed in here. What \
-                 that one left is cleared, and nobody is signed in until the app says it while it runs{}",
+                "[scion] push::signed_in was called before the app was up, for somebody else than who was signed in here. That \
+                 one is signed out, and NOT EVERYTHING OF THEIRS IS CLEARED: what the app names with `cx.forgets` is still on \
+                 this phone until push::signed_in is called while the app runs. Nobody is signed in until then{}",
                 left.concat()
             );
         }

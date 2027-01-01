@@ -249,24 +249,36 @@ fn is_marked(name: &str) -> Option<bool> {
     with_kept(|folder, _| folder.map(|folder| folder.join(name).is_file()))
 }
 
-pub(super) fn owe_unregister(is_owed: bool) {
-    mark(OWED, is_owed);
-}
-
 pub(super) fn owes_unregister() -> bool {
     is_marked(OWED).unwrap_or(false)
 }
 
 /// Counts the registrations of this process, so that the late end of one is not taken for that of the next.
 static REGISTRATION: AtomicU64 = AtomicU64::new(0);
+/// The newest one that was asked to end.
+static ENDING: AtomicU64 = AtomicU64::new(u64::MAX);
 
 pub(super) fn registers() {
     REGISTRATION.fetch_add(1, Ordering::SeqCst);
+    mark(OWED, false);
     mark(REGISTERED, true);
 }
 
 pub(super) fn registration() -> u64 {
     REGISTRATION.load(Ordering::SeqCst)
+}
+
+/// The last registration is asked to end. Returns which it is.
+pub(super) fn unregisters() -> u64 {
+    let which = registration();
+    ENDING.store(which, Ordering::SeqCst);
+    mark(OWED, true);
+    which
+}
+
+/// Whether somebody wants to be reached: there is a registration that nobody has asked to end.
+pub(super) fn is_wanted() -> bool {
+    ENDING.load(Ordering::SeqCst) != registration()
 }
 
 /// The registration `which` has ended. `false` when there is a newer one, which has not.

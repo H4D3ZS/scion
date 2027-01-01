@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use scion_core::Failure;
 use serde_json::{Map, Value, json};
 
+use super::response::Hidden;
 use super::{LINK_KEY, LocalNotification};
 
 /// The channel a notification goes to on Android when it names none.
@@ -20,7 +21,7 @@ pub const DEFAULT_CHANNEL: &str = "scion_default";
 ///     .level(Level::TimeSensitive);
 /// assert!(reminder.check().is_ok());
 /// ```
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Notification {
     /// Names it: a second one with the same name takes the place of the first.
     pub id: String,
@@ -50,6 +51,20 @@ pub struct Notification {
     pub channel: Option<String>,
     /// What the app gets back with a tap, beside the link.
     pub data: Map<String, Value>,
+}
+
+/// Without its words and what it carries, which are the user's: this ends up in logs.
+impl std::fmt::Debug for Notification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notification")
+            .field("id", &self.id)
+            .field("title", &Hidden(self.title.len()))
+            .field("body", &Hidden(self.body.len()))
+            .field("trigger", &self.trigger)
+            .field("category", &self.category)
+            .field("channel", &self.channel)
+            .finish_non_exhaustive()
+    }
 }
 
 /// When a notification comes. The phone keeps the time, also while the app is closed.
