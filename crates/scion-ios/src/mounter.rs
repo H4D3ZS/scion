@@ -1120,6 +1120,7 @@ impl IosMounter {
             MutationOp::SetFrame { id, .. } => Some(*id),
             _ => None,
         }));
+        let leaving = scion_core::exit::leaving(ops, |id| self.exit_registry.contains_key(&id));
         for op in ops {
             // What a callback that comes back in during this op will be reported against.
             scion_core::ingress::set_applying(op.name());
@@ -1140,6 +1141,7 @@ impl IosMounter {
                 } => {
                     self.attach_child(*parent, *child, *index);
                 }
+                MutationOp::DetachChild { parent, child } if leaving.contains(child) => self.frames.detach(*parent, *child),
                 MutationOp::DetachChild { parent, child } => {
                     self.detach_child(*parent, *child);
                 }

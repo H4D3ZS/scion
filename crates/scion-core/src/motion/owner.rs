@@ -290,12 +290,16 @@ impl MotionEngine {
     /// moves the view any more except to finish what it was doing. Under reduced motion it stays in its place
     /// and fades out there, also when the preset has no fade.
     pub fn exit(&mut self, node: NodeId, preset: &Preset, size: (f32, f32)) {
-        let opacity = self.declared(node).opacity;
+        self.exit_from(GhostId(node), preset, size, self.declared(node).opacity);
+    }
+
+    /// [`Self::exit`] for a host that knows itself how much of the view was seen. Under reduced motion it fades where it is.
+    pub fn exit_from(&mut self, ghost: GhostId, preset: &Preset, size: (f32, f32), opacity: f32) {
         let mut plan = preset.resolve(size.0, size.1).with_opacity(opacity);
         if self.reduce_motion_active() {
             plan = plan.in_place(opacity);
         }
-        self.start_exits(GhostId(node), &plan);
+        self.start_exits(ghost, &plan);
     }
 
     /// Starts the exit tracks of `plan` for `ghost` from what is on screen, moving or not.

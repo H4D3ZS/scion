@@ -9,8 +9,8 @@ use std::time::Instant;
 use objc2::rc::Retained;
 use objc2_ui_kit::{NSObjectUIAccessibilityAction, UIControl, UIControlEvents, UIImageView, UIView, UIViewContentMode};
 use scion_core::{
-    ContentMode, Dimension, ImageSource, Insets, LayoutStyle, MotionRequest, NodeId, Signal, SpringConfig, Transform,
-    UiContext, ZoomMotionConfig, request_motion,
+    ContainerKind, ContentMode, Dimension, ImageSource, Insets, LayoutStyle, MotionRequest, NodeId, Signal, SpringConfig, Transform,
+    Preset, UiContext, ZoomMotionConfig, request_motion,
 };
 
 use super::pressed::later;
@@ -25,6 +25,8 @@ thread_local! {
     static MOVED: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
     /// How often the picture was looked at while its card was closing.
     static CLOSING: Cell<u32> = const { Cell::new(0) };
+    /// How often the card that leaves was seen half gone.
+    static FADING: Cell<u32> = const { Cell::new(0) };
     /// What the clock of the app said when the button was pressed last, and when that was.
     static PRESSED: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     static NODES: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
@@ -55,6 +57,20 @@ fn piece(cx: &mut UiContext<'_>, name: &'static str, column: f32, inside: impl F
         .id();
     request_motion(MotionRequest::LayoutTransition { node: id, spring: SpringConfig::snappy() });
     NODES.with_borrow_mut(|nodes| nodes.push(id));
+}
+
+/// A card whose key leaves the list, and that fades on its way out.
+fn leaving(cx: &mut UiContext<'_>) {
+    let moved = MOVED.get().expect("the app was built");
+    cx.keyed(ContainerKind::VStack, move || if moved.get() { vec![] } else { vec![0u8] }, |cx, _| {
+        let card = cx.view(|_| {}).width(40.0).height(40.0).background(0x00FF_00FF).with_native_view(|view| {
+            if let Some(view) = view.downcast_mut::<Retained<UIView>>() {
+                VIEWS.with_borrow_mut(|views| views.push(("leaves", view.clone())));
+            }
+        });
+        request_motion(MotionRequest::Exit { node: card.id(), preset: Preset::FadeOut });
+        card
+    });
 }
 
 /// A card that closes from nearly a square to a strip, with a photograph over all of it.
@@ -114,6 +130,7 @@ pub fn run() -> ! {
                             });
                     });
                     closing(cx);
+                    leaving(cx);
                     cx.button("What time is it")
                         .width(50.0)
                         .height(50.0)
@@ -180,6 +197,10 @@ fn move_them() {
 /// The photograph is square, so in a place that is wider than high all of its width is to be seen, and never a closer part.
 fn on_its_way() {
     VIEWS.with_borrow(|views| {
+        let (_, card) = views.iter().find(|(name, _)| *name == "leaves").expect("it was mounted");
+        if card.superview().is_some() && (0.05..0.95).contains(&card.alpha()) {
+            FADING.set(FADING.get() + 1);
+        }
         let (_, view) = views.iter().find(|(name, _)| *name == "photograph").expect("it was mounted");
         let view = view.downcast_ref::<UIImageView>().expect("a picture");
         assert!(view.image().is_some(), "the photograph was decoded");
@@ -198,9 +219,14 @@ fn on_its_way() {
 
 fn look() {
     VIEWS.with_borrow(|views| {
-        assert_eq!(views.len(), 8, "every view was mounted");
+        assert_eq!(views.len(), 9, "every view was mounted");
         assert!(CLOSING.get() > 0, "nobody saw the card close");
+        assert!(FADING.get() > 0, "nobody saw the card leave");
         for (name, view) in views {
+            if *name == "leaves" {
+                assert!(view.superview().is_none(), "it is gone");
+                continue;
+            }
             let (shown, layer) = (view.transform(), view.layer().affineTransform());
             let rests = if *name == "declared" { [0.5, 0.5, 30.0, 0.0] } else { [1.0, 1.0, 0.0, 0.0] };
             for transform in [shown, layer] {

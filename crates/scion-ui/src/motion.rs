@@ -173,7 +173,7 @@ pub trait MotionModifiers<'a> {
     /// rebuilt node is recognized.
     #[track_caller]
     fn entering(self, preset: Preset) -> Self;
-    /// Registers `preset` to play when a rebuild leaves this node out.
+    /// Registers `preset` to play when this node goes: a rebuild leaves it out, or its key left a [`keyed`](UiContext::keyed) list.
     ///
     /// Rebuilt content is matched to what was there by position among siblings of the same kind,
     /// or by [`tag`](NodeBuilder::tag) when it has one. Give list items a distinct tag each:

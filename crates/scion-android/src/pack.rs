@@ -2117,6 +2117,7 @@ impl AndroidFramePacker {
     fn resolve(&mut self, ops: &[MutationOp]) -> Vec<MutationOp> {
         #[cfg(scion_hot)]
         self.hot.observe(ops);
+        let leaving = scion_core::exit::leaving(ops, |id| self.exits.contains_key(&id));
         let mut resolved = Vec::with_capacity(ops.len());
         for op in ops {
             match op {
@@ -2147,7 +2148,9 @@ impl AndroidFramePacker {
                 }
                 MutationOp::DetachChild { parent, child } => {
                     self.resolver.detach(*parent, *child);
-                    resolved.push(op.clone());
+                    if !leaving.contains(child) {
+                        resolved.push(op.clone());
+                    }
                 }
                 MutationOp::DestroyView { id } => {
                     self.requests.retain(|(request, _)| request != id);
@@ -2976,8 +2979,10 @@ mod engine_motion_tests {
         );
         packer.register_exit(id, Preset::FadeOut);
 
-        let batch = packer.pack_frame(&[MutationOp::DestroyView { id }]);
+        // As the runtime sends it: out of its parent first.
+        let batch = packer.pack_frame(&[MutationOp::DetachChild { parent: node(1), child: id }, MutationOp::DestroyView { id }]);
         let ops = unpack_batch(&batch).expect("decodes");
+        assert!(!ops.iter().any(|op| matches!(op, MutationOp::DetachChild { .. })), "nobody sees a view that is nowhere");
         assert!(
             !ops.iter().any(|op| matches!(op, MutationOp::DestroyView { .. })),
             "the view must survive the frame so the exit has something to animate"
@@ -2999,6 +3004,18 @@ mod engine_motion_tests {
             1.0,
             "a recycled id must not inherit the opacity"
         );
+    }
+
+    /// Java has the words for a screen reader, and whether a view turns or hears a double tap.
+    #[test]
+    fn a_zoom_that_is_set_up_otherwise_is_bound_again() {
+        let (mut packer, config) = (AndroidFramePacker::new(), scion_core::ZoomMotionConfig::new());
+        packer.register_zoom_motion(node(3), config.clone());
+        assert_eq!(packer.take_pending_gesture_binds().len(), 1);
+        packer.register_zoom_motion(node(3), config.clone());
+        assert!(packer.take_pending_gesture_binds().is_empty(), "nothing is new");
+        packer.register_zoom_motion(node(3), config.actions("Näher", "Zurück"));
+        assert_eq!(packer.take_pending_gesture_binds().len(), 1, "other words");
     }
 
     #[test]

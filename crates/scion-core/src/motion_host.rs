@@ -230,6 +230,7 @@ impl MotionHost {
     pub fn observe(&mut self, ops: &mut Vec<MutationOp>) -> Vec<GhostId> {
         self.engine.reconcile(ops);
         let mut ghosts = Vec::new();
+        let leaving = crate::exit::leaving(ops, |id| self.exits.contains_key(&id));
         // Where the nodes these ops move were.
         let mut before: NodeMap<Rect> = NodeMap::default();
         ops.retain(|op| match op {
@@ -257,7 +258,7 @@ impl MotionHost {
                 if self.parents.get(child) == Some(parent) {
                     self.parents.remove(child);
                 }
-                true
+                !leaving.contains(child)
             }
             MutationOp::DestroyView { id } => {
                 let exit = self.exits.remove(id);

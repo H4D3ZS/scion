@@ -536,20 +536,7 @@ fn drain_motion_requests(state: &mut AndroidAppState) {
     for (ghost, preset, (w, h), opacity) in state.packer.take_pending_ghost_exits() {
         #[cfg(feature = "motion-acceptance")]
         probe::ghost_started(ghost);
-        let plan = preset.resolve(w, h).with_opacity(opacity);
-        // As when its whole tree is replaced: it fades where it is, so that something says that it went.
-        let plan = if state.motion_engine.reduce_motion_active() { plan.in_place(opacity) } else { plan };
-        for track in &plan.tracks {
-            state.motion_engine.start_exit(
-                ghost,
-                track.channel,
-                track.from,
-                0.0,
-                track.to,
-                plan.driver.clone(),
-                plan.priority,
-            );
-        }
+        state.motion_engine.exit_from(ghost, &preset, (w, h), opacity);
     }
 
     // FLIP: spring every inverted channel back to identity.

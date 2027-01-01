@@ -297,6 +297,14 @@ impl ExitPool {
     }
 }
 
+/// The views among `ops` whose node is gone and that play an exit. The runtime takes each of them out of its parent first, and a
+/// host has to leave that out: a view that is nowhere cannot be seen to leave.
+#[must_use]
+pub fn leaving(ops: &[MutationOp], has_exit: impl Fn(NodeId) -> bool) -> Vec<NodeId> {
+    let gone = |op: &MutationOp| if let MutationOp::DestroyView { id } = op { Some(*id) } else { None };
+    ops.iter().filter_map(gone).filter(|id| has_exit(*id)).collect()
+}
+
 /// Pairs each old node with the new node that is the same content.
 ///
 /// Children of a paired parent pair in order among those that look alike: same kind, same tag, and

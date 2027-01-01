@@ -2,7 +2,7 @@
 //! so that what a finger did can be read off the screen as well as seen.
 
 use scion::prelude::*;
-use scion::scion_core::{ImageSource, SpringConfig, ZoomMotionConfig};
+use scion::scion_core::{ContainerKind, ImageSource, PanEvent, PanMotionAxis, PanMotionConfig, Preset, SpringConfig, ZoomMotionConfig};
 use scion::scion_ui::gestures::{ReorderableList, move_onto, zoomable_image};
 use scion::scion_ui::hero::{self, Heroic};
 use scion::scion_ui::motion::{MotionModifiers, animated_counter};
@@ -22,12 +22,14 @@ pub enum Page {
     Rows,
     /// Cards that open into pages, and pages that a finger takes back into them.
     Cards,
+    /// A card that is flicked, and one that leaves.
+    Hand,
     Place(usize),
 }
 
 impl Page {
-    const ALL: [Self; 8] =
-        [Self::All, Self::Zoom, Self::Reorder, Self::Grow, Self::Counter, Self::Rows, Self::Cards, Self::Place(0)];
+    const ALL: [Self; 9] =
+        [Self::All, Self::Zoom, Self::Reorder, Self::Grow, Self::Counter, Self::Rows, Self::Cards, Self::Hand, Self::Place(0)];
 }
 
 impl Route for Page {
@@ -67,13 +69,14 @@ fn screen(cx: &mut UiContext<'_>, router: Router<Page>, page: &Page) {
         Page::Counter => page_of(cx, theme, counter),
         Page::Rows => page_of(cx, theme, rows),
         Page::Cards => cards(cx, router, theme),
+        Page::Hand => page_of(cx, theme, hand),
         Page::Place(place) => place_page(cx, router, *place, theme),
     }
 }
 
 fn all(cx: &mut UiContext<'_>, router: Router<Page>, theme: Theme) {
     PageScaffold::new(theme).mount(cx, move |cx| {
-        for page in &Page::ALL[1..7] {
+        for page in &Page::ALL[1..8] {
             let page = page.clone();
             button(cx, &page.route_id(), ButtonVariant::Secondary, theme).on_tap(move || router.push(page.clone()));
         }
@@ -84,11 +87,36 @@ fn page_of(cx: &mut UiContext<'_>, theme: Theme, content: fn(&mut UiContext<'_>,
     PageScaffold::new(theme).mount(cx, |cx| content(cx, theme));
 }
 
+/// A card that says how fast the finger was that let go of it, and one that is taken out of the tree.
+fn hand(cx: &mut UiContext<'_>, theme: Theme) {
+    let (told, shown) = (cx.create_signal(String::from("Not flicked")), cx.create_signal(true));
+    cx.reactive_text(move || told.get()).text_style(TextStyle::label(theme));
+    cx.view(|_| {})
+        .width(160.0)
+        .height(100.0)
+        .corner_radius(theme.radius_card)
+        .background(theme.accent)
+        .a11y_label("The card to flick")
+        .on_pan_motion(PanMotionConfig::new(PanMotionAxis::X).snap_x(vec![0.0]))
+        .on_pan(move |event| {
+            if let PanEvent::Ended { vx, .. } = event {
+                told.set(format!("Flicked at {vx:.0}"));
+            }
+        });
+    button(cx, "Take it away", ButtonVariant::Secondary, theme).on_tap(move || shown.update(|shown| *shown = !*shown));
+    cx.keyed(ContainerKind::VStack, move || if shown.get() { vec![0u8] } else { vec![] }, move |cx, _| {
+        cx.view(|_| {}).width(160.0).height(100.0).corner_radius(theme.radius_card).background(0xD92D_20FF).exiting(Preset::FadeOutDown(40.0))
+    });
+}
+
 fn zoom(cx: &mut UiContext<'_>, theme: Theme) {
+    // In the dark there is no double tap, so two quick ones are two taps: the views stay when the phone goes dark, and have to be told.
+    let config = ZoomMotionConfig::new().turns();
+    let config = if cx.viewport().dark_mode { config.double_tap(None) } else { config };
     let taps = cx.create_signal(0);
     cx.screen(|cx| {
         cx.text("Zoom").text_style(TextStyle::title(theme));
-        zoomable_image(cx, ImageSource::Bytes(png::photo(3, 256)), "A pattern", ZoomMotionConfig::new().turns())
+        zoomable_image(cx, ImageSource::Bytes(png::photo(3, 256)), "A pattern", config)
             .width(Dimension::Percent(100.0))
             .height(Dimension::Px(420.0))
             .background(0x1111_11FF)

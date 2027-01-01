@@ -2114,8 +2114,7 @@ impl ResolvedPreset {
 
     /// What is left of an exit under reduced motion: the view fades out where it is, also when the preset only
     /// travels, because something has to say that it went. `opacity` is what the view rests at.
-    #[must_use]
-    pub fn in_place(mut self, opacity: f32) -> Self {
+    pub(crate) fn in_place(mut self, opacity: f32) -> Self {
         if !self.tracks.is_empty() {
             self.tracks = vec![PresetTrack { channel: Channel::Opacity, from: opacity, to: 0.0 }];
         }

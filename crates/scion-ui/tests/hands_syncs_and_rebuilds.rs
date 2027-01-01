@@ -13,6 +13,7 @@ use scion_core::*;
 use scion_layout::motion::MotionKind;
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 use scion_ui::gestures::{ReorderableList, move_onto};
+use scion_ui::motion::MotionModifiers;
 
 const ROW: f32 = 50.0;
 struct Dice(u64);
@@ -250,6 +251,32 @@ fn a_picture_leaves_its_card_on_the_way() {
     }
     assert!(e.is_idle());
     assert_eq!(last, Some(None), "the last that a host heard");
+}
+
+/// A card whose key left the list, without a rebuild. Its view was taken out of its parent first, and faded where nobody saw it.
+#[test]
+fn a_keyed_child_leaves_where_it_was() {
+    let _ = drain_requests();
+    let mut rt = Runtime::new();
+    let shown = rt.build(|cx| {
+        let shown = cx.create_signal(true);
+        cx.keyed(ContainerKind::VStack, move || if shown.get() { vec![0u8] } else { vec![] }, move |cx, _| {
+            cx.view(|_| {}).height(Dimension::Px(50.0)).tag("card").exiting(Preset::FadeOut)
+        });
+        shown
+    });
+    let card = rt.nodes().find(|(_, n)| n.tag.as_deref() == Some("card")).unwrap().0;
+    let (mut host, mut layout) = (MotionHost::new(), LayoutEngine::new());
+    let mut ops = rt.flush_mutations(); ops.extend(layout.compute(&mut rt, &mut MockTextMeasurer::new()));
+    host.observe(&mut ops); host.drain_requests();
+    shown.set(false);
+    let mut ops = rt.flush_mutations();
+    assert!(ops.iter().any(|op| matches!(op, MutationOp::DetachChild { child, .. } if *child == card)), "the runtime says so");
+    assert_eq!(host.observe(&mut ops).len(), 1, "its exit has begun");
+    assert!(!ops.iter().any(|op| matches!(op, MutationOp::DetachChild { child, .. } | MutationOp::DestroyView { id: child } if *child == card)), "{ops:?}");
+    host.step(0.0, &mut Vec::new()); host.step(0.05, &mut Vec::new());
+    let opacity = host.engine().pose(card).map_or(1.0, |p| p.opacity);
+    assert!((0.05..0.95).contains(&opacity), "it fades: {opacity}");
 }
 
 /// Drags, syncs, scrolls, second fingers and cancels in any order. At rest every row is where it belongs.
