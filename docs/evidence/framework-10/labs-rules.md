@@ -197,6 +197,45 @@ that changes the tree. What was predicted for the first three rows was written d
 **The dead box, seen once more, with its control:** with the sheet out of sight, a tap on "Saved" does nothing, and the picture before and after it is
 the same to the pixel. Without a sheet the same point opens "Saved".
 
+### What the next run is to show, written before it
+
+*Not executed.* The change that lays a drawn sheet over everything is not public yet, and the runner has to be built anew with it. This says what
+each row asks, what a reader should be able to see in it, and what it leaves open. The places in points are not here: they come with the change.
+
+It runs on Android on an emulator, with "Add to a list" of Travel except where another sheet is named. The package of `e75e6823`, from before the change,
+comes first wherever a row can have a control. What is marked "seen" in rows 1 and 4 was seen in that package, and in rows 3 and 5 in the earlier ones of
+`d500ff41` and `cd5f14e9`; those two rows are played once more in it. Rows 4 and 5 rest on the new runner as much as on the sheet.
+
+| Row | What is done | What a reader should see, if the change is right | In packages from before |
+|---|---|---|---|
+| 1. The stop outlasts the dark | the sheet is dragged slowly to its lower stop, then the phone goes dark | the same sheet, low and in sight, on a dark page | it is back at the top (seen) |
+| 2. The stop is the one the finger counts from | from there, slowly further down | the sheet closes: the page is bright again, and the next tap opens a tab | it is at the top after the dark, so the same drag asks something else |
+| 3. Over the tabs | "Filters" of Travel and "New goal" of Finance are opened, each called in its screen | the whole sheet lies in front of the tabs, and its last button does what it says | "Filters" wholly behind them, "New goal" with its end (seen) |
+| 4. No dead box | with the sheet out of sight or closed, one tap on "Saved", where the sheet was laid out | the tap is answered: the tab opens, or a sheet that is still open closes | nothing at all happens (seen) |
+| 5. Back | the system's button with a sheet open | the sheet closes and the page stays | the page or the app is left (seen) |
+
+How each is read, so that two people come to the same answer:
+
+- **Where a sheet is** comes from the system's accessibility tree, the place of "Close sheet", and not from a look at the picture. Equal is within one pixel.
+- **"Closed" and "open but out of reach" look alike in that tree**: both have no "Close sheet". Two more things tell them apart. The picture is laid
+  beside one of the same page, as dark, that never had a sheet. Then comes one tap on a tab, last, because it changes what is measured.
+  Only the first tap counts.
+- **A control that passes ends its row** as *inconclusive*. That has happened here once, above.
+- A tap without an answer in the new package is a finding of its own, also if every other row passes.
+- Each package is named with its checksum, its commit and the digest of its runner. Without the runner, row 4 cannot be read.
+
+What the rows do not prove, also if all are as they should be:
+
+- **Row 1** says that the stop is kept, and not how: the views may be the old ones or new ones. It is one sheet on one page, and the table above shows that what was done before decides which.
+- **Row 2** has no control of its own. The old package never begins low, so what it does with this drag says nothing about how the new one counts.
+  The mistake this row guards against was in a correction that was withdrawn, and no package with it was made.
+- **Row 3** is two sheets on one size of window, at the ordinary size of type and written from the left. A keyboard over the sheet, the largest type, a
+  tablet and a window that is turned are not in it.
+- **Row 4** tests one point. It says nothing about the rest of the place where the sheet was.
+- **Row 5** is the button. The gesture from the edge of the screen is another way back, and it is not tried.
+- None says anything about an iPhone, where the system gives the sheet, about a screen reader, or about how smooth it is. An injected finger has an
+  even speed and a real one has not. A phone is *not executed*.
+
 ## A test that agrees with the fault
 
 Two tests of the contrast check were green while the check looked in the wrong place. Frames count from the window. The check added them up as if each
