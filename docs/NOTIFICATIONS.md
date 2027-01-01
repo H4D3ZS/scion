@@ -4,9 +4,10 @@
 > reminders over a restart, a set clock and the deep sleep, taps, and what other apps may do. *Not executed*: a phone of any maker, and
 > delivery by Google.
 >
-> **Read three times by somebody else, and not since.** The first reading found 22 faults, the second 17 more in and beside their corrections,
-> and the third 14 in those, one of them made by a correction. All are corrected but one in part: what a screen named with `cx.forgets` stays
-> after a sign-out without a screen (see [below](#whom-a-push-is-for)). **Nobody has read these last corrections.**
+> **Read four times by somebody else, and not since.** The first reading found 22 faults, the second 17 more in and beside their corrections,
+> and the third 14 in those, one of them made by a correction. A fourth reading looked at the corrections of the third and found more, **two of
+> them made by those**: a sign-in could delete what the new person had just saved. All are corrected but one in part: what a screen named with
+> `cx.forgets` stays after a sign-out without a screen (see [below](#whom-a-push-is-for)). **Nobody has read these last corrections.**
 >
 > **iOS** was seen in the Simulator: taps, buttons, typed answers, local notifications, the widget, the share sheet, a Live Activity. *Not
 > executed*: a phone, delivery by Apple, transfers in the background, silent pushes from Apple, the long task of iOS 26, Siri by voice, and
@@ -137,7 +138,10 @@ Push::alert(id, environment, alert).only_for("user-7")   // on the server; `fcm:
 - `signed_out()` forgets the name, and nobody is signed in then: a push that names anybody is dropped. `push::person()` says who it is.
 - **Never in `on_launch`.** What is said there never takes the place of the name that is kept. If it is another one, such as a default, **the
   person who is signed in is signed out at every such start**. And not everything of theirs is cleared then: what a screen names with
-  `cx.forgets` stays on the phone until `signed_in` is called while the app runs. `push::person()` is `None` in `on_launch`, for everybody.
+  `cx.forgets` stays on the phone until `signed_out()` is called while the app runs. The next `signed_in` names it, once, and clears nothing.
+  `push::person()` is `None` in `on_launch`, for everybody.
+- **First `signed_in`, then save what is the new person's.** If somebody was still signed in, it signs them out, and that clears what your app
+  has named, whoever it belongs to by then.
 - **A sign-out from a handler with no screen has the same gap**: `left` names "the screens", and what they named with `cx.forgets` is still
   there. Name what must go in any case with `forgets(..)` in `on_launch`.
 - `signed_in` with another name while somebody is still signed in does the sign-out that was forgotten, and answers what it could not clear.

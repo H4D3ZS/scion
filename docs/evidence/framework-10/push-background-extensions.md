@@ -170,7 +170,7 @@ correction of point 9.**
 | | Fault | Held by | State |
 |---|---|---|---|
 | M1 | Android: one share that hangs lost every share after it until the process ended. The copy was made under the lock. The runner before did not do that | `shared.txt`: ten shares arrive beside one that hangs, eight that give nothing lose their places to one that does, half a file of a dead process takes no room | passed, JVM. The runner before these corrections fails it |
-| M2 | A name said in `on_launch` signed the last person out, left what a screen names with `cx.forgets`, and the log said that it was cleared | `what_a_screen_named_goes_when_the_app_says_who_it_is_while_it_runs`. The log and the guide say what is left. **In part**: see below | passed, headless |
+| M2 | A name said in `on_launch` signed the last person out, left what a screen names with `cx.forgets`, and the log said that it was cleared | the log, the guide and the next `signed_in` say what is left. **In part**: see below. Its first correction was wrong: see [F0](#after-the-fourth-reading-of-1-january-2027) | passed, headless |
 | M3 | A sign-out that was tried again named nothing while the work of `carry_on` still wrote | `a_sign_out_stops_what_carries_on_also_before_it_has_begun`: named until its thread has ended, also after it said that it is done | passed, headless |
 | M4 | A host app on Android was not told where to load the library, and lost silent pushes while it was closed | both guides say `Application.onCreate`, with the lines. Loading it in `attachBaseContext` no longer throws | the loading passed, JVM; the guides are words |
 | 5 to 7 | Transfers: one that was nearly there was given up, one went on for seven days, and one whose file is gone too | `transfers.txt`, with the servers of the reader | passed, JVM |
@@ -263,6 +263,39 @@ the refusal of a stranger in the wrong list.
 
 `scion verify --native` could not build one: Apple has no ActivityKit for a Mac, and the adapter of the plugin did not compile there. It now
 answers there that a Mac shows none. With it the example's screens passed the native check, in one look of eleven. Tier: catalyst.
+
+## After the fourth reading of 1 January 2027
+
+Somebody read the corrections of the third reading alone. Its question was whether the correction of M1 had brought another fault. **It had, a
+small one, and the correction of M2 had brought a major one.**
+
+| | Fault | Size | Held by | State |
+|---|---|---|---|---|
+| F0 | **New, major**: after a name said in `on_launch`, the next `signed_in` signed out again, and what the new person had saved by then was deleted. From a thread without a screen it did so every time, and lost the name while it answered `Ok` | needs an app that names somebody else in `on_launch`, which the guide forbids and once advised, and that saves the new session before it calls `signed_in` | `what_a_screen_named_is_told_and_nothing_of_the_next_person_is_lost`: the three cases of the reader | @F0 |
+| F1 | New: a file that opened after its share had lost its place was never closed | one open file each time, until the garbage collector takes it | `shared.txt`, "what opens too late is closed" | corrected; passed, JVM |
+| F2 | A share that had stalled kept its room, also after the minute in which it would lose its place. What came after it and did not fit was lost | needs shares that stall, and what waits for the app, to come within one more of **2 GB**. Shown with a limit of 100,000 bytes | twenty photos after one that stalls | corrected; passed, JVM |
+| beside F2 | An app that gives a byte now and then was never silent, and bytes were counted before the limit was looked at, so that one could take another along | small | the same with one that drips; two that fit alone and not together | corrected; passed, JVM |
+| F4 | An old answer whose handler never returns made every later silent push late, 25.0 seconds each time. That it is new was read from the diff | nothing is lost; until the process ends. Measured with the limit of iOS; 17 seconds on Android and 8 for a button are read | `an_old_answer_that_hangs_holds_the_others_up_for_its_own_time_and_no_longer` | @F4 |
+| F5 | Work of `carry_on` that the system had never begun was named at every sign-out, and "can still write" was said of it | shown with a carrier that never begins it; whether iOS leaves work like that: *not executed* | `a_sign_out_stops_what_carries_on_also_before_it_has_begun` | @F5 |
+
+**A claim of the author's about the size was wrong.** The limit is also half of what is free on the phone, and it was said from reading that line
+that one video is enough on a phone with 400 MB free. It was said to be read and not run, and was passed on by the coordinator as a
+correction of what had been measured. The reader ran it: each share measures again, and what is on its way is added to
+that half, so photos of ordinary size arrive there. Only the 2 GB are reached in this way.
+
+A first correction had the shares wait for each other's room. It passed, and was taken out again: that is a lot of new machinery for a small
+fault, in the one file where a correction had brought a new fault twice. **Open:** a share for which there is no room is taken and then lost.
+The log says so; neither the app nor the user hears it. That needs a call of its own.
+
+**F0 was corrected by going back.** `signed_in` clears nothing any more for somebody who is gone already; it says what was left, once. What
+was made in the correction of M2 to clear it was the third correction in this area that took something from somebody. What has to be cleared
+late is part B, with a note on the disk, and only for what the screens had named.
+
+Six faults that the reader had put into the runner had not been found by its test. All six are now, two as they were planted (J8, J11) and four
+adapted to the lines as they are now (J5, J7, J9, J13), which is not the same evidence.
+
+The test had a fault of its own: the files of its stand-in were in a map that threads read while it was written, and a ninth share came in
+where eight are the limit. It was seen because a planted fault was "found" for a reason that had nothing to do with it.
 
 ## Between these sources and the compiled runner
 
