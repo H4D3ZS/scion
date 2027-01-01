@@ -165,7 +165,7 @@ pub struct Runtime {
     /// Saved stores that nobody has asked for yet.
     saved_stores: RefCell<BTreeMap<String, String>>,
     /// What the last process could not keep.
-    left_out: Vec<String>,
+    left_out: Vec<crate::restore::LeftOut>,
     /// Where the scrollers of the screens that came back were, until the next layout.
     scroll_backs: ScrollBacks,
     /// Keyed signals and extras captured across hot reloads (`scion dev`).
@@ -322,6 +322,10 @@ impl Runtime {
         next.lifecycle_state = self.lifecycle_state;
         // A notification somebody tapped is theirs.
         next.launch = if is_forgotten { LaunchReason::User } else { self.launch.clone() };
+        // And what the last process could not keep.
+        if !is_forgotten {
+            next.left_out.clone_from(&self.left_out);
+        }
         next
     }
 

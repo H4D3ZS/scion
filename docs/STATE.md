@@ -48,8 +48,6 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
   signal is a secret from then on, for life. A keypad of your own is not bound to a field, so it is not saved either, unless you ask for it with
   `restores`. Do not.
 - 200 KiB is all there is room for. Of what is more, the largest store or screen goes first; a debug build says which, and the app can ask `left_out()`.
-  **Where the ids of the open screens alone are more than that, the app hangs as it leaves the screen**, and the system can end it then: one huge `route_id`
-  is enough, of a screen where something was typed. Keep the ids of routes short. Shown by a test without a phone; a correction is being tested.
 - An app that ends itself while it comes back, starts afresh the time after.
 - Alerts, menus, toasts, the keyboard and the focus do not come back.
 

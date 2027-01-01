@@ -287,16 +287,24 @@ impl SavedScope {
         values + children + self.scrolls.len() * 40 + 20
     }
 
-    /// The parts that can be left out one by one, with their sizes: every screen, and for what is no screen its own
-    /// values and each container of children.
+    /// What can be left out, each with its size. What somebody typed on a screen is one part, and without a router the
+    /// app is one screen. What is around the screens of a router is no form: there the values and each list go alone.
     fn parts(&self) -> Vec<(usize, Part)> {
+        if !self.has_screens() {
+            return if self.starts_afresh { Vec::new() } else { vec![(self.size(), Part::All)] };
+        }
         let mut parts = Vec::new();
         let own: usize = self.values.values().map(SavedValue::size).sum();
-        parts.push((own, Part::Values));
+        if own > 0 {
+            parts.push((own, Part::Values));
+        }
         let mut groups = BTreeMap::<u64, usize>::new();
         for ((container, key), child) in &self.children {
             if child.is_screen {
-                parts.push((child.size(), Part::Screen(*container, key.clone())));
+                // One that is left out already has nothing more to give.
+                if !child.starts_afresh {
+                    parts.push((key.len() + child.size(), Part::Screen(*container, key.clone())));
+                }
             } else if child.has_screens() {
                 let inside = child.parts().into_iter();
                 parts.extend(inside.map(|(size, part)| (size, Part::Inside(*container, key.clone(), Box::new(part)))));
@@ -310,6 +318,7 @@ impl SavedScope {
 
     fn leave_out(&mut self, part: &Part) {
         match part {
+            Part::All => *self = Self::afresh(self.is_screen),
             Part::Values => self.values.clear(),
             Part::Children(container) => self.children.retain(|(at, _), child| at != container || child.has_screens()),
             Part::Screen(container, key) => {
@@ -323,10 +332,68 @@ impl SavedScope {
         }
         self.starts_afresh |= matches!(part, Part::Values | Part::Children(_));
     }
+
+    /// What stays when every part is left out: the names of the screens that held something.
+    fn names_only(&self) -> Self {
+        let children = self.children.iter().filter_map(|(at, child)| {
+            let names = if child.is_screen { Self::afresh(true) } else { child.names_only() };
+            (child.is_screen || child.has_screens()).then(|| (at.clone(), names))
+        });
+        Self { is_screen: self.is_screen, is_around: self.is_around, children: children.collect(), ..Self::default() }
+    }
+
+    /// Leaves out what nobody would miss: what a component keeps for itself, and how far something is scrolled. What
+    /// somebody typed stays, and so does what it is compared with. Whether there was anything.
+    fn leave_light(&mut self) -> bool {
+        let before = self.values.len() + self.scrolls.len();
+        self.values.retain(|_, value| !value.is_light);
+        let mut is_less = self.values.len() < before;
+        self.scrolls.clear();
+        self.children.retain(|_, child| {
+            is_less |= child.leave_light();
+            !child.is_empty()
+        });
+        is_less
+    }
+}
+
+/// What was too much to keep while the app did not run: see [`Runtime::left_out`](crate::Runtime::left_out). The names are
+/// for whoever writes the app, and not for who uses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LeftOut {
+    /// The store that is persisted under this key.
+    Store(String),
+    /// All of a screen: the one of this name, or `None` for the only one of an app without a router, and for every
+    /// screen of an app when their names alone are too much. The screen says so itself, with
+    /// [`started_afresh`](crate::UiContext::started_afresh).
+    Screen(Option<String>),
+    /// What is on no screen, or what nobody would miss, such as how far a list was scrolled.
+    Other(String),
+}
+
+impl Restore for LeftOut {
+    fn save(&self) -> String {
+        match self {
+            Self::Store(key) => format!("s{key}"),
+            Self::Screen(name) => format!("c{}", name.save()),
+            Self::Other(what) => format!("o{what}"),
+        }
+    }
+    fn restore(saved: &str) -> Option<Self> {
+        let text = saved.get(1..)?;
+        match saved.as_bytes()[0] {
+            b's' => Some(Self::Store(text.to_owned())),
+            b'c' => Restore::restore(text).map(Self::Screen),
+            b'o' => Some(Self::Other(text.to_owned())),
+            _ => None,
+        }
+    }
 }
 
 /// A part of a [`SavedScope`] that can be left out.
 enum Part {
+    All,
     Values,
     Children(u64),
     Screen(u64, String),
@@ -334,43 +401,65 @@ enum Part {
 }
 
 impl Part {
-    fn name(&self) -> String {
+    fn what(&self) -> LeftOut {
         match self {
-            Self::Values => "values outside of the screens".to_owned(),
-            Self::Children(_) => "a list outside of the screens".to_owned(),
-            Self::Screen(_, name) => format!("screen {name}"),
-            Self::Inside(_, _, part) => part.name(),
+            Self::All => LeftOut::Screen(None),
+            Self::Values => LeftOut::Other("values outside of the screens".to_owned()),
+            Self::Children(_) => LeftOut::Other("a list outside of the screens".to_owned()),
+            Self::Screen(_, name) => LeftOut::Screen(Some(name.clone())),
+            Self::Inside(_, _, part) => part.what(),
         }
     }
 }
 
-/// Leaves out the largest of `stores` and `screens`, one by one, until all of it fits. The answer names them.
-pub(crate) fn fit(stores: &mut BTreeMap<String, String>, screens: &mut SavedScope) -> Vec<String> {
-    let mut left_out = Vec::new();
+/// Leaves out of `stores` and `screens` what is too much. The answer names it. What nobody would miss goes first, where
+/// that is enough; then the largest store or screen, one by one. What somebody typed on a screen goes together.
+pub(crate) fn fit(stores: &mut BTreeMap<String, String>, screens: &mut SavedScope) -> Vec<LeftOut> {
+    let length = |gone: &[LeftOut]| gone.iter().map(|what| what.save().len() + 8).sum::<usize>();
+    let (mut gone_stores, mut gone_screens) = (Vec::new(), Vec::new());
     loop {
-        let all = screens.save().len() + stores.iter().map(|(key, text)| key.len() + text.len() + 8).sum::<usize>();
-        if all <= MOST_BYTES {
-            return left_out;
+        let written = screens.save().len();
+        let kept: usize = stores.iter().map(|(key, text)| key.len() + text.len() + 8).sum();
+        let too_much = (written + kept + length(&gone_stores) + length(&gone_screens)).saturating_sub(MOST_BYTES);
+        if too_much == 0 {
+            break;
         }
-        let store = stores.iter().max_by_key(|(_, text)| text.len()).map(|(key, text)| (text.len(), key.clone()));
-        let part = screens.parts().into_iter().max_by_key(|(size, _)| *size);
-        match (store, part) {
-            (Some((size, key)), part) if part.as_ref().is_none_or(|(other, _)| *other <= size) => {
-                stores.remove(&key);
-                left_out.push(key);
-            }
-            (_, Some((size, part))) if size > 0 => {
-                screens.leave_out(&part);
-                left_out.push(part.name());
-            }
-            // Names and marks alone are too much.
-            _ => {
-                *screens = SavedScope::afresh(false);
-                left_out.push("every screen".to_owned());
-                return left_out;
+        // The names stay, and are in the answer once more. Where that is too much no screen is kept, which is no fault of the
+        // stores.
+        if 2 * screens.names_only().save().len() > MOST_BYTES {
+            *screens = SavedScope::afresh(false);
+            gone_screens = vec![LeftOut::Screen(None)];
+            continue;
+        }
+        let mut needed = screens.clone();
+        let light = if needed.leave_light() { written - needed.save().len() } else { 0 };
+        if light >= too_much {
+            *screens = needed;
+            gone_screens.push(LeftOut::Other("what nobody would miss".to_owned()));
+            break;
+        }
+        // The sizes are estimates, and so large that the loop comes back here before it leaves out one too many.
+        let mut may_be = too_much;
+        while may_be > light {
+            let store = stores.iter().max_by_key(|(_, text)| text.len()).map(|(key, text)| (text.len(), key.clone()));
+            match (store, screens.parts().into_iter().max_by_key(|(size, _)| *size)) {
+                (Some((size, key)), part) if part.as_ref().is_none_or(|(other, _)| *other <= size) => {
+                    stores.remove(&key);
+                    gone_stores.push(LeftOut::Store(key));
+                    may_be = may_be.saturating_sub(2 * size + 100);
+                }
+                (_, Some((size, part))) => {
+                    screens.leave_out(&part);
+                    gone_screens.push(part.what());
+                    may_be = may_be.saturating_sub(2 * size);
+                }
+                // The names of the stores alone. The app has written them down itself.
+                _ => return gone_stores.into_iter().chain(gone_screens).collect(),
             }
         }
     }
+    gone_stores.append(&mut gone_screens);
+    gone_stores
 }
 
 impl Restore for SavedValue {
@@ -497,6 +586,17 @@ mod tests {
         round_trip(root);
     }
 
+    fn screen_of(name: &str) -> LeftOut {
+        LeftOut::Screen(Some(name.to_owned()))
+    }
+
+    #[test]
+    fn what_was_left_out_is_read_again() {
+        let all = [LeftOut::Store("screen 1".into()), screen_of("-"), LeftOut::Screen(None), LeftOut::Other(String::new())].to_vec();
+        assert_eq!(Restore::restore(&all.save()), Some(all));
+        assert_eq!((LeftOut::restore(""), LeftOut::restore("x1")), (None, None));
+    }
+
     /// Three screens with this much text each, and one store.
     fn app(screens: [usize; 3], store: usize) -> (BTreeMap<String, String>, SavedScope) {
         let mut root = page("root");
@@ -509,12 +609,12 @@ mod tests {
     #[test]
     fn what_is_largest_goes_first_and_nothing_else() {
         let (mut stores, mut screens) = app([10, MOST_BYTES, 20], 30);
-        assert_eq!(fit(&mut stores, &mut screens), ["screen 1"]);
+        assert_eq!(fit(&mut stores, &mut screens), [screen_of("1")]);
         assert_eq!(screens.children[&(1, "1".to_owned())], SavedScope::afresh(true), "it says that it was there");
         assert_eq!((stores.len(), screens.children[&(1, "2".to_owned())].values.len()), (1, 1));
 
         let (mut stores, mut screens) = app([10, 20, 30], 2_000_000);
-        assert_eq!(fit(&mut stores, &mut screens), ["cart"]);
+        assert_eq!(fit(&mut stores, &mut screens), [LeftOut::Store("cart".into())]);
         assert!(!screens.starts_afresh && screens.children.values().all(|screen| !screen.starts_afresh));
 
         let (mut stores, mut screens) = app([10, 20, 30], 40);
@@ -522,14 +622,79 @@ mod tests {
         assert!(fit(&mut stores, &mut screens).is_empty() && screens == before, "it fits");
     }
 
-    #[test]
-    fn ten_thousand_rows_do_not_cost_the_fields_beside_them() {
+    /// Ten thousand rows beside a field that somebody typed in.
+    fn rows(is_light: bool) -> SavedScope {
         let mut root = page("typed");
         for row in 0..10_000 {
-            root.children.insert((1, row.to_string()), page("true"));
+            let mut kept = page("true");
+            kept.values.values_mut().for_each(|value| value.is_light = is_light);
+            root.children.insert((1, row.to_string()), kept);
         }
-        assert_eq!(fit(&mut BTreeMap::new(), &mut root), ["a list outside of the screens"]);
-        assert_eq!((root.values.len(), root.children.len(), root.starts_afresh), (1, 0, true));
+        root
+    }
+
+    #[test]
+    fn ten_thousand_rows_that_nobody_would_miss_do_not_cost_the_fields_beside_them() {
+        let mut root = rows(true);
+        assert_eq!(fit(&mut BTreeMap::new(), &mut root), [LeftOut::Other("what nobody would miss".into())]);
+        assert_eq!((root.values.len(), root.children.len()), (1, 0));
+        assert!(!root.starts_afresh, "all that somebody typed is there");
+    }
+
+    #[test]
+    fn what_somebody_typed_on_a_screen_goes_together() {
+        // Without a router the app is one screen.
+        let mut root = rows(false);
+        let mut stores = BTreeMap::from([("cart".to_owned(), "x".repeat(100))]);
+        assert_eq!(fit(&mut stores, &mut root), [LeftOut::Screen(None)]);
+        assert_eq!((root, stores.len()), (SavedScope::afresh(false), 1));
+
+        let mut around = page("around");
+        around.children.insert((2, "form".to_owned()), SavedScope { is_screen: true, ..rows(false) });
+        around.children.insert((2, "other".to_owned()), SavedScope { is_screen: true, ..page("typed") });
+        assert_eq!(fit(&mut BTreeMap::new(), &mut around), [screen_of("form")]);
+        assert_eq!(around.children[&(2, "form".to_owned())], SavedScope::afresh(true));
+        assert!(around.children[&(2, "other".to_owned())].is_touched() && !around.starts_afresh);
+    }
+
+    #[test]
+    fn what_nobody_would_miss_stays_when_it_would_not_help() {
+        let (mut stores, mut screens) = app([10, 20, 30], 2_000_000);
+        let before = screens.clone();
+        assert_eq!(fit(&mut stores, &mut screens), [LeftOut::Store("cart".into())]);
+        assert!(screens == before, "how far each is scrolled is still there");
+    }
+
+    /// Screens of these names, each with something in it, and a small store beside them.
+    fn too_many_names(names: impl Iterator<Item = String>) {
+        let screen = || SavedScope { is_screen: true, ..page("typed") };
+        let children = names.map(|name| ((1, name), screen())).collect();
+        let mut root = SavedScope { is_around: true, children, ..SavedScope::default() };
+        let mut stores = BTreeMap::from([("cart".to_owned(), "x".repeat(1000))]);
+        assert_eq!(fit(&mut stores, &mut root), [LeftOut::Screen(None)]);
+        assert_eq!((root, stores.len()), (SavedScope::afresh(false), 1));
+    }
+
+    /// A screen that is left out keeps its name. That was the largest thing there, and was left out again, for ever.
+    #[test]
+    fn a_screen_that_is_left_out_is_not_left_out_again() {
+        let mut root = SavedScope { is_around: true, ..SavedScope::default() };
+        root.children.insert((1, "n".repeat(400)), SavedScope { is_screen: true, ..page("typed") });
+        let mut stores: BTreeMap<_, _> = (0..1000).map(|n| (format!("store {n}"), "x".repeat(300))).collect();
+        let gone = fit(&mut stores, &mut root);
+        assert_eq!(gone.len(), 1001 - stores.len(), "{gone:?}");
+        assert_eq!(gone.iter().filter(|what| matches!(what, LeftOut::Screen(_))).count(), 1);
+        assert!((600..=640).contains(&stores.len()), "{} of the stores fit", stores.len());
+    }
+
+    #[test]
+    fn many_names_that_are_too_much_come_to_an_end() {
+        too_many_names((0..1500).map(|n| format!("{n:0>200}")));
+    }
+
+    #[test]
+    fn one_name_that_is_too_much_comes_to_an_end() {
+        too_many_names(std::iter::once("n".repeat(MOST_BYTES + 1)));
     }
 
     #[test]

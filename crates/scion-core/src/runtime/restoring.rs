@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::{PersistedStore, Runtime, UiContext};
 use crate::id::NodeId;
 use crate::lifecycle::StateSnapshot;
-use crate::restore::{self, Restore, SavedScope, ScrollBacks};
+use crate::restore::{self, LeftOut, Restore, SavedScope, ScrollBacks};
 use crate::scope::Scope;
 use crate::signal::{Signal, say};
 use crate::store::{Bloc, Store, replace_state_on_registry, with_state_on_registry};
@@ -109,10 +109,11 @@ impl Runtime {
         snapshot
     }
 
-    /// What the last process could not keep because it was too much, by the key of the store or the name of the screen.
-    /// Empty when everything was kept.
+    /// What the last process could not keep because it was too much. Empty when everything was kept. It is known before
+    /// the app is built, and stays the same until the process ends. A screen that is among it says so itself, with
+    /// [`UiContext::started_afresh`], so an app that asks there has to look for stores here only.
     #[must_use]
-    pub fn left_out(&self) -> &[String] {
+    pub fn left_out(&self) -> &[LeftOut] {
         &self.left_out
     }
 

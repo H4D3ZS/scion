@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use scion_core::{ContainerKind, NodeId, Runtime, ScrollAxis, Signal, StateSnapshot, TextContent, Viewport};
+use scion_core::{ContainerKind, LeftOut, NodeId, Runtime, ScrollAxis, Signal, StateSnapshot, TextContent, Viewport};
 
 /// Saves `rt`, ends it and tells a new process, as a host does.
 fn killed(rt: Runtime) -> Runtime {
@@ -351,8 +351,96 @@ fn too_much_of_one_thing_costs_that_thing_and_the_app_hears_of_it() {
     let size = rt.snapshot_state(|_| None).to_bytes().len();
     assert!(size < 1000, "{size} bytes");
     let mut rt = killed(rt);
-    assert_eq!(rt.left_out(), ["cart"]);
+    assert_eq!(rt.left_out(), [LeftOut::Store("cart".into())]);
     assert_eq!(app(&mut rt, 1).borrow()[0].1.get_untracked(), "short");
+}
+
+/// A field and rows with a note each, all of them typed in. On a screen as a router makes it, or without one.
+fn sheet(rt: &mut Runtime, rows: u32, is_routed: bool) -> (Signal<String>, Rc<Notes>, Rc<Cell<bool>>) {
+    let (made, field, afresh) = (Rc::<Notes>::default(), Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
+    let (out, field_out, afresh_out) = (Rc::clone(&made), Rc::clone(&field), Rc::clone(&afresh));
+    rt.build(move |cx| {
+        cx.keyed(ContainerKind::ZStack, || vec![0_u32], move |cx, _| {
+            if is_routed {
+                cx.restore_screen("0.sheet".into(), || true);
+            }
+            afresh_out.set(cx.started_afresh());
+            out.borrow_mut().clear();
+            let title = cx.use_state(String::new());
+            field_out.set(Some(title));
+            let out = Rc::clone(&out);
+            cx.vstack(move |cx| {
+                cx.text_input(title);
+                cx.keyed(ContainerKind::VStack, move || (0..rows).collect(), move |cx, id: &u32| {
+                    let note = cx.use_state(String::new());
+                    out.borrow_mut().push((*id, note));
+                    cx.text_input(note)
+                });
+            })
+        });
+    });
+    rt.flush_mutations();
+    (field.get().unwrap(), made, afresh)
+}
+
+/// The last number of typed rows that there is room for comes back whole. With one more nothing of that screen does, and
+/// the app hears of it.
+#[test]
+fn at_the_limit_a_screen_comes_back_whole_and_one_row_later_not_at_all() {
+    for is_routed in [true, false] {
+        let next = |rows: u32| {
+            let mut rt = Runtime::new();
+            let (title, notes, _) = sheet(&mut rt, rows, is_routed);
+            title.set("Groceries".into());
+            notes.borrow().iter().for_each(|(id, note)| note.set(format!("typed {id:04}")));
+            killed(rt)
+        };
+        let (mut fits, mut is_too_much) = (1, 4000);
+        assert!(!next(is_too_much).left_out().is_empty(), "there is no limit");
+        while is_too_much - fits > 1 {
+            let rows = u32::midpoint(fits, is_too_much);
+            if next(rows).left_out().is_empty() { fits = rows } else { is_too_much = rows }
+        }
+        println!("{fits} typed rows fit, with a router: {is_routed}");
+        assert!(fits >= 1300, "only {fits} rows fit");
+
+        let mut rt = next(fits);
+        let (title, notes, afresh) = sheet(&mut rt, fits, is_routed);
+        assert_eq!(title.get_untracked(), "Groceries");
+        assert!(notes.borrow().iter().all(|(id, note)| note.get_untracked() == format!("typed {id:04}")));
+        assert_eq!(notes.borrow().len(), fits as usize);
+        assert!(!afresh.get() && !rt.started_afresh());
+
+        let mut rt = next(fits + 1);
+        assert_eq!(rt.left_out(), [LeftOut::Screen(is_routed.then(|| "0.sheet".into()))]);
+        let (title, notes, afresh) = sheet(&mut rt, fits + 1, is_routed);
+        assert_eq!(title.get_untracked(), "", "half of it came back");
+        assert!(notes.borrow().iter().all(|(_, note)| note.get_untracked().is_empty()), "half of it came back");
+        assert!(afresh.get(), "the screen was not told");
+    }
+}
+
+/// The app is built again for the dark. What the last process could not keep is still true.
+#[test]
+fn what_was_left_out_is_still_known_after_the_switch_to_dark() {
+    let app = |rt: &mut Runtime, text: usize| {
+        let cart = rt.create_store::<Cart>("x".repeat(text));
+        rt.persist_store("cart", cart, String::clone, |saved| Some(saved.to_owned()));
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.text("Cart");
+            });
+        });
+        rt.flush_mutations();
+    };
+    let mut rt = Runtime::new();
+    app(&mut rt, 2_000_000);
+    let mut rt = killed(rt);
+    app(&mut rt, 1);
+    assert_eq!(rt.left_out(), [LeftOut::Store("cart".into())]);
+    rt.set_viewport(Viewport { dark_mode: true, ..rt.viewport() });
+    assert!(rt.needs_restyle());
+    assert_eq!(rt.successor().left_out(), [LeftOut::Store("cart".into())]);
 }
 
 /// A long text that was made short: what it started as does not count, and costs its neighbour nothing.
