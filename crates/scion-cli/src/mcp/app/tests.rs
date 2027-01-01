@@ -243,7 +243,10 @@ fn a_crate_beside_the_app_is_source_of_the_app() {
     for file in ["apps/shop/src/lib.rs", "crates/shared/src/lib.rs", "crates/other/src/lib.rs"] {
         write(file, "");
     }
-    assert!(std::process::Command::new("cargo").args(["generate-lockfile", "--offline"]).current_dir(dir.path()).output().unwrap().status.success());
+    // Written here: no Cargo that Scion starts may make one. Were it wrong, every member would count, and the edit of `other` be seen.
+    let locked = |name: &str, needs: &str| format!("\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n{needs}");
+    let packages = [locked("other", ""), locked("shared", ""), locked("shop", "dependencies = [\n \"shared\",\n]\n")];
+    write("Cargo.lock", &format!("version = 4\n{}", packages.concat()));
     let source = Source::of(&dir.path().join("apps/shop"));
     write("crates/other/src/lib.rs", "// of another app");
     assert!(!source.has_changed(), "{:?}", source.places);
