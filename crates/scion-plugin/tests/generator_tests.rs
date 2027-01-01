@@ -193,7 +193,7 @@ fn the_three_generated_tables_are_the_same() {
             }
         }
     }
-    assert_eq!(native, 111);
+    assert_eq!(native, 112);
 }
 
 /// A generated adapter does nothing yet, and must say so: it is unsupported, and neither fails nor passes.
