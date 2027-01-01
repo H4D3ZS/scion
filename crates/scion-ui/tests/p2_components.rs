@@ -346,6 +346,58 @@ fn a_sheet_that_rests_low_is_closed_by_a_short_drag() {
     assert!(!drag(150.0), "a short drag does");
 }
 
+/// A sheet that a flick had closed was open again and out of sight: the engine had brought it to its lower height meanwhile. So was
+/// one that was closed there by its button.
+#[test]
+fn a_sheet_opens_where_it_opened_first() {
+    use scion_core::{MotionHost, PanPhase, PanSample};
+    for (dy, speed, closes_it) in [(150.0, 1_875.0, true), (400.0, 0.0, true), (200.0, 0.0, false)] {
+        let _ = scion_core::drain_requests();
+        let mut rt = Runtime::with_viewport(Viewport { width: 392.0, height: 850.0, ..Viewport::default() });
+        let visible = rt.build(|cx| {
+            let visible = cx.use_state(true);
+            BottomSheet::new(Theme::light()).detents(vec![0.6, 0.92]).mount(cx, visible, |cx| {
+                cx.text("Sheet body");
+            });
+            visible
+        });
+        let mut motion = MotionHost::new();
+        let play = |rt: &mut Runtime, motion: &mut MotionHost, ms: u64| {
+            for _ in 0..ms / 16 {
+                let mut ops = rt.flush_mutations();
+                motion.observe(&mut ops);
+                motion.advance(rt, 16);
+            }
+        };
+        play(&mut rt, &mut motion, 1_000);
+        let sheet = rt.nodes().find(|(_, n)| n.tag.as_deref() == Some(SHEET_CONTENT_TAG)).unwrap().0;
+        let pan = rt.get_node(sheet).unwrap().event_handlers[&EventKind::Pan];
+        let down = |motion: &MotionHost| motion.engine().pose(sheet).map_or(0.0, |pose| pose.translate_y);
+        let drag = |rt: &mut Runtime, motion: &mut MotionHost, dy: f32, speed: f32| {
+            for (phase, ty, vy, event) in [
+                (PanPhase::Began, 0.0, 0.0, PanEvent::Began),
+                (PanPhase::Changed, dy, 0.0, PanEvent::Changed { dx: 0.0, dy, vx: 0.0, vy: 0.0 }),
+                (PanPhase::Ended, dy, speed, PanEvent::Ended { vx: 0.0, vy: speed }),
+            ] {
+                motion.push_pan_sample(PanSample { node: sheet, phase, tx: 0.0, ty, vx: 0.0, vy });
+                play(rt, motion, 16);
+                rt.dispatch_event(pan, EventPayload::Pan(event));
+            }
+            play(rt, motion, 2_000);
+        };
+        drag(&mut rt, &mut motion, dy, speed);
+        assert_eq!(!rt.enter(|| visible.get_untracked()), closes_it, "{dy} points at {speed}");
+        assert!(down(&motion) > 200.0, "the engine has it at its lower height, or this shows nothing: {}", down(&motion));
+        rt.enter(|| visible.set(false));
+        play(&mut rt, &mut motion, 1_000);
+        rt.enter(|| visible.set(true));
+        play(&mut rt, &mut motion, 1_000);
+        assert!(down(&motion).abs() < 0.5, "after {dy} points at {speed} it is open, {} points below its place", down(&motion));
+        drag(&mut rt, &mut motion, 40.0, 0.0);
+        assert!(rt.enter(|| visible.get_untracked()) && down(&motion).abs() < 0.5, "and a touch leaves it there");
+    }
+}
+
 #[test]
 fn time_picker_and_calendar_picker_update_bound_signals() {
     let mut rt = Runtime::new();
