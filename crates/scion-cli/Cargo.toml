@@ -26,8 +26,8 @@ scion-plugin.workspace = true
 scion-store-contract.workspace = true
 # `scion verify` opens the routes an app declares.
 scion-router.workspace = true
-# `scion bench --platform host` runs the scion-ui scenarios in-process.
-scion-ui.workspace = true
+# `scion bench --platform host` runs the scion-ui scenarios in-process, and `scion api` the examples of the components.
+scion-ui = { workspace = true, features = ["contracts"] }
 serde.workspace = true
 serde_json.workspace = true
 apple-codesign.workspace = true

@@ -4,6 +4,15 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ## [Unreleased]
 
+### Examples of components that run (`scion-cli`, `scion-ui`)
+- `scion api show <component>` has an example for 49 components, which costs a little and saves nothing that was measured: over twenty tasks
+  of an app the tools' answers are 636 bytes longer, of 250,303, with as many look-ups and commands. It is in because the tests of Scion run
+  and audit each example, so that none goes stale, and the first run found the header below. It also says what was measured on the example:
+  what it announces, how high what takes touches is, and which platforms draw it themselves.
+- A name that other frameworks have, such as `ListTile` or `DatePicker`, is answered with the call to write, beside the names that are there.
+- `scion docs --task` has such an example only where it has no recipe, which was so for none of the twenty.
+- The header of `data_table` is readable in light mode. It had 4.39:1 against the band behind it.
+
 ### Android's own search field, keyboards and way back (`scion-core`, `scion-android`)
 - **Android's Back closes the sheet, dialog, menu or viewer in front of the page.** It took the page beneath away, or ended the app. It does
   so also where `dismiss_on_backdrop` is `false`: call `.requires_answer()` on an overlay that only the app may close.

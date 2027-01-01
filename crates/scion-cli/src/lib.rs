@@ -30,6 +30,7 @@ pub mod compose;
 pub mod context_index;
 pub mod context_layers;
 pub mod context_native;
+pub mod contracts;
 pub mod context_scope;
 pub mod semantic;
 pub mod dev;

@@ -53,6 +53,8 @@ pub mod perf;
 pub mod bench;
 pub mod brownfield;
 pub mod composer;
+#[cfg(feature = "contracts")]
+pub mod contracts;
 pub mod charts;
 pub mod markdown;
 mod money;

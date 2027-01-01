@@ -173,6 +173,7 @@ pub fn build_index(root: &Path) -> Result<Vec<ApiItem>, String> {
             .collect();
         item.implementors = types.into_iter().collect::<Vec<_>>().join(" ");
     }
+    attach_contracts(&mut items, root);
     attach_snippets(&mut items, &snippet_blocks(root));
     Ok(items)
 }
@@ -1278,6 +1279,26 @@ fn snippet_blocks(root: &Path) -> Vec<(String, String)> {
     // The shortest example that shows an item is the clearest one.
     blocks.sort_by_key(|(code, _)| code.len());
     blocks
+}
+
+/// The rows of the components, each with an example.
+const CONTRACTS: &str = "crates/scion-ui/src/contracts.rs";
+
+/// Gives each component the example of its row, before any other could be found for it. The rows name a function, `toast_host =
+/// shows_toast_host`, and its body is what an app would write.
+fn attach_contracts(items: &mut [ApiItem], root: &Path) {
+    let Ok(text) = fs::read_to_string(root.join(CONTRACTS)) else { return };
+    for line in text.lines() {
+        let Some((name, rest)) = line.strip_prefix("    ").and_then(|line| line.split_once(" = shows_")) else { continue };
+        let function: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let Some((_, body)) = text.split_once(&format!("\nfn shows_{function}(")).and_then(|(_, rest)| rest.split_once("{\n")) else { continue };
+        let Some((body, _)) = body.split_once("\n}") else { continue };
+        let code: Vec<&str> = body.lines().map(|line| line.strip_prefix("    ").unwrap_or(line)).collect();
+        for item in items.iter_mut().filter(|item| item.file.starts_with("crates/scion-ui/") && item.name() == name && matches!(item.kind.as_str(), "fn" | "struct")) {
+            item.snippet = code.join("\n");
+            item.snippet_source = CONTRACTS.to_string();
+        }
+    }
 }
 
 fn attach_snippets(items: &mut [ApiItem], blocks: &[(String, String)]) {

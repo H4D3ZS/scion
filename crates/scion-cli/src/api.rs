@@ -297,6 +297,10 @@ fn no_index() -> String {
 fn miss(symbol: &str) -> String {
     let near = nearest_names(symbol, 5);
     let mut out = format!("no such API: `{symbol}`");
+    // What to write, and then what is there: the one is for the common case, and the other for whoever meant something else.
+    if let Some(right) = crate::contracts::instead_of(symbol) {
+        let _ = write!(out, "\n{right}");
+    }
     // It may be there and be no name of the API: a package that an app adds, or what a command makes.
     if let Some(made) = crate::task_context::made_with(symbol) {
         let _ = write!(out, "\n{made}");
@@ -407,6 +411,9 @@ fn details(item: &ApiItem) -> Value {
     });
     if !item.requires.is_empty() {
         out["requires"] = json!(item.requires);
+    }
+    if let Some(row) = crate::contracts::of(item) {
+        out["measured"] = json!(crate::contracts::measured(row));
     }
     let support = support(item);
     if !support.is_empty() {
@@ -563,7 +570,7 @@ fn render_item(out: &mut String, item: &Value) {
     for line in text(item, "docs").lines() {
         let _ = writeln!(out, "  {line}");
     }
-    for (key, label) in [("source", "source"), ("requires", "requires")] {
+    for (key, label) in [("source", "source"), ("requires", "requires"), ("measured", "measured")] {
         if item.get(key).is_some() {
             let _ = writeln!(out, "{label}: {}", text(item, key));
         }

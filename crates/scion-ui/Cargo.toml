@@ -12,6 +12,8 @@ categories = ["gui", "os::ios-apis", "os::android-apis"]
 
 [features]
 default = []
+# An example and the common mistakes of each component, for the tools. No app needs it.
+contracts = []
 # Opt-in interpreted hotfix engine and native frame adapters.
 ota = ["dep:scion-ota","scion-ios/ota","scion-android/ota"]
 # `scion dev` hot reload (debug builds only; `scion dev` turns it on).
