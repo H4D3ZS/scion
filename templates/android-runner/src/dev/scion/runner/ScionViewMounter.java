@@ -3702,7 +3702,13 @@ public final class ScionViewMounter {
         }
         if (base != now.base) {
             now.base = now.type = base;
+            int from = field.getSelectionStart();
+            int to = field.getSelectionEnd();
             field.setInputType(base);
+            if (from >= 0 && to >= 0 && Math.max(from, to) <= field.length()) {
+                // The mask gives the text anew, and the cursor would go to its start while the user types.
+                field.setSelection(from, to);
+            }
             // Changing to or from a password field also changes its typeface.
             appliedTextStyles.remove(id);
         }

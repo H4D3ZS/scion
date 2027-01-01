@@ -1666,3 +1666,13 @@ fn a_frame_that_comes_during_a_layout_asks_for_another() {
     let asks = section(end, "if (rootContainer.isInLayout()) {", "}");
     assert!(asks.contains("rootContainer.post(rootContainer::requestLayout);"), "{asks}");
 }
+
+/// Showing a password put the cursor at its start, and the next letter went in front of it. Seen on an emulator.
+#[test]
+fn a_password_that_is_shown_keeps_the_cursor_where_it_was() {
+    let mounter = java("ScionViewMounter");
+    let mask = section(&mounter, "private void setMask(", "\n    }\n");
+    let place = |part: &str| mask.find(part).unwrap_or_else(|| panic!("no {part} in {mask}"));
+    assert!(place("field.getSelectionStart()") < place("field.setInputType(base);"));
+    assert!(place("field.setInputType(base);") < place("field.setSelection(from, to);"));
+}
