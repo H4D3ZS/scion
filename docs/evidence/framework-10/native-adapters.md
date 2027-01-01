@@ -36,7 +36,8 @@ compiler are most of it) and keeps about 860 MB on disk.
 
 ## The plugins that have a native half
 
-`examples/plugin-probe` has `device-power` alone, `examples/plugin-tour` the other eleven. Their crates are what `scion plugin add` writes, held
+`examples/plugin-probe` has `device-power` alone, `examples/plugin-tour` the other eleven and `secure-storage`, whose native half is in the hosts
+([below](#secure-storage-in-an-app-on-this-mac-1-january-2027)). Their crates are what `scion plugin add` writes, held
 by a test. What the apps print is checked by three tests that open them on this Mac (`xcode::adapters`, by name with `--ignored`).
 
 | Plugin | On UIKit: Catalyst, and the Simulator (iPhone 17 Pro, iOS 26.3.1) where it says so | Standing |
@@ -117,8 +118,31 @@ by then. Nothing is known to be wrong with them, and nothing is claimed.
 | `contacts`: `delete_contact` where one person has cards in several accounts, so that only one of them goes | not executed | a second account with contacts on the Simulator, and the two cards linked |
 | `calendar`: `delete_event` on one date of a series that was changed by itself | not executed | a series of the device's own calendar, with one date moved. The one that ran was a subscribed calendar |
 | `app-tracking` with the permission given | not executed | "Allow" in the system's question; "Don't allow" ran |
-| `secure-storage` through its plugin | not executed | a section in `examples/plugin-tour`, and a build that is signed with a keychain entitlement |
+| `secure-storage` through its plugin: store, read back, delete | not executed | a build that is signed with a keychain entitlement. The section in `examples/plugin-tour` is written, and the next part says what it answered without one |
 | `live-activities` and `home-widgets`, call by call | not executed | each call of the two contracts ticked off. That an activity and a widget are shown did pass ([push-background-extensions.md](push-background-extensions.md)) |
+
+### Secure storage in an app on this Mac, 1 January 2027
+
+The section of `secure-storage` in `examples/plugin-tour` ran in a window on this Mac (Mac Catalyst, macOS 26.2), in the test
+`the_tour_of_the_written_plugins_answers_on_uikit`. The test passed, and it asks for no more than the first line: that the section runs and answers.
+**Nothing was stored.** The test signs its app without a keychain entitlement, and the Keychain then refuses to write and to delete.
+
+| Call | What it answered | What that shows |
+|---|---|---|
+| `get`, of what the last start wrote | passed, "nothing" | nothing by itself: an empty store says the same |
+| `set` | failed, `OSStatus -34018`: the entitlement is missing | the plugin reaches the Keychain, and its refusal comes to the app as an error |
+| `get`, of what was just set | passed, "nothing" | nothing: there was no value to read |
+| `set`, of another key | failed, `OSStatus -34018` | as above |
+| `delete` | failed, `OSStatus -34018` | as above |
+| `get`, of what was deleted | passed, "nothing" | nothing: it had never been there |
+| `set`, with a value that is no base64 | failed, named as such | the plugin refuses it before the Keychain is asked |
+
+The "nothing" next to those refusals looked like an error that somebody swallowed. It is none of Scion's: `crates/scion-ios/src/secure_storage.rs` makes "nothing"
+only of `-25300`, the Keychain's own "not found", and an error of every other code. So that is what macOS answers to a read by such an app.
+
+To store, to read back and to delete through this plugin is therefore *not executed* on Apple's side. On Android the whole section is *not executed*: the app was
+packaged with it, and the part `storage` of `scripts/android-plugins.sh` waits for an emulator. In a test on the desktop the whole section passed, with a store in
+memory. `secure-storage` stays *partial*.
 
 ## What running them found
 
