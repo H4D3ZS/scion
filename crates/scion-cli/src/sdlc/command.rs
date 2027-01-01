@@ -153,7 +153,9 @@ pub fn approval(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let file = format!("{DIR}/{about}-{}.toml", &sha256_hex(entry.as_bytes())[..12]);
     fs::create_dir_all(root.join(DIR)).and_then(|()| fs::write(root.join(&file), entry)).map_err(|e| format!("{file}: {e}"))?;
-    println!("{file} {} {what}. It counts once {by} has signed it:\n  {}\nThen commit it with its .sig.{knows}", if is_reject { "rejects" } else { "approves" }, how_to_sign(&file).trim_matches('`'));
+    let copy = chain.of_twins();
+    let copy = if copy.is_empty() { copy } else { format!("\nDo not sign yet: {copy}.") };
+    println!("{file} {} {what}. It counts once {by} has signed it:\n  {}\nThen commit it with its .sig.{knows}{copy}", if is_reject { "rejects" } else { "approves" }, how_to_sign(&file).trim_matches('`'));
     Ok(())
 }
 

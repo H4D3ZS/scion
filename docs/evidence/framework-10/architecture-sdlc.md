@@ -138,6 +138,10 @@ Nothing passed because of it. All of it is in the guide. **One case is a change 
 person with the same key. The program before the random word (`b7f69251`) refused it, because both first lists were the same text. The program now (`d578c7a3`) accepts it. The refusal was a fault and never a rule, and
 neither program was published. All other cases gave the same with both.
 
+Two things came of it. The message about a missing entry names every step when a copy has it. And two projects with the same approvals are spoken of before anybody signs: in `scion check`, and in
+`scion knowledge approval`, which then says "Do not sign yet". That last line was not asked for. The workstream added it because signing is when it goes wrong; it is said only when two projects share
+their approvals, and a test holds both. The next reader may find it too much.
+
 ### Which tree each check was of
 
 | Check | Tree |

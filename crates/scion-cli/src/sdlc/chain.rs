@@ -30,6 +30,10 @@ use crate::receipts::git;
 /// Where the entries are.
 pub(super) const DIR: &str = "docs/sdlc/approvals";
 
+/// How two projects get apart that went on with the same approvals. All of it: each step alone leaves one of them or both stuck.
+const APART: &str = "In one commit, bring over to the original what the copy has signed since, each entry with its .sig, move the copy to another directory, \
+                     and take `docs/sdlc/approvals` out of it there. Then it begins a list of its own";
+
 /// What a signature is for, so that one made for a commit or a login cannot be used here.
 pub(super) const NAMESPACE: &str = "scion-approval";
 
@@ -89,6 +93,9 @@ pub(super) struct Chain {
     /// Why nothing could be verified here.
     pub(super) trouble: Option<String>,
     pub(super) findings: Vec<Finding>,
+    /// Other projects of the repository that have entries of this chain, while all of theirs are here. Each with whether it lacks one of these:
+    /// then somebody has signed here alone, and it fails.
+    twins: BTreeMap<String, bool>,
 }
 
 impl Chain {
@@ -116,13 +123,13 @@ impl Chain {
             chain.wrong(&name(signature), "this signs an entry that is not there: an entry is never taken away, bring it back from Git".to_string());
         }
         match gone(root, &waiting.iter().map(|entry| entry.hash.clone()).collect()) {
-            Ok(gone) => {
+            Ok((gone, twins)) => {
+                chain.twins = if gone.values().any(Option::is_some) { BTreeMap::new() } else { twins };
                 for (file, other) in gone {
                     let how = other.map_or_else(
                         || format!("Bring both files back: `git log --full-history -- ':(top,icase){file}*'`"),
                         |other| format!(
-                            "{other} has it: one of the two is a copy of the other, and both went on with the same approvals. In one commit, bring over to the original what the \
-                             copy has signed since, each entry with its .sig, move the copy to another directory, and take `{DIR}` out of it there. Then it begins a list of its own"
+                            "{other} has it: one of the two is a copy of the other, and both went on with the same approvals. {APART}"
                         ),
                     );
                     chain.wrong(&file, format!("Git had this entry with its signature and it is gone: an entry is never taken away. {how}"));
@@ -339,6 +346,21 @@ impl Chain {
         Ok(found)
     }
 
+    /// What to do about a copy of the project, as long as nothing is missing here. Empty without one.
+    pub(super) fn of_twins(&self) -> String {
+        if self.twins.is_empty() {
+            return String::new();
+        }
+        let twins = self.twins.keys().cloned().collect::<Vec<_>>().join(" and ");
+        if self.twins.values().any(|lacks_one| *lacks_one) {
+            return format!("{twins} has the same approvals up to a point, so one is a copy of the other, and what was signed here since makes the other fail. {APART}");
+        }
+        format!(
+            "{twins} has the same approvals, so one is a copy of the other, and once either signs the other fails. Before that, take `{DIR}` out of the copy and let it begin a \
+             list of its own. If the copy is committed already, move it to another directory as well"
+        )
+    }
+
     /// How many entries count.
     pub(super) fn verified(&self) -> usize {
         self.counts.iter().filter(|counts| **counts).count()
@@ -498,17 +520,19 @@ fn history(root: &Path, from: &str, files: &str) -> Result<(Had, BTreeMap<String
 /// any more, or the chain could be left behind and another begun. With each goes the other project that has it now, if one does. It is missing
 /// all the same: a copy from before a rejection would look approved.
 ///
+/// The second answer is every other project that has an entry of this chain, and whether it lacks another one.
+///
 /// An entry with a signature that nobody in any list made was never one. It may go, or a wrong key could not be put right.
 ///
 /// # Errors
 /// When Git does not have all of it.
-fn gone(root: &Path, here: &BTreeSet<String>) -> Result<Gone, String> {
+fn gone(root: &Path, here: &BTreeSet<String>) -> Result<(Gone, BTreeMap<String, bool>), String> {
     if git(root, &["rev-parse", "--git-dir"]).is_err() {
         let why = "this is no Git repository, and it is Git that knows whether an entry is missing";
-        return if root.join(DIR).is_dir() { Err(why.to_string()) } else { Ok(Gone::new()) };
+        return if root.join(DIR).is_dir() { Err(why.to_string()) } else { Ok((Gone::new(), BTreeMap::new())) };
     }
     if git(root, &["rev-parse", "--verify", "HEAD^{commit}"]).is_err() {
-        return Ok(Gone::new());
+        return Ok((Gone::new(), BTreeMap::new()));
     }
     if git(root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
         return Err("this clone has only the newest commits: `git fetch --unshallow`".to_string());
@@ -547,10 +571,12 @@ fn gone(root: &Path, here: &BTreeSet<String>) -> Result<Gone, String> {
     let listed = git(&top, &["ls-files", "-z", "--cached", "--others", "--", &format!(":(glob)**/{DIR}/*.toml")])?;
     // Where each signed entry of another project is.
     let mut elsewhere: BTreeMap<String, String> = BTreeMap::new();
+    let mut theirs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for file in listed.split('\0') {
         let Some((project, _)) = file.split_once(DIR).filter(|(project, _)| top.join(project) != root && Settings::is_set(&top.join(project)) == Some(true)) else { continue };
         if let Some(entry) = Entry::read(&top.join(file)).ok().filter(|entry| entry.is_signed) {
             let project = if project.is_empty() { "the project at the top of the repository".to_string() } else { format!("`{}`", project.trim_end_matches('/')) };
+            theirs.entry(project.clone()).or_default().insert(entry.hash.clone());
             elsewhere.insert(entry.hash, project);
         }
     }
@@ -559,7 +585,8 @@ fn gone(root: &Path, here: &BTreeSet<String>) -> Result<Gone, String> {
         let missing = entries.iter().filter(|(hash, _)| !here.contains(*hash) && (own.contains(place) || !elsewhere.contains_key(*hash)));
         gone.extend(missing.map(|(hash, file)| (file.clone(), elsewhere.get(hash).cloned())));
     }
-    Ok(gone)
+    let twins = theirs.into_iter().filter(|(_, entries)| !entries.is_disjoint(here)).map(|(project, entries)| (project, !here.is_subset(&entries)));
+    Ok((gone, twins.collect()))
 }
 
 /// A text on the disk for as long as `ssh-keygen` reads it.

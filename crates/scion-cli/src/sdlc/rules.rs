@@ -412,6 +412,8 @@ impl<'a> Judge<'a> {
             [one] => format!("; {one} alone may approve: work and approval are not separated"),
             _ => format!("; {} may approve", people.join(", ")),
         };
+        let copy = self.chain.of_twins();
+        let who = if copy.is_empty() { who } else { format!("{who}. {copy}") };
         if !open.is_empty() {
             let more = if open.len() > 5 { format!(" and {} more", open.len() - 5) } else { String::new() };
             return Line::Open(format!("{} open: {}{more}; {verified}{who}", open.len(), open[..open.len().min(5)].join(", ")));

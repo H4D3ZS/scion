@@ -701,6 +701,12 @@ fn a_copy_that_was_signed_in_gets_apart_as_the_message_says() {
         assert!(message.contains(said), "{said}: {message}");
     }
     assert!(!message.contains("git log"), "{message}");
+    // Where it was signed nothing fails, and it is too late for what one does before: that alone would leave both stuck.
+    two.accepts();
+    let line = two.judge().approvals;
+    let heard = said(&line);
+    assert!(heard.contains("`one` has the same approvals up to a point") && heard.contains("bring over to the original what the copy has signed since"), "{heard}");
+    assert!(!heard.contains("Before that"), "{heard}");
 
     for end in ["", ".sig"] {
         one.write(&format!("{entry}{end}"), &two.read(&format!("{entry}{end}")));
@@ -722,6 +728,50 @@ fn a_copy_that_was_signed_in_gets_apart_as_the_message_says() {
             project.approve("REQ-0001", "owner");
             project.commit();
         }
+    }
+}
+
+/// It is said of a copy while that is easy to put right, and it fails nothing.
+#[test]
+fn a_copy_is_spoken_of_before_anybody_signs_in_it() {
+    let home = Home::new("");
+    let (one, two) = copied(&home);
+    for is_committed in [false, true] {
+        for (project, other) in [(&one, "`two`"), (&two, "`one`")] {
+            project.accepts();
+            let line = project.judge().approvals;
+            assert!(matches!(&line, Line::Ran(said) if said.contains(&format!("{other} has the same approvals, so one is a copy of the other"))), "{is_committed}: {line:?}");
+            // And where it would go wrong: to whoever is about to sign.
+            let (ok, out) = project.scion(&["knowledge", "approval", "REQ-0001"], &[]);
+            assert!(ok && out.contains("Do not sign yet") && out.contains(other), "{out}");
+            project.remove(out.split_whitespace().next().unwrap());
+        }
+        if !is_committed {
+            home.commit();
+        }
+    }
+    // A project of its own beside them is none.
+    let other = project_in(&home, "other");
+    rejected(&other);
+    assert!(!said(&other.judge().approvals).contains("is a copy of"), "{:?}", other.judge().approvals);
+    let (ok, out) = other.scion(&["knowledge", "approval", "REQ-0001"], &[]);
+    assert!(ok && !out.contains("Do not sign yet"), "{out}");
+}
+
+/// A copy that leaves the approvals out before its first commit is a project of its own.
+#[test]
+fn a_copy_without_the_approvals_is_a_project_of_its_own() {
+    let home = Home::new("");
+    let (one, two) = copied(&home);
+    fs::remove_dir_all(two.root().join("docs/sdlc/approvals")).unwrap();
+    two.first_list("owner");
+    for project in [&two, &one] {
+        project.approve("REQ-0001", "owner");
+        project.commit();
+    }
+    for project in [&one, &two] {
+        project.accepts();
+        assert!(!said(&project.judge().approvals).contains("is a copy of"), "{:?}", project.judge().approvals);
     }
 }
 

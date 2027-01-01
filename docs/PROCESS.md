@@ -159,7 +159,7 @@ It does not know everything:
   Make the first list once, on the main branch: two first lists exclude each other.
 - **A copied project is not told apart from the one it was copied from.** Projects that were begun separately are: the first entry has a random word in it. A copy takes the word with it.
   - *Inside one repository* (`cp -r one two`): as soon as one of them signs, the other fails with "it is gone", and can sign nothing more. That can be the original. Leave
-    `docs/sdlc/approvals` out of the copy before its first commit, and begin a list of its own. If it is committed already, do all of this in one commit: bring every entry that the copy
+    `docs/sdlc/approvals` out of the copy before its first commit, and begin a list of its own. `scion check` says so in both until somebody signs, and fails nothing. If it is committed already, do all of this in one commit: bring every entry that the copy
     has signed since over to the original, with its `.sig`; `git mv` the copy to another name; take `docs/sdlc/approvals` out of it. Then begin a list there. The message says the same. Bringing
     the entry over and nothing else helps until the next signature, and moving the copy and nothing else leaves both stuck if it had signed something.
   - *A fork by somebody on the list:* nothing to do, also when the two are merged later. But once the fork has fetched the first repository, a rejection there stops its release of the same number.
