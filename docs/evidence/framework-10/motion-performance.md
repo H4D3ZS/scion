@@ -211,16 +211,16 @@ It was done at `f84b2016` and said *not ready*: one critical fault, seven major 
 |---|---|---|
 | 1. Critical: rows fly when a list is flung within 0.7 s of a drop | up to 466 points from their place | at most one row, of those that still make room |
 | 2. The layout depended on what was shown before | 2 of 12,000 trees | 0 of 12,002, among them those two |
-| 3. Android: a flick had no speed | 1,500 px/s told as 14, calculated; −39 in the runner's own Java | 1,500, within 60 (JVM) |
+| 3. Android: a flick had no speed | 1,500 px/s told as 14, calculated; −39 in the runner's own Java | 1,500, within 60 (JVM). Four flicks of a card were told to the point (**emulator**): 1,500 px/s as 545 points, 3,000 as 1,091, 500 as 182 |
 | 4. Android: the drag jumps to the other finger | read; seen in the runner's own Java | the drag ends with the finger that began it (JVM) |
 | 5. A row is missing after a sync during a drag | 180 of 400 lists | 0 of 400 |
-| 6. The phone goes dark with a row in the hand | it stays at 1.03 times its size; rows fly up to 800 points later | the finger keeps the row, and nothing flies |
+| 6. The phone goes dark with a row in the hand | it stays at 1.03 times its size; rows fly up to 800 points later | the finger keeps the row, and nothing flies. Seen: dark in the middle of a drag, the row went on with the finger and lay down, and the list was even after it was thrown (**emulator**) |
 | 7. A tree is replaced under a finger | the card hangs 30 points from its place | it goes home |
 | 8. A card grows through `request_rebuild()` | the title at 30 % of its height | at its height, all the way |
 | 9. A picture leaves its card on the way | it stays cropped | the host hears that it is whole |
-| 10. Android keeps the first settings of a zoom | read | new ones are sent. *Compiled*, no test |
+| 10. Android keeps the first settings of a zoom | read | new ones are sent. Seen with a picture that has no double tap in the dark: two quick taps zoom in the light, are "Taps: 2" in the dark, and zoom again after it (**emulator**) |
 | 11. Zoom becomes no number | 1 of 4,000 sequences of fingers, 39 of 4,000 with absurd factors | 0 of 4,000 each. A place that is none is refused; where it came from was not found |
-| 12. An exit under Reduce Motion ends at once | read | it fades in its place, as it did in a rebuild. *Compiled*, no test |
+| 12. An exit under Reduce Motion ends at once | read | it fades in its place, as it did in a rebuild. Seen over three to four frames of a recording at 30 a second, and gone after that; with the usual setting it also moves (**emulator**) |
 
 Six corrections were taken out again, one at a time, and the test of each noticed (at `a6ea55d5`):
 
@@ -229,19 +229,29 @@ Six corrections were taken out again, one at a time, and the test of each notice
 | letting go of a row whose item is gone | "row 3 hangs on the finger, at 300" |
 | calling the glide off for a recycled row (1) | "flung 17 ms after the drop, a row is drawn 382.29 points from its place", the reader's own number |
 | filling the place of a row that was put down (5) | "row 4 (row 3, scrolled to 0) is shown 0 times"; the random lists fail as well |
-| asking the app and not the style whether a row wraps (2) | trees 747 and 888 differ, the two that the reader had found |
+| asking the app and not the style whether a row wraps (2) | trees 747 and 888 differ, the two that the reader had found. And by name, `a_row_that_gave_way_and_that_a_rule_then_has_wrap`: "the row in it reaches out of its box", to 188 points of 140 |
 | a picture that goes with its place (section 6) | "no closer than it was": 20 points high instead of 40 |
 | catching up after a rest (section 10), in the real UIKit host | "the app was told of 1100 ms, and 3035 passed" |
 
+The test by name was written four times. The first three passed without the correction too, each for a reason of its own: a word broke, and the row gave way for that; no width had changed, and the rows stayed as they were; and in a row that has not given way a word may be pressed to nothing, so it broke after all. What the fault needs is a row that gave way, a phone that is turned, a rule that has this row wrap then, and in it a row whose children have a least width of their own.
+
 Findings 6, 7, 8, 9 and 11 were not taken out one by one: the same programs showed them before they were corrected.
 
-Tiers: **headless**, and **JVM** where it says so. None of the twelve was looked at on a device since.
+Tiers: **headless**, and **JVM** or **emulator** where it says so (Android 16, API 36). Not looked at on a device: 1, because the tool that moves the finger needs 0.73 s from one gesture to the next; 4, because it has one finger; 5, 7, 8, 9 and 11. No phone was there.
+
+**Finding 12 took three corrections.** The first had no effect that anybody could see: a view that leaves without a rebuild was detached before its exit began. The second kept it in its place, and with the usual setting it left as it should, but under Reduce Motion it was still gone in one frame: both hosts started the exit by themselves and not through the engine, which knows the 150 ms. Only the emulator showed either. How long the fade takes was not measured, the recording is too coarse for it.
+
+**How wide finding 3 was.** Every view with `.on_pan_motion(..)` on Android, and so every `BottomSheet` that the framework draws there. A row that is swiped aside (`SwipeTracker`) was not among them, and was rightly left alone: the finger is on the row, and only what is in it moves.
+
+The finger's part of `a6ea55d5` was published alone, as `e69ae721`. Checked on that commit: the runner was built again; the JVM tests passed (4, 68 and 5; 1 is ignored because it only prints); clippy for the Android target passed; `scion sdk verify` passed for the 4 pinned files.
+
+**A sheet at its lower height** was found beside it, and is no part of the twelve. The distance that closes a sheet was counted from its upper height, also when it lay at the lower one.
 
 **What the reader said of this record's honesty:**
 
 - `a_drag_ends_when_its_item_goes_away` passed without the correction it was written for. It looks now at what a person sees: the finger is still down, and every row is at home.
 - These tests of Android's pictures and gestures only look for text in the Java source: `the_android_pan_recognizer_only_reports_samples`, `a_draggable_view_still_gets_its_taps`, `a_cropping_image_is_clipped_to_its_own_frame`, `a_picture_that_grows_is_never_away_in_between`, `no_picture_is_decoded_on_the_main_thread`, `pictures_are_given_back_when_memory_is_short`, and half of `java_velocity_and_pacing_match_rust`. The finger, the taps on a zoomed picture and the page out of its card run the runner's own Java since (`runner_jvm_tests.rs`). For the pictures the loader would have to become a class of its own, as the finger's is, or the tests would have to run on a device.
-- Neither Finance nor Travel uses `ReorderableList` or `zoomable_image`. Only the gestures app does.
+- Neither Finance nor Travel uses `ReorderableList` or `zoomable_image`. Only the gestures app does. By reading, one screen has an honest place for the first: a saved list in Travel, whose order the traveller chooses with two buttons per row today. What it needs there is in section 12. On a page where a copy of the list is put in order, which is how Travel is to get it, nothing leaves the list and comes back under the finger. So the faults 1, 5 and 6 are still guarded by the tests and the gestures app alone. Travel's gallery is no place for the second yet: its pictures are 1,080 pixels wide, a phone shows them on about as many, and a zoomed picture inside a `Carousel` has not been tried.
 
 **What follows from the tree, exactly:** the place and the size of everything follow from the tree, its texts and the window, also in rows that give way. A layout engine that had been through up to 14 changes gave the same as a new one in 12,002 random trees. An independent reading had found two in 12,000 where it did not: a rule for another window had a row wrap that had given way before. Not covered: a patch like `set_width_pct(None)` leaves `Auto`, and not the width that the builder wrote.
 
@@ -277,6 +287,8 @@ On the Mac UIKit needs about 130 ms before it asks for the screen, building it t
 ## 12. Open
 
 - no frame rate was measured: no phone is here. What is asked of a screen is in [refresh-rate.md](refresh-rate.md);
+- no real application on this branch uses `ReorderableList` or `zoomable_image`, so what guards them is their own tests and the gestures app. For a saved list in Travel: the list wants one height for all rows, and there a row wraps when the type is large; it scrolls by itself, and there the page does; and a tap on a row opens the place, which was not tried together with the long press that lifts it. The two buttons, or a menu that does the same, have to stay for somebody who cannot drag;
+- `notifications_jvm_tests` failed once in a full run ("the system does not wait for ever: wanted given up, got message"), at a load of over 20, and passed three times out of three alone. It is a known fault of that test, and not of anything here: under load it can take the end of one push for that of the next. The repair was not in this branch;
 - the first frame of many rows still grows faster than they do, without a field and without a signal as well: where, is not found;
 - Finance's first screen was still drawn in every frame 0.8 s after it was shown (one trace on the emulator). Whether that ends was not looked at;
 - the release link with `lto = "fat"` fails for Mac Catalyst ("failed to load bitcode"), and "thin" works. The cause was not looked for;
