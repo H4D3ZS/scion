@@ -217,3 +217,15 @@ fn what_is_around_a_screen_may_reach_under_a_cutout_and_what_it_shows_may_not() 
     // Inside a screen the insets have been applied, so a plain container that crosses them has overflowed.
     assert_eq!(flagged(780.0), ["control", "in the screen", "past the window", "text"]);
 }
+
+/// A program of somebody's own may give `run_harness` a builder that borrows. It is only compiled here: nothing else compares the
+/// bounds of a public function with those it had.
+#[test]
+fn a_harness_takes_a_builder_that_borrows() {
+    fn compiles(title: &str) -> i32 {
+        scion_cli::verify::run_harness("mine", |rt| {
+            let _ = (rt.node_count(), title.len());
+        })
+    }
+    let _: fn(&str) -> i32 = compiles;
+}
