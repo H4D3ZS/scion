@@ -98,6 +98,8 @@ fn enter(name: &str) {
         Err(why) => return heard::note(format!("not signed in: {}", why.message())),
     }
     if let Err(why) = kv().set(SIGNED_IN, &true) {
+        // Not half: pushes for somebody who is not let in would come all the same.
+        leave();
         heard::note(format!("not signed in: {why}"));
     }
 }
