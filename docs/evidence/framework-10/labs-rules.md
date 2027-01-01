@@ -85,6 +85,21 @@ midnight. It asks now. No test here shows it.
 They ran before the last seven changes of style and before the move to `c4238268`, which touches no crate. Pictures did not find the faults
 above, and they do not prove that there are no others.
 
+## What is said when something could not be kept
+
+Where the system ended an app in the background and what was typed did not come back, the page or the sheet it was typed in says so, in one
+line, until something else is typed there. Pages that lose only how far they were scrolled say nothing, and neither does the passcode, which is
+never kept.
+
+| What | Tier | State |
+|---|---|---|
+| A note of 210,000 characters in a form is lost, and the form says it; a normal restart says nothing | headless | **passed** in both apps, before the line learned to go away |
+| The same in a sheet: it says so when it is opened again, and the page beneath does not | headless | **passed** in Finance |
+| The line goes with the first thing that is typed, and is not there for the next goal | headless | **passed** in Finance |
+| A payment was changed while the app did not run: its form starts afresh, whichever field was being typed in, and says it | headless | **passed** in Finance |
+| No screen at all could be kept, or the app was ended twice before the form was opened | | **not shown by these tests.** They go as far as one lost form and one restart. The framework's own tests have it (`each_screen_says_it_when_no_screen_could_be_kept`, `9606d44a`) |
+| Sheets that load an existing text when they are opened, such as the note of a stop | | nothing is said there |
+
 ## On the Android emulator
 
 API 36, 1080 by 2340 pixels, the two apps as they were at `d500ff41`. **Their packages were made from the root of the repository, which takes the

@@ -225,3 +225,23 @@ fn a_switch_to_dark_in_another_window_costs_nothing_that_was_typed() {
     }
     assert!(emptied.is_empty(), "{} of {} steps:\n{}", emptied.len(), PLANNING.len(), emptied.join("\n"));
 }
+
+const LOST: &str = "What you had typed here could not be kept.";
+
+#[test]
+fn a_form_says_when_what_was_typed_could_not_be_kept_and_only_then() {
+    let root = Scratch::new("restoration-too-much");
+    let mut rt = Runtime::new();
+    rt.build(|cx| Store::at(cx, TODAY, &*root)).update_traveller(|me| me.onboarded = true);
+    drop(rt);
+    for (note, is_lost) in [("Bring water".to_string(), false), ("x".repeat(210_000), true)] {
+        let (mut h, app) = launch(&root, None);
+        go(&mut h, app, Route::AddStop(1, 0));
+        assert!(h.enter("Note", &note) && !h.shows(LOST));
+        let left = h.rt.snapshot_state(|_| None).to_bytes();
+        drop(h);
+        let (h, app) = launch(&root, Some(&left));
+        assert_eq!(app.router.current(), Route::AddStop(1, 0), "the place is kept");
+        assert_eq!((h.shows(&note), h.shows(LOST)), (!is_lost, is_lost), "{:?}", h.texts().iter().map(|t| t.chars().take(60).collect::<String>()).collect::<Vec<_>>());
+    }
+}

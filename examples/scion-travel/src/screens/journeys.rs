@@ -609,7 +609,7 @@ pub fn add_stop(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize)
     let note = Field::plain(cx, "");
     let form = Form::new(cx, vec![picked]);
 
-    super::form(cx, app, "Add a stop", move |cx| {
+    super::form(cx, app, "Add a stop", vec![note], move |cx| {
         card(cx, theme, move |cx| {
             native_time_picker(cx, "Starts at", time, theme);
             what_is_in_the_way(cx, app, (journey_id, index), move || Some((minute_of(time.get()), place(), None)));
@@ -760,7 +760,7 @@ pub fn journey_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let title = if id.is_some() { "Edit journey" } else { "New journey" };
     let editing = id;
 
-    super::form(cx, app, title, move |cx| {
+    super::form(cx, app, title, vec![name, budget], move |cx| {
         prose(cx, "A name, a place, some dates, how many of you, and roughly what it is worth.", theme);
         let names: Vec<String> = cities.iter().map(|(_, name)| name.clone()).collect();
         card(cx, theme, move |cx| {
@@ -913,6 +913,7 @@ pub fn checklist(cx: &mut UiContext<'_>, app: App, id: u32) {
         });
     }));
     BottomSheet::new(theme).title("Add something").detents(vec![0.5, 0.85]).mount_native(cx, adding, move |cx| {
+        super::say_what_was_lost(cx, theme, &[fresh]);
         fresh.mount(cx, "What", "Walking shoes", theme);
         native_select_picker(cx, "Group", &GROUPS, group, theme);
         button(cx, "Add", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
@@ -960,6 +961,7 @@ pub fn budget(cx: &mut UiContext<'_>, app: App, id: u32) {
         });
     }));
     BottomSheet::new(theme).title("Add an expense").detents(vec![0.5, 0.85]).mount_native(cx, spending, move |cx| {
+        super::say_what_was_lost(cx, theme, &[expense]);
         expense.mount(cx, "How much", "45", theme);
         native_select_picker(cx, "For", &CATEGORIES, category, theme);
         button(cx, "Write it down", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {

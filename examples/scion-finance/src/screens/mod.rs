@@ -102,10 +102,40 @@ pub fn pushed_with(
     bar(title, app.theme, actions).inline().back("Back", move || close(app)).page(cx, body);
 }
 
+/// Says it where the system ended the app in the background and what was typed here did not come back: it was too much to keep, or
+/// the thing it was about has changed since. `typed` are the fields of this page or sheet, and the line goes with the first of them
+/// that somebody writes in: it is about what was lost, and not about what comes after it.
+///
+/// Only where somebody types is it asked. Other pages lose how far they were scrolled, and a line about that would teach people not to
+/// read the one that matters. A passcode is never kept, and nothing is said about it: no field, no line.
+pub fn say_what_was_lost(cx: &mut UiContext<'_>, theme: Theme, typed: &[Field]) {
+    if typed.is_empty() || !cx.started_afresh() {
+        return;
+    }
+    let before: Vec<(Field, String)> = typed.iter().map(|field| (*field, field.value.get_untracked())).collect();
+    // Once and for all: a form that was sent off is as empty as it was, and the next thing written in it is a new one.
+    let is_replaced = cx.create_signal(false);
+    cx.never_restores(is_replaced);
+    cx.use_effect(move || {
+        if before.iter().any(|(field, was)| field.value.with(|now| now != was)) {
+            is_replaced.set_if_changed(true);
+        }
+    });
+    StatusBanner::info("What you had typed here could not be kept.", theme)
+        .mount(cx)
+        .reactive(move |patch| patch.set_hidden(is_replaced.get()));
+}
+
 /// A page over the others, which is a form: a cross at the end of its bar, and no way back to the side.
-pub fn form(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
+/// `typed` are its fields: see [`say_what_was_lost`].
+pub fn form(cx: &mut UiContext<'_>, app: App, title: &str, typed: Vec<Field>, body: impl FnOnce(&mut UiContext<'_>)) {
     let theme = app.theme;
-    bar(title, theme, vec![action("xmark", "Close", move || close(app))]).inline().page(cx, move |cx| reading(cx, theme, body));
+    bar(title, theme, vec![action("xmark", "Close", move || close(app))]).inline().page(cx, move |cx| {
+        reading(cx, theme, move |cx| {
+            say_what_was_lost(cx, theme, &typed);
+            body(cx);
+        });
+    });
 }
 
 /// Leaves the screen the way it came: a form goes down again, and every other page back to the side.

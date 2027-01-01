@@ -40,6 +40,7 @@ fn new_goal_sheet(cx: &mut UiContext<'_>, app: App, sheet: Signal<bool>) {
     let due = cx.create_signal(calendar(usual));
     cx.restores_over(due);
     BottomSheet::new(theme).title("New goal").detents(vec![0.6, 0.92]).mount_native(cx, sheet, move |cx| {
+        super::say_what_was_lost(cx, theme, &[name, amount]);
         name.mount(cx, "What for", "A week in Lisbon", theme);
         amount.mount(cx, "How much", edit_money(120000, &store.currency()), theme);
         native_date_picker(cx, "Wanted by", due, calendar(first)..=calendar(last), theme);
@@ -294,6 +295,7 @@ fn contribute_sheet(cx: &mut UiContext<'_>, app: App, id: u32, sheet: Signal<boo
     );
     let form = Form::new(cx, vec![amount]);
     BottomSheet::new(theme).title("Add to this goal").detents(vec![0.5, 0.9]).mount_native(cx, sheet, move |cx| {
+        super::say_what_was_lost(cx, theme, &[amount]);
         amount.mount(cx, "Amount", edit_money(25000, &store.currency()), theme);
         cx.hstack(move |cx| {
             for quick in [25, 50, 100, 250] {

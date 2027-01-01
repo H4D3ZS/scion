@@ -310,7 +310,7 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let carry = cx.create_signal(seed.carry_over);
     let title = if id.is_some() { "Edit budget" } else { "New budget" };
 
-    super::form(cx, app, title, move |cx| {
+    super::form(cx, app, title, vec![limit], move |cx| {
         section_heading(cx, "Category", theme, None);
         cx.hstack(move |cx| {
             for (index, option) in Category::SPENDING.into_iter().enumerate() {

@@ -391,7 +391,7 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
     let text = Field::plain(cx, current.text.clone());
     let account_ids: Vec<u32> = accounts.iter().map(|a| a.id).collect();
 
-    super::form(cx, app, "Filters", move |cx| {
+    super::form(cx, app, "Filters", vec![text, min, max], move |cx| {
         card(cx, theme, move |cx| {
             native_select_picker(cx, "Account", &account_refs, account_pick, theme);
             text.mount(cx, "Merchant or note", "Blue Bottle", theme);
@@ -706,7 +706,7 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let unit = store.currency();
 
     if account_ids.is_empty() {
-        super::form(cx, app, title, move |cx| {
+        super::form(cx, app, title, Vec::new(), move |cx| {
             let words = ("building.columns", "An account comes first", "Money goes out of an account, or into one. Add the one you use most.");
             begin_here(cx, words, theme, ("Add an account", move || {
                 app.router.dismiss_animated(false);
@@ -717,7 +717,7 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     }
     let chosen = Rc::clone(&choices);
     let incomes = Category::SPENDING.len();
-    super::form(cx, app, title, move |cx| {
+    super::form(cx, app, title, vec![merchant, amount, note], move |cx| {
         SegmentedControl::new(&["Expense", "Income", "Transfer"], theme).mount_native(cx, "What it is", kind);
         // What comes in is income until something else is said, and what goes out never is. Only from here on: the control has put
         // back what it was, and that is no change.

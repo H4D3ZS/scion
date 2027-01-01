@@ -452,3 +452,92 @@ fn a_switch_to_dark_in_another_window_costs_nothing_that_was_typed() {
     }
     assert!(emptied.is_empty(), "{} of {} steps:\n{}", emptied.len(), AFTERNOON.len(), emptied.join("\n"));
 }
+
+const LOST: &str = "What you had typed here could not be kept.";
+
+/// More than the system keeps of an app is left out, and the page it was typed on is the one that says so.
+#[test]
+fn a_form_that_could_not_be_kept_says_so() {
+    let _turn = alone();
+    let root = Scratch::new("restoration-too-much");
+    let (mut h, app) = signed_up(&root);
+    go(&mut h, app, Route::TransactionForm(None));
+    assert!(h.enter("Merchant", "Blue Bottle") && h.enter("Note", &"x".repeat(210_000)));
+    assert!(!h.shows(LOST), "nothing is lost yet");
+    let left = h.rt.snapshot_state(|_| None).to_bytes();
+    drop(h);
+    let (h, app) = launch(&root, Some(&left));
+    assert_eq!(app.router.current(), Route::TransactionForm(None), "the place is kept");
+    assert!(!h.shows("Blue Bottle") && h.shows(LOST), "{:?}", h.texts());
+    let problems = h.audit("a form that says what was lost");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A form about a payment that is another one by now starts afresh whole, also when it was the note that was being typed and not the
+/// name that has changed: the note may have been about that name. Either way the form says that something was lost.
+#[test]
+fn a_form_about_something_that_has_changed_since_says_what_was_lost_and_only_then() {
+    let _turn = alone();
+    for (field, typed) in [("Note", "half a no"), ("Merchant", "Half a na")] {
+        let root = Scratch::new("restoration-changed");
+        let (mut h, app) = signed_up(&root);
+        let id = app.store.with(|l| l.transactions[0].id);
+        go(&mut h, app, Route::TransactionForm(Some(id)));
+        assert!(h.enter(field, typed));
+        let left = h.rt.snapshot_state(|_| None).to_bytes();
+        drop(h);
+        let (h, app) = launch(&root, Some(&left));
+        assert!(h.shows(typed) && !h.shows(LOST), "nothing was lost: {:?}", h.texts());
+        // Something else writes another name on it while the app does not run.
+        let held = app.store.transaction(id).expect("it is there");
+        app.store.edit_transaction(scion_finance::data::Transaction { merchant: "Somebody else".into(), ..held });
+        drop(h);
+        let (h, _) = launch(&root, Some(&left));
+        assert!(h.shows("Somebody else"), "{:?}", h.texts());
+        assert!(!h.shows(typed) && h.shows(LOST), "{field}: {:?}", h.texts());
+    }
+}
+
+/// The line stands where nothing was lost on no page that can be opened.
+#[test]
+fn a_restart_that_lost_nothing_says_nothing() {
+    let _turn = alone();
+    let root = Scratch::new("restoration-nothing-lost");
+    for route in [Route::TransactionForm(None), Route::AccountForm(Some(1)), Route::BudgetForm(None), Route::Filters, Route::Goals] {
+        let (mut h, app) = signed_up(&root);
+        go(&mut h, app, route);
+        let left = h.rt.snapshot_state(|_| None).to_bytes();
+        drop(h);
+        let (h, app) = launch(&root, Some(&left));
+        assert_eq!(app.router.current(), route);
+        assert!(!h.shows(LOST), "{route:?}: {:?}", h.texts());
+    }
+}
+
+/// A sheet over a page is no page of its own. It asks inside of itself, and says it when it is opened again.
+#[test]
+fn a_sheet_that_could_not_be_kept_says_so_when_it_is_opened_again() {
+    let _turn = alone();
+    for (typed, is_lost) in [("A canoe".to_string(), false), ("x".repeat(210_000), true)] {
+        let root = Scratch::new("restoration-sheet");
+        let (mut h, app) = signed_up(&root);
+        go(&mut h, app, Route::Goals);
+        assert!(!h.shows(LOST), "nobody opened it yet");
+        assert!(h.tap("New goal", A11yRole::Button) && h.enter("What for", &typed), "{:?}", h.texts());
+        let left = h.rt.snapshot_state(|_| None).to_bytes();
+        drop(h);
+        let (mut h, app) = launch(&root, Some(&left));
+        assert_eq!(app.router.current(), Route::Goals);
+        if is_lost {
+            assert!(!h.shows(LOST), "the page under it lost nothing that somebody typed: {:?}", h.texts());
+            assert!(h.tap("New goal", A11yRole::Button), "the sheet is closed again");
+        }
+        assert_eq!((h.shows(&typed), h.shows(LOST)), (!is_lost, is_lost), "{} characters", typed.len());
+        // It goes with the first thing that is written, and is not there for the next goal.
+        assert!(h.enter("What for", "A tent") && !h.shows(LOST), "{:?}", h.texts());
+        assert!(h.enter("How much", "90") && h.tap_text("Start saving"));
+        h.rt.enter(|| app.router.pop());
+        h.relayout();
+        assert!(h.tap("New goal", A11yRole::Button) && !h.shows(LOST), "a new goal lost nothing: {:?}", h.texts());
+    }
+}

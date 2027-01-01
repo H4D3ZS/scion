@@ -42,6 +42,7 @@ fn new_document(cx: &mut UiContext<'_>, app: App, adding: Signal<bool>) {
     cx.restores_over(until);
     let (first, last) = (calendar(store.today), calendar(store.today.plus_days(20 * 365)));
     BottomSheet::new(theme).title("Add a document").detents(vec![0.65, 0.92]).mount_native(cx, adding, move |cx| {
+        super::say_what_was_lost(cx, theme, &[title, reference]);
         title.mount(cx, "What it is", "Passport", theme);
         native_select_picker(cx, "Kind", &Document::KINDS, kind, theme);
         native_date_picker(cx, "Good until, or leaves on", until, first..=last, theme);

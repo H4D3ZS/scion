@@ -203,6 +203,7 @@ pub fn profile_setup(cx: &mut UiContext<'_>, app: App) {
     let currency = cx.create_signal(CURRENCIES.iter().position(|c| *c == saved.currency).unwrap_or(0));
 
     super::pushed(cx, app, "About you", move |cx| {
+        super::say_what_was_lost(cx, theme, &[name, email]);
         cx.text("What to call you, and what your money is counted in. The email is only shown on your page, and can stay empty.")
             .text_style(TextStyle::body(theme).color(theme.ink_secondary).line_height(1.4));
         card(cx, theme, move |cx| {
@@ -465,7 +466,7 @@ pub fn pin_management(cx: &mut UiContext<'_>, app: App) {
     let already_locked = store.profile().lock;
     let on = cx.create_signal(already_locked);
 
-    super::form(cx, app, "Passcode", move |cx| {
+    super::form(cx, app, "Passcode", Vec::new(), move |cx| {
         card(cx, theme, move |cx| {
             toggle_switch(cx, "Require a passcode", on, theme);
             cx.text("Turning this off clears the stored digits.")

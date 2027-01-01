@@ -202,7 +202,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let title = if id.is_some() { "Edit account" } else { "New account" };
 
     let deleting = cx.create_signal(false);
-    super::form(cx, app, title, move |cx| {
+    super::form(cx, app, title, vec![name, last4, balance], move |cx| {
         card(cx, theme, move |cx| {
             name.mount(cx, "Name", "Everyday checking", theme);
             let labels: Vec<&str> = AccountKind::ALL.iter().map(|k| k.label()).collect();

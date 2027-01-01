@@ -419,7 +419,7 @@ fn nothing_called(text: &str, narrowed: bool) -> String {
 /// 5 — the filter set, as its own screen. The same controls are mounted in the detented sheet on
 /// [`discover`]; this is the addressable form of them, so a deep link and the back gesture work.
 pub fn filters(cx: &mut UiContext<'_>, app: App) {
-    super::form(cx, app, "Filters", move |cx| {
+    super::form(cx, app, "Filters", Vec::new(), move |cx| {
         filter_controls(cx, app, move || super::close(app));
     });
 }

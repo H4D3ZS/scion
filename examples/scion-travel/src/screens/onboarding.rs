@@ -99,6 +99,7 @@ pub fn taste(cx: &mut UiContext<'_>, app: App) {
     let paces: Vec<&str> = Pace::ALL.iter().map(|p| p.label()).collect();
 
     super::pushed(cx, app, "What you are after", move |cx| {
+        super::say_what_was_lost(cx, theme, &[name]);
         crate::ui::prose(
             cx,
             "Three answers, and the places you see are the ones worth your time. Nothing here is sent anywhere.",

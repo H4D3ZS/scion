@@ -132,6 +132,7 @@ pub fn lists(cx: &mut UiContext<'_>, app: App) {
         });
     }));
     BottomSheet::new(theme).title("A new list").detents(vec![0.4, 0.75]).mount_native(cx, naming, move |cx| {
+        super::say_what_was_lost(cx, theme, &[fresh]);
         fresh.mount(cx, "Name", "Next spring", theme);
         button(cx, "Create", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
             if !form.submit() {
