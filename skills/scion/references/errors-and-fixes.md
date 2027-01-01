@@ -28,7 +28,7 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | SCION006 `unsafe` outside the FFI modules | Remove it; app code never needs `unsafe`. |
 | SCION008 secret stored with `storage::kv()` | `scion add secure-store`, then `scion::sdk::secure_store::set("session", &token)`: the Keychain or the Keystore. Never `kv()`. |
 | SCION009 raw hex color literal in a UI module | Use theme tokens: `theme.accent`, `theme.ink`, `theme.surface`, `theme.danger`, ... |
-| SCION010 money field typed as float | `price_cents: i64`; format at the edge: `format!("${}.{:02}", c / 100, c % 100)`. |
+| SCION010 money field typed as float | `price_cents: i64`; write it with `money(cents, "$")`. |
 | SCION011 `.lazy_list(..)` or `.lazy_list_templated(..)` in a screen | Use `virtual_list(..)` or `VirtualList::builder(..)`. A `.template_id(1)` no longer silences it, and never fixed it: `cx.lazy_list` is deprecated and draws no rows on any host. |
 | SCION011 `Query` view misses `QueryState::Loading` / `QueryState::Error` | `match` every state: `Idle`, `Loading`, `Ready`, `Stale`, `Error`. |
 | SCION014 `cargo check failed` | Read the embedded rustc errors and fix them with the rows above. |

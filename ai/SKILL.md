@@ -80,7 +80,7 @@ signatures, platform limits, and what Scion does not have. It names what it left
 4. `scion check --strict`: static guardrails SCION001-SCION028. Fix every diagnostic.
 5. `scion verify --summary`: layout, contrast and accessibility of every screen in `Route::every_route`, on 24
    device scenarios each.
-6. `cargo test` (recipe 18 below), then repeat until everything passes.
+6. `cargo test` (recipe 18 below). `scion verify --gate` runs 4 to 6 at once and gives one short answer: repeat it until everything passes.
 
 A failure you do not recognise: `scion docs --task task.md --error fail.log`, or
 `references/errors-and-fixes.md`. `references/checks-and-tools.md` explains the tiers and MCP tools.
@@ -613,7 +613,7 @@ scheme = "shop"
 
 A test follows one with `router.handle_deep_link("shop://product/42")`, which is false for a link no screen answers.
 
-**Behind a sign-in:** `router.gate(signed_in, AppRoute::SignIn)` right after the router is made, where `fn signed_in() -> bool` reads
+**Behind a sign-in** (the whole of it: `signing-in.md`): `router.gate(signed_in, AppRoute::SignIn)` right after the router is made, where `fn signed_in() -> bool` reads
 what you know of the session. While it says no, `SignIn` covers every screen and a link waits. Call `router.refresh_gate()` after each
 change, and `signed_out()` in the one place that signs somebody out, after what you keep yourself is deleted: it returns what is `left`
 (screens, reminders, a widget) and why. The token belongs in `scion::sdk::secure_store` (`scion add secure-store`), never in `storage::kv()`.
@@ -621,6 +621,136 @@ change, and `signed_out()` in the one place that signs somebody out, after what 
 `.prepare(|rt| ...)` puts the app's stores in the state a fixture is about, such as `ScreenState::Empty`.
 
 What comes back after the system ended the app: `starting-again.md`.
+
+### Sign in: the form, the gate and the token together
+
+`scion add secure-store`. The gate covers every screen until there is a session; a link that arrives waits behind it.
+
+```rust,ignore
+use std::cell::Cell;
+
+use scion::prelude::*;
+use scion::sdk::secure_store;
+
+const SESSION: &str = "session";
+
+thread_local! {
+    /// Asked at every move of the router, so the answer of the Keychain is kept.
+    static SIGNED_IN: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn signed_in() -> bool {
+    let ask = || match secure_store::get(SESSION) {
+        Ok(found) => {
+            SIGNED_IN.set(Some(found.is_some()));
+            found.is_some()
+        }
+        // It cannot be read now, as before the phone was first unlocked. Nobody is in, and it is asked again.
+        Err(_) => false,
+    };
+    SIGNED_IN.get().unwrap_or_else(ask)
+}
+
+/// Keeps the token in the Keychain or the Keystore. Call `router.refresh_gate()` after it.
+fn keep_session(token: &Redacted<String>) -> Result<(), PlatformError> {
+    secure_store::set(SESSION, token.expose())?;
+    SIGNED_IN.set(Some(true));
+    Ok(())
+}
+
+/// The one place that signs somebody out. Then `router.refresh_gate()`.
+pub fn end_session() -> Result<(), PlatformError> {
+    secure_store::delete(SESSION)?;
+    SIGNED_IN.set(Some(false));
+    // Their screens, reminders and widgets are not for the next one.
+    for left in signed_out().left {
+        eprintln!("{} is still there: {}", left.what, left.why.message());
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct Session {
+    token: String,
+}
+
+async fn ask_server(email: String, password: String) -> Result<Redacted<String>, Failure> {
+    let api = net::Client::new("https://api.example.com");
+    let session: Session = api.json(api.post("/sessions").json(&[email, password])?).await?;
+    Ok(Redacted::new(session.token))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AppRoute {
+    SignIn,
+    Home,
+}
+
+impl Route for AppRoute {
+    fn route_id(&self) -> String {
+        if *self == Self::SignIn { "sign-in".into() } else { "home".into() }
+    }
+    fn from_route_id(id: &str) -> Option<Self> {
+        [Self::SignIn, Self::Home].into_iter().find(|route| route.route_id() == id)
+    }
+    fn every_route() -> Vec<RouteFixture<Self>> {
+        vec![RouteFixture::new(Self::SignIn).signed_out(), Self::Home.into()]
+    }
+}
+
+fn sign_in_screen(cx: &mut UiContext<'_>, router: Router<AppRoute>, theme: Theme) {
+    let email = Field::new(cx, "", vec![Rule::required("Enter your email"), Rule::email("Enter a valid email")]);
+    let password = Field::new(cx, "", vec![Rule::required("Enter your password")]);
+    let form = Form::new(cx, vec![email, password]);
+    let asked = cx.use_query::<()>();
+    app_bar(cx, "Sign in", theme);
+    email.mount(cx, "Email", "you@example.com", theme).test_id("email");
+    password.mount_password(cx, "Password", "Your password", theme).test_id("password");
+    cx.reactive_text(move || match asked.state() {
+        QueryState::Loading => "Signing in…".into(),
+        QueryState::Error(why) => format!("That did not work: {why}"),
+        QueryState::Idle | QueryState::Ready(()) | QueryState::Stale(()) => String::new(),
+    })
+    .test_id("note")
+    .text_style(TextStyle::caption(theme));
+    button(cx, "Sign in", ButtonVariant::Primary, theme).test_id("sign-in").on_tap(move || {
+        if form.submit() {
+            let answer = ask_server(email.value.get_untracked(), password.value.get_untracked());
+            asked.reload(move || async move {
+                keep_session(&answer.await?)?;
+                router.refresh_gate();
+                Ok::<(), Failure>(())
+            });
+        }
+    });
+}
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Shadcn.resolve(cx);
+        let router = Router::create(cx, AppRoute::Home);
+        router.gate(signed_in, AppRoute::SignIn);
+        RouterHost::new(router).mount(cx, move |cx, route| {
+            let route = route.clone();
+            PageScaffold::new(theme).mount(cx, move |cx| match route {
+                AppRoute::SignIn => sign_in_screen(cx, router, theme),
+                AppRoute::Home => {
+                    app_bar(cx, "Home", theme);
+                    button(cx, "Sign out", ButtonVariant::Secondary, theme).test_id("sign-out").on_tap(move || {
+                        if end_session().is_ok() {
+                            router.refresh_gate();
+                        }
+                    });
+                }
+            });
+        });
+    });
+}
+```
+
+- In a scaffolded app the router is in `crates/app-shell`: `SignIn` is a variant of its `AppRoute`, and `router.gate(..)` stands right after the router is made.
+- The token is `Redacted`, so no log has it. Never keep it in `storage::kv()` or in a signal that comes back after a restart.
+- A test signs in with `keep_session` before `build_app`, or it sees only this screen.
 
 ### Starting again where the user left off
 
@@ -1430,10 +1560,15 @@ Deploy to physical iOS hardware and macOS Simulators from a Mac, without Xcode's
   blocks (`redundant_a11y_hint`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
 - From an agent, the same gates are MCP tools: `scion mcp --root <project>` exposes
   `scion_check`, `scion_verify`, `scion_imports`, a read-only `search` and an atomic
-  `patch_apply` (unified diff) confined to the project root. The live-runtime tools
-  (`inspect_tree`, `tap_node`, `type_text`, `advance_clock`, `run_verify`, ...) drive the bundled
-  hello-lippie demo, not your app: use recipe 18 for yours. `--read-only` disables
-  `patch_apply`; the transport is stdio or `127.0.0.1` HTTP.
+  `patch_apply` (unified diff) confined to the project root. `--read-only` disables what writes and what runs the app; the
+  transport is stdio or `127.0.0.1` HTTP.
+- **The UI tools drive your app**, compiled and run headless in a process of its own. `open_app` builds it and opens a `route` (an id, or a
+  link); after an edit it builds again and keeps the screen and what was entered. `inspect_tree` is what can be seen. `tap_node` and
+  `type_text` take a `tag`: a tag, `test_id`, label or text. `advance_clock` moves time, `set_viewport` the size, the text size and the
+  appearance, `audit_screen` says what `scion verify` would say of the screen as it is now and where in the source it is written, and
+  `native_picture` shows a route in UIKit on a Mac. A compile error comes with file and line. `log` in an answer is what the app printed.
+  It is the real app, so a request to a server goes out; its saved data is its own and not what you have saved by hand. In a checkout of
+  Scion they drive the hello-lippie demo.
 - Picking a look: `references/themes/` has six material recipes (liquid glass, material crisp,
   editorial paper, dark forge, high-contrast utility, warm commerce) built from real tokens.
 - Before using a name no recipe shows, run `scion api search <words>` and `scion api show <name>`
@@ -1469,7 +1604,7 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | SCION006 `unsafe` outside the FFI modules | Remove it; app code never needs `unsafe`. |
 | SCION008 secret stored with `storage::kv()` | `scion add secure-store`, then `scion::sdk::secure_store::set("session", &token)`: the Keychain or the Keystore. Never `kv()`. |
 | SCION009 raw hex color literal in a UI module | Use theme tokens: `theme.accent`, `theme.ink`, `theme.surface`, `theme.danger`, ... |
-| SCION010 money field typed as float | `price_cents: i64`; format at the edge: `format!("${}.{:02}", c / 100, c % 100)`. |
+| SCION010 money field typed as float | `price_cents: i64`; write it with `money(cents, "$")`. |
 | SCION011 `.lazy_list(..)` or `.lazy_list_templated(..)` in a screen | Use `virtual_list(..)` or `VirtualList::builder(..)`. A `.template_id(1)` no longer silences it, and never fixed it: `cx.lazy_list` is deprecated and draws no rows on any host. |
 | SCION011 `Query` view misses `QueryState::Loading` / `QueryState::Error` | `match` every state: `Idle`, `Loading`, `Ready`, `Stale`, `Error`. |
 | SCION014 `cargo check failed` | Read the embedded rustc errors and fix them with the rows above. |

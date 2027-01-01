@@ -71,6 +71,10 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
                 body: include_str!("../bundled/skills/scion/references/navigation.md"),
             },
             BundledReference {
+                name: "signing-in.md",
+                body: include_str!("../bundled/skills/scion/references/signing-in.md"),
+            },
+            BundledReference {
                 name: "starting-again.md",
                 body: include_str!("../bundled/skills/scion/references/starting-again.md"),
             },
@@ -392,7 +396,7 @@ Kotlin for screens, no DSL, no proc-macros, no nested generic widget types.
 - `cx.reactive_text(move || ..)` for text that changes, `.reactive(move |patch| ..)` for any other property. Async work:
   `cx.spawn(async move { .. })`, or a `Query`, whose four states all have to be drawn (SCION011).
 - A list is `VirtualList::builder(..)` or `virtual_list` (SCION011). `cx.lazy_list` draws no rows.
-- Money is `i64` minor units with checked arithmetic, never `f32`/`f64` (SCION010): `format!("${}.{:02}", c / 100, c % 100)`.
+- Money is `i64` minor units with checked arithmetic, never `f32`/`f64` (SCION010): `money(cents, "$")` writes it.
 - Colors, spacing, radii and type come from the `Theme`: `theme.ink`, `theme.ink_secondary`, `theme.accent`, `theme.surface`,
   `theme.danger`, `theme.m`, `theme.radius_card`, `TextStyle::title(theme)`. No hex literal in a screen (SCION009), no emoji as an icon.
 - Every control is 44pt high (`theme.min_hit`) and has a label. No fixed width of a phone: let rows wrap or grow.
@@ -408,9 +412,7 @@ Kotlin for screens, no DSL, no proc-macros, no nested generic widget types.
         r#"
 ## Verify
 ```
-cargo test -p feature-<name>       # what you changed; `cargo test --workspace` before a pull request
-scion check                        # 0 diagnostics
-scion verify --summary             # every route on phones and tablets, light, dark and large type: "passed": true
+scion verify --gate    # the tests, `scion check`, and every route on phones and tablets, light, dark and large type: one answer
 ```
 `scion identity` audits Scion's own reference app, not this one.
 

@@ -63,6 +63,7 @@ fn every_recipe_shown_is_compiled() {
     let compiled = [
         include_str!("../../../scion/tests/sdk_recipe.rs"),
         include_str!("../../../scion/tests/notification_recipe.rs"),
+        include_str!("../../../scion/tests/sign_in_recipe.rs"),
         include_str!("../../../scion/tests/widget_recipe.rs"),
         include_str!("../../../../examples/store-paywall/tests/guide.rs"),
     ];
@@ -163,6 +164,7 @@ fn what_an_app_adds_or_a_command_makes_is_not_called_missing() {
         ("Add a paywall with a monthly and a yearly subscription", ["purchases"], "scion plugin add store"),
         ("A home screen widget that shows the next delivery", ["widgets"], "--kind widget"),
         ("Remind the user of a delivery with a local notification", ["notifications"], "scion add notifications"),
+        ("Sign in with an email and a password, and keep the token", ["signing-in"], "router.gate(signed_in"),
         ("Open a product from shop://product/42", ["navigation"], "fn parse_deep_link("),
     ] {
         let pack = pack(task, DEFAULT_BUDGET);
@@ -186,6 +188,28 @@ fn what_an_app_adds_or_a_command_makes_is_not_called_missing() {
 fn a_module_that_answers_later_brings_the_way_to_the_screen() {
     let context = pack("Pick a photo from the photo library, and handle a refused permission", DEFAULT_BUDGET).context;
     assert!(context.contains("cx.ui_poster()") && context.contains("SdkError::Denied"), "{context}");
+}
+
+/// Of 250 names in the answers to twenty tasks, 23 were used: "add" brought `add_months`, "order" the order of the focus.
+#[test]
+fn a_name_that_only_shares_a_word_is_not_listed() {
+    for (task, gone) in [
+        ("Add a wishlist tab with its own screen", "CalendarDate::add_months"),
+        ("Remind the user with a local notification an hour before", "LocaleStore::set_locale"),
+        ("Show the list of my orders", "FocusManager::order"),
+    ] {
+        assert!(!pack(task, DEFAULT_BUDGET).context.contains(gone), "{task}: {gone}");
+    }
+    // Tasks that the rule was not made with (`benchmarks/context/heldout.json`): these still have the name they need. One of the twelve lost
+    // its name by the rule, and four never had it.
+    for (task, wanted) in [
+        ("Pull down to load the newest messages.", "pull_to_refresh"),
+        ("Enter the six digit code from the text message.", "otp_pin_input"),
+        ("Draw the temperature of the week as a line.", "line_chart"),
+        ("Show the reviews of a product: the average and the stars.", "review_summary"),
+    ] {
+        assert!(has(&pack(task, DEFAULT_BUDGET), wanted), "{task}: {wanted}");
+    }
 }
 
 /// The file that is read before the first task, and the answers to all of them.

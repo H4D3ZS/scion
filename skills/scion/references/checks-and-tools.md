@@ -16,10 +16,15 @@
   blocks (`redundant_a11y_hint`, and `empty_by_design` for a text that says it is blank). `--summary` prints passing scenarios by name only.
 - From an agent, the same gates are MCP tools: `scion mcp --root <project>` exposes
   `scion_check`, `scion_verify`, `scion_imports`, a read-only `search` and an atomic
-  `patch_apply` (unified diff) confined to the project root. The live-runtime tools
-  (`inspect_tree`, `tap_node`, `type_text`, `advance_clock`, `run_verify`, ...) drive the bundled
-  hello-lippie demo, not your app: use recipe 18 for yours. `--read-only` disables
-  `patch_apply`; the transport is stdio or `127.0.0.1` HTTP.
+  `patch_apply` (unified diff) confined to the project root. `--read-only` disables what writes and what runs the app; the
+  transport is stdio or `127.0.0.1` HTTP.
+- **The UI tools drive your app**, compiled and run headless in a process of its own. `open_app` builds it and opens a `route` (an id, or a
+  link); after an edit it builds again and keeps the screen and what was entered. `inspect_tree` is what can be seen. `tap_node` and
+  `type_text` take a `tag`: a tag, `test_id`, label or text. `advance_clock` moves time, `set_viewport` the size, the text size and the
+  appearance, `audit_screen` says what `scion verify` would say of the screen as it is now and where in the source it is written, and
+  `native_picture` shows a route in UIKit on a Mac. A compile error comes with file and line. `log` in an answer is what the app printed.
+  It is the real app, so a request to a server goes out; its saved data is its own and not what you have saved by hand. In a checkout of
+  Scion they drive the hello-lippie demo.
 - Picking a look: `references/themes/` has six material recipes (liquid glass, material crisp,
   editorial paper, dark forge, high-contrast utility, warm commerce) built from real tokens.
 - Before using a name no recipe shows, run `scion api search <words>` and `scion api show <name>`

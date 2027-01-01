@@ -49,6 +49,7 @@ const TESTS_FROM: usize = 3001;
 /// repeats them only where there is none.
 const BASICS: &[&str] = &[
     "UiContext::text_input",
+    "UiContext::screen",
     "NodeBuilder::placeholder",
     "NodeBuilder::a11y_label",
     "NodeBuilder::test_id",
@@ -127,6 +128,8 @@ const GATED: &[(&str, &[&str])] = &[
     ("text-fit", &["cut", "clip", "clipped", "overlap", "truncated", "ellipsis", "squeezed", "wrap"]),
     ("native-capabilities", &[]),
     // The words of `MADE` bring these.
+    ("signing-in", &[]),
+    ("starting-again", &["restart", "relaunch", "killed", "restore", "resume"]),
     ("notifications", &[]),
     ("purchases", &[]),
     ("widgets", &[]),
@@ -330,6 +333,13 @@ const MADE: &[Made] = &[
         module: "app-group",
     },
     Made {
+        what: "Signing in and out",
+        words: &["sign in", "sign-in", "signs in", "signed in", "sign out", "log in", "login", "log out", "logout", "logged in"],
+        how: "`scion add secure-store`, and `router.gate(..)`",
+        section: "signing-in",
+        module: "secure-store",
+    },
+    Made {
         what: "Opening a screen from a link",
         words: &["deep link", "deep links", "deep-link", "from a link", "from the link", "universal link", "app link", "url scheme"],
         how: "`[links] scheme` in scion.toml, and `Route::parse_deep_link`",
@@ -352,7 +362,7 @@ pub(crate) fn made_with(words: &str) -> Option<String> {
 }
 
 /// Words that say nothing about which API a task needs.
-const STOP: &str = " a an and are as at be been but by do does each for from has have if in into is it its keep more \
+const STOP: &str = " a add an and are as at be been but by do does each for from has have if in into is it its keep more \
 no not of on one or other same so than that the then there these they this to under up what when where which while \
 with without after before again replace home app show shows read reading test id text exactly must work fresh made \
 set only current small new first named itself way time contain stay already both any all button label \
@@ -391,6 +401,11 @@ const SYNONYM_WEIGHT: f64 = 0.5;
 const RELATIVE: f64 = 0.45;
 /// The same for API names.
 const SYMBOL_RELATIVE: f64 = 0.6;
+/// The least share of an item's own name that the task has to ask for, where a word that stands for another counts half: `product_detail`
+/// is half of what a task about products asks for, and `add_months` has nothing to do with one that adds a screen.
+const NAME_ASKED: f64 = 0.5;
+/// Or how many of the words in its name and first sentence.
+const WORDS_ASKED: f64 = 1.5;
 /// The same for the best symbol of one word of the task.
 const WORD_RELATIVE: f64 = 0.35;
 const MAX_SECTIONS: usize = 3;
@@ -610,6 +625,10 @@ fn listed(list: &str, word: &str) -> bool {
 
 /// `validation`, `validate` and `validates` do not all meet, but plurals and verb endings do.
 fn stem(word: &str) -> String {
+    // It would be `local`, and a local notification has nothing to do with a language.
+    if matches!(word, "locale" | "locales") {
+        return "locale".to_string();
+    }
     for suffix in ["ing", "ed", "es", "s"] {
         if let Some(root) = word.strip_suffix(suffix)
             && root.len() >= 4
@@ -1104,6 +1123,22 @@ fn choose_sections(prose: &str, query: &BTreeMap<String, f64>, needed_words: usi
     chosen.into_iter().map(|i| &sections()[i]).collect()
 }
 
+/// Whether `item` is about the task and does not only share a word with it.
+fn is_asked_for(item: &ApiItem, query: &BTreeMap<String, f64>) -> bool {
+    let asked = |words: &BTreeSet<String>| words.iter().map(|word| query.get(word).copied().unwrap_or_default().min(1.0)).sum::<f64>();
+    let whole = short(item);
+    let own = match whole.rsplit_once("::") {
+        // `new` and `mount` are what their type is.
+        Some((owner, "new" | "mount")) => owner,
+        // What everything is built with says nothing by itself. Elsewhere the type counts too: `FocusManager::order` is about focus.
+        Some((owner, name)) if FAMILIAR.contains(&owner) => name,
+        _ => whole,
+    };
+    let own: BTreeSet<String> = terms(own).into_iter().collect();
+    let all: BTreeSet<String> = terms(whole).into_iter().chain(terms(&api::summary(item))).collect();
+    asked(&own) >= NAME_ASKED * own.len().max(1) as f64 || asked(&all) >= WORDS_ASKED
+}
+
 fn choose_symbols(query: &BTreeMap<String, f64>, quoted: &[String]) -> Vec<&'static ApiItem> {
     let names = names();
     let mut out: Vec<&ApiItem> = Vec::new();
@@ -1127,11 +1162,11 @@ fn choose_symbols(query: &BTreeMap<String, f64>, quoted: &[String]) -> Vec<&'sta
     words.sort_by_key(|w| (names.ranker.frequency.get(*w).copied().unwrap_or_default(), *w));
     for word in words {
         let named = |hit: &&Hit| hit.score >= WORD_RELATIVE * best && names.ranker.docs[hit.index].get(word).is_some_and(|n| *n >= NAME_WEIGHT);
-        if let Some(hit) = ranked.iter().find(named) {
+        if let Some(hit) = ranked.iter().filter(named).find(|hit| is_asked_for(names.pool[hit.index], query)) {
             add(names.pool[hit.index]);
         }
     }
-    for hit in ranked.iter().take(MAX_SYMBOLS).filter(|h| h.score >= SYMBOL_RELATIVE * best) {
+    for hit in ranked.iter().take(MAX_SYMBOLS).filter(|h| h.score >= SYMBOL_RELATIVE * best && is_asked_for(names.pool[h.index], query)) {
         add(names.pool[hit.index]);
     }
     out

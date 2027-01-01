@@ -117,7 +117,7 @@ scheme = "shop"
 
 A test follows one with `router.handle_deep_link("shop://product/42")`, which is false for a link no screen answers.
 
-**Behind a sign-in:** `router.gate(signed_in, AppRoute::SignIn)` right after the router is made, where `fn signed_in() -> bool` reads
+**Behind a sign-in** (the whole of it: `signing-in.md`): `router.gate(signed_in, AppRoute::SignIn)` right after the router is made, where `fn signed_in() -> bool` reads
 what you know of the session. While it says no, `SignIn` covers every screen and a link waits. Call `router.refresh_gate()` after each
 change, and `signed_out()` in the one place that signs somebody out, after what you keep yourself is deleted: it returns what is `left`
 (screens, reminders, a widget) and why. The token belongs in `scion::sdk::secure_store` (`scion add secure-store`), never in `storage::kv()`.
