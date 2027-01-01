@@ -71,6 +71,7 @@ refuses until then. No line below was seen on an emulator or a phone: "host test
 | A progress bar is as high as its frame | `a_progress_bar_fills_its_frame_from_where_reading_starts` | source | passed |
 | From right to left: a progress bar, a select and a calendar | the same | source | **not executed**: somebody has to see it |
 | A recording ends with its activity: the next host could not reach it | `a_recording_ends_with_its_activity` | source | passed |
+| A sound ends with its activity. In an app that asks for `FOREGROUND_SERVICE_MEDIA_PLAYBACK` it goes on, and the next activity can stop it | `a_sound_ends_with_its_host_or_the_next_one_can_stop_it` | host test | passed |
 | The camera lets go when its preview leaves the screen, as at a sign-out: the surface's end closes it | read, `ScionCamera.createPreview` | code read | not executed |
 | No underline of the theme's under a field | `a_text_field_has_no_line_of_the_themes` | source | passed |
 
@@ -85,7 +86,7 @@ view around it and Scion's root are all told not to save. Whether that id also b
 private field that is no password is taken out of autofill by name.
 
 **What it costs the runner.** `classes.dex` built in a temporary directory from the sources of `95a265fe` has 342,928 bytes, which is the size
-of the one in the repository. From these sources it has 347,644: **4,716 bytes more**, for every app.
+of the one in the repository. From these sources it has 348,788: **5,860 bytes more**, for every app.
 
 ## 5. Material 3 Expressive
 
@@ -118,7 +119,8 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 | A guest of `scion dev`'s hot reload gets the plain keyboard, as it gets no native component | |
 | A progress bar of unknown length keeps the height of the theme's drawing | |
 | A sign-out does not stop a microphone recording while its activity is open | a rule in `scion-platform`, which calls the recorder's own stop. Not on this branch yet |
-| A sound that plays as its activity closes belongs to that host, as the recorder did: nothing can stop it afterwards | two decisions. Whether it goes on after the activity: an app for music may want that. Whether it can be stopped at a sign-out: today nothing reaches it, also in such an app |
+| A sound of an app that plays in the background, at a sign-out while there is no activity: nothing stops it. With one, the app can, by its `SoundId`; no rule does it for the app | a rule in `scion-platform` |
+| **Video recording is not there on Android.** `scionCameraStartRecording` answers false, and iOS has it | nobody yet |
 
 ## 7. To run on the emulator
 
@@ -132,3 +134,4 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 6. A progress bar 4, 8 and 16 points high.
 7. Whether a push moves the page twice.
 8. A recording, and then the activity closed: the microphone's light goes out. A sign-out with a camera preview open: the camera's does.
+9. A sound that loops, and then the activity closed: silence. The same with the permission for background playback: it goes on, and the app opened again stops it.

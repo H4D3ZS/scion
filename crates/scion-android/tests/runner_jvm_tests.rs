@@ -1151,3 +1151,82 @@ public class Harness {
 }"#),
     ]);
 }
+
+/// `MediaPlayer` as far as the sounds use it; `over` is the system saying that a sound has come to its end.
+const PLAYER_STUB: &str = r#"package android.media;
+public class MediaPlayer {
+    public interface OnCompletionListener { void onCompletion(MediaPlayer player); }
+    public static MediaPlayer last;
+    public boolean playing, released, looping;
+    public float volume;
+    OnCompletionListener listener;
+    String path;
+    public MediaPlayer() { last = this; }
+    public void setDataSource(String path) throws java.io.IOException { this.path = path; }
+    public void setLooping(boolean on) { looping = on; }
+    public boolean isLooping() { return looping; }
+    public void setVolume(float left, float right) { volume = left; }
+    public void prepare() throws java.io.IOException { if (path.equals("broken")) throw new java.io.IOException(path); }
+    public void start() { playing = true; if (path.equals("short")) over(); }
+    public void pause() { playing = false; }
+    public void stop() { playing = false; }
+    public void release() { playing = false; released = true; }
+    public void setOnCompletionListener(OnCompletionListener to) { listener = to; }
+    public void over() { listener.onCompletion(this); }
+}
+"#;
+
+/// A sound that nothing can stop is what this is about: it ends with its activity, or the next one can still reach it.
+#[test]
+fn a_sound_ends_with_its_host_or_the_next_one_can_stop_it() {
+    run_harness(
+        "sounds",
+        &[
+            ("dev/scion/runner/ScionSounds.java", &runner("ScionSounds")),
+            ("android/media/MediaPlayer.java", PLAYER_STUB),
+            (
+                "dev/scion/runner/Harness.java",
+                r#"package dev.scion.runner;
+import android.media.MediaPlayer;
+public final class Harness {
+    static void that(boolean so, String what) {
+        if (!so) throw new AssertionError(what);
+    }
+    static MediaPlayer play(ScionSounds host, int id) {
+        that(host.play(id, "song", true, 0.5f), "plays");
+        return MediaPlayer.last;
+    }
+    public static void main(String[] args) {
+        ScionSounds first = new ScionSounds(), beside = new ScionSounds();
+        MediaPlayer mine = play(first, 1), other = play(beside, 2);
+        first.release(false);
+        that(mine.released, "a sound ends with its host");
+        that(other.playing, "and not one of another host, such as a fragment beside it");
+
+        MediaPlayer song = play(first, 3);
+        first.release(true);
+        that(song.playing, "an app that plays in the background goes on");
+        ScionSounds next = new ScionSounds();
+        next.setVolume(3, 0.1f);
+        next.pause(3);
+        that(!song.playing && song.volume == 0.1f, "the next host reaches it");
+        next.resume(3);
+        next.release(false);
+        that(song.playing, "it is not the next one's to end by going");
+        next.stop(3);
+        that(song.released, "and it can be stopped");
+
+        that(!next.play(4, "broken", false, 1f) && MediaPlayer.last.released, "a file that cannot be played keeps no player");
+        that(next.play(5, "short", false, 1f) && MediaPlayer.last.released, "one that is over at once is let go");
+        MediaPlayer once = play(next, 6);
+        once.looping = false;
+        once.over();
+        that(once.released, "so is one that ends later");
+        System.out.println("OK");
+    }
+}
+"#,
+            ),
+        ],
+    );
+}

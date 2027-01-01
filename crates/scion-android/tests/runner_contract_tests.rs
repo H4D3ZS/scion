@@ -1600,3 +1600,17 @@ fn a_text_field_has_no_line_of_the_themes() {
         assert!(section(&mounter, &format!("case {kind}: {{"), "break;").contains("edit.setBackground(null);"), "{kind}");
     }
 }
+
+/// An app that plays on without a screen has to ask Android for that, and the runner reads whether it did. No module of
+/// Scion's asks for it, or every app with a sound would count as one. What becomes of the sounds is `runner_jvm_tests.rs`'s.
+#[test]
+fn a_sound_ends_with_its_activity_unless_the_app_plays_in_the_background() {
+    const ASKED: &str = "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK";
+    let host = java("ScionHost");
+    let destroy = section(&host, "public void destroy() {", "\n    }\n");
+    let ends = destroy.find("sounds.release(playsInBackground());").expect("the sounds are ended");
+    assert!(destroy.find("nativeOnDestroy();").expect("Rust ends") < ends);
+    let asks = section(&host, "private boolean playsInBackground() {", "\n    }\n");
+    assert!(asks.contains("PackageManager.GET_PERMISSIONS") && asks.contains(ASKED));
+    assert!(!repo_file("crates/scion-cli/src/sdk_modules.rs").contains(ASKED));
+}

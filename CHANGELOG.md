@@ -14,6 +14,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - `scion-plugin-material-expressive`: Google's Material 3 Expressive controls, for an app that names the plugin. Others have nothing of it.
 - **A microphone recording ends when its activity closes, and its file is complete.** It went on, and nothing in the app could stop it. An
   activity that Android makes anew, for another language for example, ends it too.
+- **On Android a sound ends when its activity closes**, unless the app says that it plays in the background: it asks for
+  `android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK`, as Android has such an app do. There it goes on, and the next activity can pause
+  and stop it, which nothing could before. The service that keeps the process alive is the app's, or a plugin's.
 - None of this has been seen on a phone or an emulator yet.
 
 ### An app is packaged as itself (`scion-cli`)

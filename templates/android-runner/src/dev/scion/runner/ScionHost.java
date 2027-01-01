@@ -343,6 +343,7 @@ public final class ScionHost extends ContextWrapper {
         // The recorder is this host's alone: no later one could stop it, and a sign-out would find nothing to stop. After
         // Rust, so that an app which stops it itself as it ends still gets its file.
         scionAudioStopRecording();
+        sounds.release(playsInBackground());
         if (mounter != null) {
             mounter.release();
         }
@@ -1686,44 +1687,43 @@ public final class ScionHost extends ContextWrapper {
 
     // --- audio (MediaPlayer playback + MediaRecorder capture) ---
 
-    private final HashMap<Integer, MediaPlayer> audioPlayers = new HashMap<>();
+    private final ScionSounds sounds = new ScionSounds();
     private MediaRecorder audioRecorder;
     private String audioRecordingPath;
 
     boolean scionAudioPlay(int id, String path, boolean looping, float volume) {
-        try {
-            MediaPlayer mp = new MediaPlayer();
-            mp.setDataSource(path);
-            mp.setLooping(looping);
-            mp.setVolume(volume, volume);
-            mp.prepare();
-            mp.start();
-            mp.setOnCompletionListener(p -> { if (!p.isLooping()) { scionAudioStop(id); } });
-            audioPlayers.put(id, mp);
-            return true;
-        } catch (IOException | IllegalStateException | IllegalArgumentException e) {
-            return false;
-        }
+        return sounds.play(id, path, looping, volume);
     }
 
     void scionAudioPause(int id) {
-        MediaPlayer mp = audioPlayers.get(id);
-        if (mp != null) { try { mp.pause(); } catch (IllegalStateException ignored) {} }
+        sounds.pause(id);
     }
 
     void scionAudioResume(int id) {
-        MediaPlayer mp = audioPlayers.get(id);
-        if (mp != null) { try { mp.start(); } catch (IllegalStateException ignored) {} }
+        sounds.resume(id);
     }
 
     void scionAudioStop(int id) {
-        MediaPlayer mp = audioPlayers.remove(id);
-        if (mp != null) { try { mp.stop(); } catch (IllegalStateException ignored) {} mp.release(); }
+        sounds.stop(id);
     }
 
     void scionAudioSetVolume(int id, float volume) {
-        MediaPlayer mp = audioPlayers.get(id);
-        if (mp != null) { try { mp.setVolume(volume, volume); } catch (IllegalStateException ignored) {} }
+        sounds.setVolume(id, volume);
+    }
+
+    /**
+     * Whether the app has said that it plays on without a screen. For that Android has it ask for this permission, beside the
+     * service it needs, and every version reads it out of the manifest. No module of Scion's asks for it.
+     */
+    private boolean playsInBackground() {
+        try {
+            String[] asked = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_PERMISSIONS)
+                    .requestedPermissions;
+            return asked != null
+                    && java.util.Arrays.asList(asked).contains("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK");
+        } catch (PackageManager.NameNotFoundException impossible) {
+            return false;
+        }
     }
 
     boolean scionAudioStartRecording(String path) {
