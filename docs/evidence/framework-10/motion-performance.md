@@ -133,7 +133,7 @@ The limits of the test that holds this (`a_large_screen_that_was_left_is_given_b
 
 The first time a picture grew from a card into its page, the page was brown for about a second, until the large picture was decoded. Now the one that is there is shown until the sharp one has come, which is decoded when the card is touched. In Travel no frame of the recording is without the photograph (**simulator**).
 
-A card that *closes* to other proportions showed a closer part of its picture at first, because the small view was enlarged until both its sides were covered. The view goes with its place now, and the host shows the part of the picture that has the proportions of the place in that moment. Asked of UIKit's own view while a card closed, all the width of a square photograph was seen each time (**catalyst**, `mac_answers/poses.rs`). On Android the recording of a card that closes shows the right edge of the photograph in every frame, and the closed card is the same to the pixel as before it was opened (**emulator**, API 36). A picture that is shown whole stays whole and in the middle on the way, and one that fills its place is stretched with it: a test in `motion/shape.rs`. Whether the new checks fail on the code before is *not executed*.
+A card that *closes* to other proportions showed a closer part of its picture at first, because the small view was enlarged until both its sides were covered. The view goes with its place now, and the host shows the part of the picture that has the proportions of the place in that moment. Asked of UIKit's own view while a card closed, all the width of a square photograph was seen each time (**catalyst**, `mac_answers/poses.rs`). On Android the recording of a card that closes shows the right edge of the photograph in every frame, and the closed card is the same to the pixel as before it was opened (**emulator**, API 36). A picture that is shown whole stays whole and in the middle on the way, and one that fills its place is stretched with it: a test in `motion/shape.rs`. Without the correction the test in the engine fails: the picture sets out 20 points high where it was 40. Whether UIKit's fails too was not tried.
 
 `hero::push(router, card, route)` has the page grow out of the card. A finger from the edge takes it back as a card: what was under the finger stays under it, the screen beneath is seen, and letting go lays it on the card at the speed it had. Seen in Travel and in the gestures app: opening, closing with the button, closing with the finger. A finger that gives up showed two faults, a page that vanished for a frame and a screen beneath that went at once. Both are corrected, and it was seen again: the page is whole all the way back, and the screen beneath stays until it is there. On Android its arithmetic is held against Rust's in a JVM test, and the system's back gesture now also shows the screen beneath, which was invisible for every page. Section 7 has what an emulator showed.
 
@@ -221,6 +221,19 @@ It was done at `f84b2016` and said *not ready*: one critical fault, seven major 
 | 10. Android keeps the first settings of a zoom | read | new ones are sent. *Compiled*, no test |
 | 11. Zoom becomes no number | 1 of 4,000 sequences of fingers, 39 of 4,000 with absurd factors | 0 of 4,000 each. A place that is none is refused; where it came from was not found |
 | 12. An exit under Reduce Motion ends at once | read | it fades in its place, as it did in a rebuild. *Compiled*, no test |
+
+Six corrections were taken out again, one at a time, and the test of each noticed (at `a6ea55d5`):
+
+| Taken out | What the test said |
+|---|---|
+| letting go of a row whose item is gone | "row 3 hangs on the finger, at 300" |
+| calling the glide off for a recycled row (1) | "flung 17 ms after the drop, a row is drawn 382.29 points from its place", the reader's own number |
+| filling the place of a row that was put down (5) | "row 4 (row 3, scrolled to 0) is shown 0 times"; the random lists fail as well |
+| asking the app and not the style whether a row wraps (2) | trees 747 and 888 differ, the two that the reader had found |
+| a picture that goes with its place (section 6) | "no closer than it was": 20 points high instead of 40 |
+| catching up after a rest (section 10), in the real UIKit host | "the app was told of 1100 ms, and 3035 passed" |
+
+Findings 6, 7, 8, 9 and 11 were not taken out one by one: the same programs showed them before they were corrected.
 
 Tiers: **headless**, and **JVM** where it says so. None of the twelve was looked at on a device since.
 
