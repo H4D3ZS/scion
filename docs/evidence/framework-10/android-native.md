@@ -78,6 +78,15 @@ refuses until then. No line below was seen on an emulator or a phone: "host test
 Five faults were planted, one at a time: a handler that closes on any payload, correction always on, a secret known by its mask alone, a field
 without `setSaveEnabled(false)`, and an overlay opened twice. Each was found by the test named for it.
 
+**The wider tests**, 2 January, on `e2321c1d`, one job under the lock:
+
+| What | Outcome |
+|---|---|
+| The lint of `scion-android` for Android, and of `scion-core`, `scion-android` and the plugin for this computer | passed |
+| The tests of `scion-core`, `scion-android`, `scion-layout`, `scion-ui`, `scion-web`, `scion-router` and the plugin; six test files of `scion-cli` | passed |
+| The tests of `scion-plugin` | **failed**, one: `what_comes_with_scion_is_not_missing`. `material-expressive` has no entry in the catalogue. That is missing here and not wrong there; open |
+| The whole gate | not executed |
+
 **What sends `Swipe` on Android**, by reading: `handleBackPress` alone, once Back is committed. From Android 14 on the gesture's start and its
 end without a commit go to the same handler as `Pan`, for the route's screen only. With an overlay open neither is sent.
 
