@@ -2,11 +2,10 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use jni::objects::JObject;
+use jni::objects::{JObject, JValue};
 #[cfg(any(feature = "sdk-notifications", feature = "sdk-transfers", feature = "sdk-app-group"))]
 use jni::objects::JString;
 use jni::{jni_sig, jni_str};
-#[cfg(any(feature = "sdk-notifications", feature = "sdk-transfers"))]
 use scion_core::Failure;
 
 /// Whether [`ready`] has done it in this process.
@@ -30,6 +29,8 @@ pub(crate) fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::R
     crate::sdk::dirs::attach(env, app)?;
     // A sign-out makes what Android keeps of the screens worthless.
     scion_platform::storage::person::Person::of_this_app().install();
+    // And the pictures that were loaded for the last person.
+    forget_pictures(env, app);
     #[cfg(feature = "sdk-app-group")]
     crate::shared::install(env, app)?;
     #[cfg(feature = "sdk-transfers")]
@@ -41,6 +42,36 @@ pub(crate) fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::R
     }
     *is_ready = true;
     Ok(true)
+}
+
+/// Has a sign-out delete the pictures that the mounter loaded, also in a process that never had one.
+///
+/// It returns no error: that would stop everything that [`ready`] installs after it, and the pushes that an earlier process
+/// has not finished with it. A sign-out says then that the pictures are still there.
+fn forget_pictures(env: &mut jni::Env<'_>, app: &JObject<'_>) {
+    const PICTURES: &str = "the pictures that were loaded";
+    let parts = (|| -> jni::errors::Result<_> {
+        let class = env.find_class(jni_str!("dev/scion/runner/ScionViewMounter"))?;
+        Ok((env.get_java_vm()?, env.new_global_ref(&class)?, env.new_global_ref(app)?))
+    })();
+    let (vm, class, app) = match parts {
+        Ok(parts) => parts,
+        Err(error) => {
+            let why = crate::plugins::reason(error);
+            return scion_core::forgets(PICTURES, move || Err(Failure::NotExecuted(why.clone())));
+        }
+    };
+    scion_core::forgets(PICTURES, move || {
+        let gone = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+            let sig = jni_sig!("(Landroid/content/Context;)Z");
+            env.call_static_method(&class, jni_str!("forgetPictures"), sig, &[JValue::Object(app.as_ref())])?.z()
+        });
+        match gone {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Failure::Failed("a file could not be deleted".to_owned())),
+            Err(error) => Err(Failure::NotExecuted(crate::plugins::reason(error))),
+        }
+    });
 }
 
 /// What the runner answers: `blocked:`, `unsupported:` or `failed:`, and the words.

@@ -965,3 +965,90 @@ public class Harness {
     ]);
     run_harness("pan-finger", &files);
 }
+
+/// Somebody signs out. The pictures that were loaded for them are deleted, and one that is still on its way is shown to whoever
+/// waits for it, and not kept.
+#[test]
+fn a_sign_out_deletes_the_pictures_and_keeps_none_that_is_on_its_way() {
+    let mounter = runner("ScionViewMounter");
+    let method = |start: &str| {
+        let (_, rest) = mounter.split_once(start).unwrap_or_else(|| panic!("no `{start}`"));
+        format!("{start}{}\n    }}\n", rest.split_once("\n    }\n").unwrap().0)
+    };
+    let people = mounter.lines().find(|line| line.contains("AtomicLong PEOPLE =")).expect("the count of sign-outs");
+    let pictures = format!(
+        "package dev.scion.runner;\nimport java.io.*;\nclass Pictures {{\n{people}\n{}{}{}{}}}\n",
+        method("    static boolean forgetPictures("),
+        method("    private static byte[] readImageSource(").replace("private ", ""),
+        method("    private static byte[] readAll("),
+        method("    private static long fnv("),
+    );
+    run_harness(
+        "pictures",
+        &[
+            ("android/content/Context.java", "package android.content; public class Context { public java.io.File cache; public java.io.File getCacheDir() { return cache; } }"),
+            ("dev/scion/runner/Pictures.java", &pictures),
+            ("dev/scion/runner/Harness.java", r#"
+package dev.scion.runner;
+import com.sun.net.httpserver.HttpServer;
+import java.io.File;
+import java.net.InetSocketAddress;
+import java.util.concurrent.CountDownLatch;
+public class Harness {
+    static void check(String what, boolean is) { if (!is) throw new AssertionError(what); }
+    /** The server has threads of its own, which would keep a run that has failed alive for ever. */
+    public static void main(String[] args) {
+        try { run(); } catch (Throwable e) { e.printStackTrace(); System.exit(1); }
+        System.exit(0);
+    }
+    static void run() throws Exception {
+        final CountDownLatch asked = new CountDownLatch(1), signedOut = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", call -> {
+            if (call.getRequestURI().getPath().equals("/slow")) {
+                asked.countDown();
+                try { signedOut.await(); } catch (InterruptedException e) { throw new java.io.IOException(e); }
+            }
+            call.sendResponseHeaders(200, 3);
+            call.getResponseBody().write(new byte[] {1, 2, 3});
+            call.close();
+        });
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.start();
+        final String at = "http://127.0.0.1:" + server.getAddress().getPort();
+        android.content.Context context = new android.content.Context();
+        context.cache = java.nio.file.Files.createTempDirectory("scion-pictures").toFile();
+        final File kept = new File(context.cache, "scion-images");
+        check("nothing was ever loaded", Pictures.forgetPictures(context));
+
+        check("a picture comes", Pictures.readImageSource(at + "/face", kept).length == 3);
+        check("and is kept", kept.list().length == 1);
+        check("the sign-out says that it is gone", Pictures.forgetPictures(context));
+        check("and it is", kept.list().length == 0);
+
+        final byte[][] late = new byte[1][];
+        Thread slow = new Thread(() -> late[0] = Pictures.readImageSource(at + "/slow", kept));
+        slow.start();
+        asked.await();
+        check("a sign-out while one is on its way", Pictures.forgetPictures(context));
+        signedOut.countDown();
+        slow.join();
+        check("whoever waits for it gets it", late[0] != null && late[0].length == 3);
+        check("it was kept for the next person", kept.list().length == 0);
+
+        check("the next person's comes", Pictures.readImageSource(at + "/face", kept).length == 3);
+        check("and is kept", kept.list().length == 1);
+        // One that cannot be deleted is said.
+        File stays = new File(kept, "stays");
+        check("a folder", stays.mkdir() && new File(stays, "in it").createNewFile());
+        check("it is no silent success", !Pictures.forgetPictures(context));
+        server.stop(0);
+        System.out.println("OK");
+    }
+}
+"#),
+        ],
+    );
+    // A decoded one is found by its name, and the name has the count in it.
+    assert!(method("    private static String pictureName(").contains(r#"return PEOPLE.get() + "|" + wanted.payload;"#));
+}

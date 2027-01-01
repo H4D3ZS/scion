@@ -788,7 +788,7 @@ fn push_is_the_last_to_be_installed() {
     let ready = section(&ready, "pub(crate) fn ready(", "\n}\n");
     let at = |what: &str| ready.find(what).unwrap_or_else(|| panic!("{what}"));
     let last = at("crate::push::install()");
-    for before in ["KeystoreStorage::install", "net::install", "dirs::attach", "Person::of_this_app().install()", "shared::install", "transfers::install"] {
+    for before in ["KeystoreStorage::install", "net::install", "dirs::attach", "Person::of_this_app().install()", "forget_pictures(env, app)", "shared::install", "transfers::install"] {
         assert!(at(before) < last, "{before}");
     }
     let init = repo_file("crates/scion-android/src/jni_bridge.rs");

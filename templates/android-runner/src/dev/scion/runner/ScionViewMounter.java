@@ -4376,11 +4376,11 @@ public final class ScionViewMounter {
         });
     }
 
-    /** What the cache calls the picture. */
+    /** What the cache calls the picture. One of the last person is not found by the name of the next. */
     private static String pictureName(WantedImage wanted) {
         switch (wanted.kind) {
             case 2:
-                return wanted.payload;
+                return PEOPLE.get() + "|" + wanted.payload;
             case 1:
                 return "a" + wanted.payload;
             default:
@@ -4509,6 +4509,7 @@ public final class ScionViewMounter {
                 return readAll(new java.io.FileInputStream(url.substring(7)));
             }
             File cached = new File(cacheDir, Long.toHexString(fnv(url)));
+            final long person = PEOPLE.get();
             if (cached.exists()) {
                 cached.setLastModified(System.currentTimeMillis());
                 return readAll(new java.io.FileInputStream(cached));
@@ -4523,9 +4524,15 @@ public final class ScionViewMounter {
                     return null;
                 }
                 byte[] body = readAll(conn.getInputStream());
-                cacheDir.mkdirs();
-                try (FileOutputStream out = new FileOutputStream(cached)) {
-                    out.write(body);
+                if (PEOPLE.get() == person) {
+                    cacheDir.mkdirs();
+                    try (FileOutputStream out = new FileOutputStream(cached)) {
+                        out.write(body);
+                    }
+                    // Somebody signed out while it was written.
+                    if (PEOPLE.get() != person) {
+                        cached.delete();
+                    }
                 }
                 return body;
             } finally {
@@ -4534,6 +4541,20 @@ public final class ScionViewMounter {
         } catch (IOException | RuntimeException e) {
             return null;
         }
+    }
+
+    /** Counts the sign-outs. A picture that was asked for before the last one is neither kept nor found again. */
+    private static final java.util.concurrent.atomic.AtomicLong PEOPLE = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Deletes the pictures that were loaded. {@code false} when one is still there. Rust calls it at a sign-out. */
+    static boolean forgetPictures(android.content.Context context) {
+        PEOPLE.incrementAndGet();
+        File[] files = new File(context.getCacheDir(), "scion-images").listFiles();
+        boolean gone = true;
+        for (File f : files == null ? new File[0] : files) {
+            gone &= f.delete() || !f.exists();
+        }
+        return gone;
     }
 
     private static byte[] readAll(InputStream in) throws IOException {
