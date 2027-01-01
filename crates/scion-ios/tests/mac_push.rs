@@ -3,7 +3,7 @@
 //! Apple. So this is the way from the system's entry to the app's handler and back, and not that the system comes in.
 //!
 //! It needs UIKit on the main thread, so it has no test harness and runs only when it is asked for, on a Mac:
-//! `cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push`.
+//! `cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push,sdk-transfers --test mac_push`.
 
 #[cfg(target_env = "macabi")]
 fn main() {
@@ -80,6 +80,21 @@ fn main() {
     }
     assert_eq!(*was_main.lock().unwrap(), Some(false), "the handler may wait, so it is not on the main thread");
     assert_eq!(heard.lock().unwrap()[2..], ["{\"nid\":\"n-1\"}", "{\"nid\":\"bug\"}"]);
+    // The background session of another library. iOS waits for its answer, and our session never ends with it.
+    #[cfg(feature = "sdk-transfers")]
+    {
+        let times = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&times);
+        let completion = RcBlock::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let name = NSString::from_str("com.other.library.session");
+        // SAFETY: the method's own signature.
+        unsafe {
+            let _: () = msg_send![&*delegate, application: &*app, handleEventsForBackgroundURLSession: &*name, completionHandler: &*completion];
+        }
+        assert_eq!(times.load(Ordering::SeqCst), 1, "iOS waits for the events of somebody else's session");
+    }
     println!("what Apple's service says reaches the app, and is answered once");
 }
 

@@ -803,6 +803,16 @@ fn push_is_the_last_to_be_installed() {
     }
 }
 
+/// Two taps at one moment are one. The runner has written both down by then, and the file of the second would be given to the
+/// app at the next start, as an answer of its own.
+#[test]
+fn a_second_tap_leaves_no_answer_behind() {
+    let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
+    let arrives = bridge.split_once("let is_new = arrivals.arrive(reason, claim);").unwrap().1;
+    let second = section(arrives, "} else if !is_new {", "}");
+    assert!(second.contains("scion_platform::sdk::push::settle(&key);"), "{second}");
+}
+
 /// Android forgets the alarms of an app that the user stopped by force, and says nothing about it.
 #[test]
 fn every_start_of_the_app_sets_its_alarms() {
