@@ -1035,7 +1035,8 @@ pub fn product_detail<'a>(
     on_add: impl Fn(usize) + Clone + 'static,
 ) -> NodeBuilder<'a> {
     let listings = listings.to_vec();
-    cx.overlay(detail.open, false, move |cx| {
+    // Its own `.on_tap(..)` below closes it, so that the picture flies back.
+    cx.overlay(detail.open, true, move |cx| {
         // Overlays are grid stacks; a full-size column docks the sheet to the bottom center.
         cx.vstack(move |cx| {
             cx.vstack(move |cx| {

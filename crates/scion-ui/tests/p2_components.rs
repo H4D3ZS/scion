@@ -511,3 +511,35 @@ fn virtual_list_end_reached_and_sectioned_sticky_header_respond_to_scroll() {
         .find(|(_, n)| n.text.as_deref() == Some("Beta"));
     assert!(sticky_text.is_some(), "sticky header updated to Beta; root={sec_id:?}");
 }
+
+/// A tap beside their content closes both, but they told the host that it does not. So Back on Android left the page beneath them,
+/// and Escape in a browser did nothing.
+#[test]
+fn back_closes_a_photo_and_a_product_that_are_open() {
+    use scion_ui::blocks::commerce::{Listing, ProductDetail, product_detail};
+    use scion_ui::blocks::social::{Lightbox, MediaTile, media_lightbox};
+    let mut rt = Runtime::new();
+    let (photo, product) = rt.build(|cx| {
+        let (photo, product) = (Lightbox::new(cx, 1), ProductDetail::new(cx, 1));
+        media_lightbox(cx, photo, &[MediaTile::new(0x3355_77FF, "photo", "A harbour")], Theme::light());
+        product_detail(cx, product, &[Listing::new("Boots", "Nord", "$90", "bag")], Theme::light(), |_| {});
+        (photo, product)
+    });
+    let told: Vec<_> = rt
+        .flush_mutations()
+        .into_iter()
+        .filter_map(|op| match op {
+            scion_core::MutationOp::PresentOverlay { id, dismiss_on_backdrop } => Some((id, dismiss_on_backdrop)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.iter().map(|(_, closes)| *closes).collect::<Vec<_>>(), [true, true], "the host is not told that they close");
+    rt.enter(|| {
+        photo.show(0);
+        product.show(0);
+    });
+    for (overlay, _) in told {
+        assert!(rt.tap(overlay));
+    }
+    assert!(!rt.enter(|| photo.is_open() || product.is_open()), "and what the host then runs closes them");
+}

@@ -434,7 +434,8 @@ pub fn media_lightbox<'a>(
 ) -> NodeBuilder<'a> {
     let tiles = tiles.to_vec();
     let count = tiles.len();
-    cx.overlay(lightbox.open, false, move |cx| {
+    // Its own `.on_tap(..)` below closes it, so that the picture flies back.
+    cx.overlay(lightbox.open, true, move |cx| {
         // Overlays are grid stacks; a full-size column centers the max-width viewer.
         cx.vstack(move |cx| {
             cx.vstack(move |cx| {
