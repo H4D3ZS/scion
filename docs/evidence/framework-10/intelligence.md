@@ -169,6 +169,14 @@ mistake with its file and line, the correction, a new build with the state kept,
 
 **Not executed:** `native_picture` in a test, `scion mcp` with the app over HTTP, an app with a plugin that has a native half, any run with a model.
 
+## What ran for part 2
+
+On the tree of these commits, all headless. The lint of the whole workspace with `--keep-going`, to its end; the lint of the crates of the browser. `scion-cli`: 501 unit tests and 175 in
+sixteen of its suites passed, 10 ignored. `scion-ui`, `scion-core` and `scion-router`: 778 passed, 6 ignored. The recipes: 11. The scaffolded app over `scion mcp`, from launch to a
+verified change. The twenty finished tasks as one app, by `scion verify --gate`: 25 tests, a check without a finding, 480 scenarios on 20 routes.
+
+**Not executed:** the other suites of `scion-cli`, the whole workspace, the lints of iOS and Android (no host was touched), a phone, a simulator.
+
 ## Found by other people's work
 
 The recipe for saved lists was corrected on the public head: an error while reading was taken for an empty list. The new recipe for signing in had the same fault: it remembered
