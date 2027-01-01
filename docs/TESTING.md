@@ -97,6 +97,27 @@ two is right before you change either.
 To know that a test finds its fault, put the fault back. Where the fault is a loop without an end, the proof is that the test has
 *not* ended after a time you choose.
 
+## A measurement in one profile can say the opposite of the other
+
+Measure **release and debug**, and say which a figure is. They do not merely differ in size; they can differ in
+direction, and then a reader who has only one of them draws the opposite conclusion.
+
+On 1 January 2027 a repair of the restoration code was measured on the same machine, same program, three rounds,
+median, at 8,000 rows:
+
+| | debug | release |
+| --- | --- | --- |
+| A list built with `cx.keyed`, going dark | 666 → 505 ms — **faster** | 113 → 134 ms — **19 % slower** |
+
+Two readings of the same change had been made in debug alone before that, and both would have published "faster".
+The cost that a person feels is in the release column.
+
+Two more rules that come with it:
+- **Say how the figure was taken**: rounds, median or mean, what else was running, and the round you left out. A
+  median of three with the outlier named is worth more than a clean median.
+- **A comparison is only a comparison while the two trees differ by the change alone.** If even one line of a measured
+  crate differs for another reason, measure again rather than argue about whether that line matters.
+
 ## Tests that are ignored on purpose
 
 | Test | Why | Run it with |
