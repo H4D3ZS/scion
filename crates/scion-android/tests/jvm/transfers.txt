@@ -23,7 +23,14 @@ import java.util.TreeMap;
 public class JobScheduler {
     public static final int RESULT_SUCCESS = 1;
     public final TreeMap<Integer, JobInfo> jobs = new TreeMap<>();
-    public int schedule(JobInfo job) { jobs.put(job.number, job); return RESULT_SUCCESS; }
+    /** What the next one is refused with: newer versions throw for too many jobs. */
+    public RuntimeException refuses;
+    public int schedule(JobInfo job) {
+        RuntimeException why = refuses;
+        refuses = null;
+        if (why != null) throw why;
+        jobs.put(job.number, job); return RESULT_SUCCESS;
+    }
     public JobInfo getPendingJob(int number) { return jobs.get(number); }
     public void cancel(int number) { jobs.remove(number); }
 }
@@ -86,7 +93,7 @@ import android.app.job.*;
 import android.content.Context;
 import com.sun.net.httpserver.*;
 import java.io.*;
-import java.net.InetSocketAddress;
+import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -153,6 +160,50 @@ public final class Harness {
         CountDownLatch wait = holds;
         if (wait != null) try { wait.await(LONG, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IOException(e); }
         it.close();
+    }
+
+    /** Whoever connects next waits for the first of these: for an address that does not answer, or for a name that nobody finds. */
+    static final LinkedBlockingQueue<CountDownLatch> CONNECTS = new LinkedBlockingQueue<>();
+    static final Semaphore HELD = new Semaphore(0);
+    static volatile int connects;
+    private static void waits(CountDownLatch until) throws IOException {
+        HELD.release();
+        try { if (!until.await(LONG, TimeUnit.SECONDS)) throw new IOException("nobody let it go on"); } catch (InterruptedException e) { throw new IOException(e); }
+    }
+    private static final ProxySelector SLOW = new ProxySelector() {
+        public List<Proxy> select(URI to) {
+            connects++;
+            CountDownLatch until = CONNECTS.poll();
+            try { if (until != null) waits(until); } catch (IOException e) { throw new IllegalStateException(e); }
+            return List.of(Proxy.NO_PROXY);
+        }
+        public void connectFailed(URI to, SocketAddress by, IOException why) {}
+    };
+    /** `slow:` has a connection, and its way out opens only when the test lets it. */
+    static volatile CountDownLatch opens;
+    static volatile boolean isGone;
+    static final ByteArrayOutputStream WENT = new ByteArrayOutputStream();
+    private static final OutputStream BREAKS = new OutputStream() { public void write(int b) throws IOException { throw new IOException("it broke in the middle"); } };
+    private static final class Slow extends HttpURLConnection {
+        Slow(URL to) { super(to); }
+        public void connect() { connected = true; }
+        public void disconnect() {}
+        public boolean usingProxy() { return false; }
+        public OutputStream getOutputStream() throws IOException {
+            connect();
+            if (opens == null) return isGone ? BREAKS : WENT;
+            waits(opens);
+            if (isGone) throw new IOException("the connection is gone");
+            return WENT;
+        }
+        public int getResponseCode() throws IOException { if (isGone) throw new IOException("the connection is gone"); return 201; }
+    }
+    /** The system runs its job, and takes it back where it is held. */
+    private static void stopsWhereItIsHeld(String name) throws Exception {
+        ScionTransfers service = new ScionTransfers();
+        service.onStartJob(job(name));
+        for (int i = 0; !HELD.tryAcquire(10, TimeUnit.MILLISECONDS); i++) check("it gets there, and has not ended before: " + HEARD, HEARD.isEmpty() && i < LONG * 100);
+        check("it wants another job", service.onStopJob(job(name)));
     }
 
     /** Waits until the transfer has moved something, or has ended. */
@@ -347,6 +398,79 @@ public final class Harness {
         asked = ASKED.size();
         check("over", !run(map) && HEARD.poll().endsWith("|1|200|true") && Arrays.equals(file, fetched));
         same("from the disk", asked, ASKED.size());
+
+        // The system takes the job back while it connects, and begins it again. The one that was told to stop has the file until it
+        // has ended, however long that takes and however many come after it: two would write one file.
+        ProxySelector.setDefault(SLOW);
+        CountDownLatch answers = new CountDownLatch(1);
+        CONNECTS.add(answers);
+        map = start("/map", "");
+        asked = ASKED.size();
+        int connected = connects;
+        stopsWhereItIsHeld(map);
+        ScionTransfers.letGoMs = 100;
+        for (int i = 0; i < 3; i++) check("another job, and nothing is touched", run(map) && HEARD.isEmpty());
+        check("no file yet", !new File("scion_transfers/" + map + ".part").exists());
+        ScionTransfers.letGoMs = LONG * 1000;
+        service = new ScionTransfers();
+        service.onStartJob(job(map));
+        check("one that waits is stopped too", service.onStopJob(job(map)));
+        JobService.OVER.clear();
+        new ScionTransfers().onStartJob(job(map));
+        answers.countDown();
+        check("over", Boolean.FALSE.equals(JobService.OVER.poll(LONG, TimeUnit.SECONDS)) && HEARD.poll().endsWith("|1|200|true"));
+        check("every byte", Arrays.equals(file, fetched));
+        same("the server was asked once", asked + 1, ASKED.size());
+        same("and the stopped ones did not connect again", connected + 2, connects);
+
+        // A POST that is taken back before there is a connection was never sent. Nobody has to ask the server about it.
+        answers = new CountDownLatch(1);
+        CONNECTS.add(answers);
+        fetched = null;
+        asked = ASKED.size();
+        post = start("/up", up + "\"POST\"");
+        stopsWhereItIsHeld(post);
+        answers.countDown();
+        check("it is sent by the next job", !run(post) && HEARD.poll().endsWith("|1|201|false") && Arrays.equals(file, fetched));
+        same("and once", asked + 1, ASKED.size());
+
+        // Nor was one whose first byte had not gone. That costs nothing, so it is no reason to end it.
+        URL.setURLStreamHandlerFactory(kind -> !kind.equals("slow") ? null : new URLStreamHandler() {
+            protected URLConnection openConnection(URL to) { return new Slow(to); }
+        });
+        String http = base;
+        base = "slow://server";
+        post = start("/up", up + "\"POST\"");
+        for (int i = 0; i < 8; i++) {
+            opens = new CountDownLatch(1);
+            stopsWhereItIsHeld(post);
+            opens.countDown();
+        }
+        opens = null;
+        check("over", !run(post) && HEARD.poll().endsWith("|1|201|false") && HEARD.isEmpty());
+        check("every byte once", Arrays.equals(file, WENT.toByteArray()));
+        isGone = true;
+        check("one that breaks in the middle may have arrived", !run(start("/up", up + "\"POST\"")) && HEARD.poll().endsWith("|3|0|true"));
+        // One without a byte is whole when the way out is open, and may have arrived.
+        Files.write(Paths.get("empty"), new byte[0]);
+        opens = new CountDownLatch(1);
+        post = start("/up", ",\"from\":\"empty\",\"method\":\"POST\"");
+        stopsWhereItIsHeld(post);
+        opens.countDown();
+        String told = HEARD.poll(LONG, TimeUnit.SECONDS);
+        check("nobody knows: " + told, told != null && told.endsWith("|3|0|true"));
+        opens = null;
+        isGone = false;
+        base = http;
+        check("and it is forgotten", !run(post) && files() == 0 && HEARD.isEmpty());
+
+        // The system refuses one: nothing of it stays, and its headers are in the file.
+        for (RuntimeException why : new RuntimeException[] {new IllegalStateException("too many"), new SecurityException("no service")}) {
+            Context.JOBS.refuses = why;
+            String said = ScionTransfers.start("{\"name\":\"no\",\"label\":\"no\",\"url\":\"" + base + "/map\",\"headers\":[],\"wifi\":false}");
+            check("refused: " + said, said != null && said.contains(why.getMessage()));
+            same("nothing stays", 0, files());
+        }
 
         // The app gives it up.
         breaksAfter = 1000;

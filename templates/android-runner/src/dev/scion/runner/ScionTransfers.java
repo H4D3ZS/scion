@@ -21,8 +21,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -48,6 +46,8 @@ public final class ScionTransfers extends JobService {
      */
     private static final int MOST_WASTED = 5;
     private static final int WAIT_MS = 30_000;
+    /** How long a job waits for the run before it. Nothing can end one that still looks for its server. */
+    static long letGoMs = 30_000;
 
     /** How a transfer is, in the codes that Rust reads. */
     static final int MOVING = 0;
@@ -58,12 +58,16 @@ public final class ScionTransfers extends JobService {
     /** The runs of this process, by the name of their file. */
     private static final Map<String, Run> RUNS = new HashMap<>();
 
-    /** Those whose thread has not ended yet. The system can begin a job again before the last one has let go. */
+    /**
+     * Which run has the files of a transfer, until its thread has ended. The system can begin a job again before that, and two
+     * must not write one file.
+     */
     private static final Map<String, Run> ALIVE = new HashMap<>();
 
     private static final class Run {
-        final CountDownLatch over = new CountDownLatch(1);
         volatile boolean stopped;
+        /** Whether a byte of an upload may have gone out. */
+        boolean hasSent;
         volatile HttpURLConnection connection;
 
         void stop() {
@@ -72,6 +76,14 @@ public final class ScionTransfers extends JobService {
             if (open != null) {
                 // Ends the read or the write that it waits in, and may wait itself.
                 ScionStart.apart("scion-transfer-stop", open::disconnect);
+            }
+        }
+
+        /** {@code disconnect} does nothing before there is a connection, so a stop that came first is seen here. */
+        void connect(HttpURLConnection to) throws IOException {
+            to.connect();
+            if (stopped) {
+                throw new IOException("stopped");
             }
         }
     }
@@ -98,10 +110,12 @@ public final class ScionTransfers extends JobService {
         if (context == null) {
             return "blocked:the app has not started yet";
         }
+        String name = null;
+        boolean isTaken = false;
         try {
             JSONObject asked = new JSONObject(json);
             asked.put("began", System.currentTimeMillis());
-            String name = asked.getString("name");
+            name = asked.getString("name");
             if (!folder(context).isDirectory() && !folder(context).mkdirs()) {
                 return "failed:there is no room for it";
             }
@@ -122,15 +136,17 @@ public final class ScionTransfers extends JobService {
                             == PackageManager.PERMISSION_GRANTED)
                     .setExtras(extras)
                     .build();
-            if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) {
-                forget(context, name);
-                return "failed:the job scheduler refused it";
-            }
-            return null;
+            isTaken = scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS;
+            return isTaken ? null : "failed:the job scheduler refused it";
         } catch (IllegalArgumentException | SecurityException e) {
             return "blocked:the manifest lacks what the `transfers` module declares: " + e.getMessage();
         } catch (IOException | JSONException | RuntimeException e) {
             return "failed:" + e;
+        } finally {
+            // It has the headers, and no job would ever come for it.
+            if (!isTaken && name != null) {
+                forget(context, name);
+            }
         }
     }
 
@@ -187,31 +203,45 @@ public final class ScionTransfers extends JobService {
         }
         ScionStart.apart("scion-transfer", () -> {
             boolean again = true;
-            Run before;
-            synchronized (RUNS) {
-                before = ALIVE.put(name, run);
-            }
             try {
-                // Two must not write one file. The last one was told to stop, and is about to.
-                if (before == null || before.over.await(WAIT_MS, TimeUnit.MILLISECONDS)) {
+                if (takes(name, run)) {
                     again = move(getApplicationContext(), name, run);
                 }
             } catch (InterruptedException | RuntimeException | LinkageError e) {
                 Log.e(TAG, "a transfer did not reach the app: " + e);
             } finally {
-                run.over.countDown();
                 synchronized (RUNS) {
+                    // Only its own: one that waited in vain must not take away the name of the one that lives.
                     ALIVE.remove(name, run);
+                    RUNS.remove(name, run);
+                    RUNS.notifyAll();
                 }
-            }
-            synchronized (RUNS) {
-                RUNS.remove(name, run);
             }
             if (!run.stopped) {
                 jobFinished(job, again);
             }
         });
         return true;
+    }
+
+    /** Waits for the files of {@code name}. {@code false} when another run still has them, or when this one was stopped meanwhile. */
+    private static boolean takes(String name, Run run) throws InterruptedException {
+        long end = System.nanoTime() + letGoMs * 1_000_000L;
+        synchronized (RUNS) {
+            while (ALIVE.containsKey(name)) {
+                long left = (end - System.nanoTime()) / 1_000_000L;
+                if (left <= 0) {
+                    Log.w(TAG, "a transfer waits for another job: the one before has not let go");
+                    return false;
+                }
+                RUNS.wait(left);
+            }
+            if (run.stopped) {
+                return false;
+            }
+            ALIVE.put(name, run);
+            return true;
+        }
     }
 
     /** The time is up, or the network is gone. What was fetched stays, and the system begins again later. */
@@ -325,6 +355,13 @@ public final class ScionTransfers extends JobService {
         write(context, name, asked);
     }
 
+    /** Not a byte went out: it may go again, and has cost nothing. */
+    private static void hasNotBegun(Context context, String name, JSONObject asked) throws IOException {
+        put(asked, "wasted", asked.optInt("wasted") - 1);
+        put(asked, "sending", false);
+        write(context, name, asked);
+    }
+
     private static HttpURLConnection open(JSONObject asked, Run run) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(asked.optString("url")).openConnection();
         run.connection = connection;
@@ -352,6 +389,7 @@ public final class ScionTransfers extends JobService {
         // Or the system unpacks it, and the lengths are those of something else.
         connection.setRequestProperty("Accept-Encoding", "identity");
         try {
+            run.connect(connection);
             int status = connection.getResponseCode();
             if (status == 416) {
                 // The server has less than this phone: it is another file.
@@ -399,11 +437,19 @@ public final class ScionTransfers extends JobService {
         try {
             connection.setRequestMethod(asked.optString("method"));
             connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(from.length());
+            long all = from.length();
+            connection.setFixedLengthStreamingMode(all);
+            run.connect(connection);
+            // From here on the server may have all of it at any moment, also if this process ends.
+            begins(context, name, asked, !"POST".equals(asked.optString("method")));
             try (InputStream in = new FileInputStream(from); OutputStream out = connection.getOutputStream()) {
-                // The connection is there, and the server has the headers as soon as anything is written.
-                begins(context, name, asked, !"POST".equals(asked.optString("method")));
-                copy(context, in, out, run, label, 0, from.length());
+                copy(context, in, out, run, label, 0, all);
+            } catch (IOException e) {
+                // At most the headers went, and they promise a body that did not come. Without a body they are all there is.
+                if (!run.hasSent && all > 0) {
+                    hasNotBegun(context, name, asked);
+                }
+                throw e;
             }
             return connection.getResponseCode();
         } finally {
@@ -420,6 +466,7 @@ public final class ScionTransfers extends JobService {
             if (run.stopped) {
                 throw new IOException("stopped");
             }
+            run.hasSent = true;
             out.write(buffer, 0, read);
             done += read;
             long now = System.nanoTime();
