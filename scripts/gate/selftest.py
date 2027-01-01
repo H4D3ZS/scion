@@ -454,13 +454,13 @@ def main():
           "the recorder takes one sample and names the job that holds the lock, not the one waiting for it",
           f"the recorder wrote {rows!r}, expected one row of four fields naming holder-job\n{said[-400:]}")
     looked = [line for line in recorded.splitlines() if line.startswith("#")]
-    judge(any("fell 30" in line and "holder-job" in line for line in looked) and len(looked) == 4
+    judge(any("was 30" in line and "holder-job" in line for line in looked) and len(looked) == 4
           and all("MB" in line for line in looked[1:]),
           "on a fall it writes how far the room fell, whose job was running, and the size of each place that could hold it",
           f"the recorder's look after a fall says {looked!r}, expected a first line and one per place")
 
     creeping, refused, complaint = slow_fall()
-    judge(any(line.startswith("#") and "fell" in line for line in creeping.splitlines()),
+    judge(any(line.startswith("#") and "most room" in line for line in creeping.splitlines()),
           "a room that falls a gigabyte at a time is looked into as well as one that falls at once",
           f"a fall of a gigabyte per sample set off no look; the record was:\n{creeping[-600:]}")
     judge(refused == 2 and "already writing" in complaint,

@@ -93,7 +93,10 @@ while :; do
   if [ "${hi%%.*}" -gt "$(( ${free%%.*} + fall ))" ] && [ $(( now - looked )) -ge "$cooldown" ]; then
     looked=$now; last=$hi
     {
-      printf '# %s  fell %s -> %s GiB while %s held the lock\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$last" "$free" "$holder"
+      # Say what the first figure is. It is the most room seen in the window, not the sample before, and a reader who
+      # takes it for the previous sample will think the line is wrong — one did, within the hour.
+      printf '# %s  most room in the last %s min was %s GiB, now %s, while %s held the lock\n' \
+        "$(date +%Y-%m-%dT%H:%M:%S)" "$(( window / 60 ))" "$last" "$free" "$holder"
       for d in "${places[@]}"; do
         [ -d "$d" ] && printf '#   %6s MB  %s\n' "$(du -sm "$d" 2>/dev/null | cut -f1)" "${d/#$HOME/\~}"
       done
