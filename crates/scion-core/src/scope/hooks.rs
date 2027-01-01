@@ -54,6 +54,9 @@ pub(super) struct Hooks {
     children: Vec<KeyedScope>,
     /// With so many children those that have ended are cleared out.
     clears_at: usize,
+    /// How many of them have ended and are still there, as far as somebody said so. A screen that is refused and built once more
+    /// is not counted, and goes when the others are cleared out.
+    ended: usize,
 }
 
 /// What the tree before made, by its line, until it is asked for again.
@@ -83,6 +86,18 @@ struct KeyedScope {
 pub(crate) struct ListPlace {
     pub(crate) line: u64,
     pub(crate) place: u64,
+}
+
+impl Hooks {
+    /// Takes out the children that have ended. The caller drops them once the hooks are free: a key is a value of the app, and what
+    /// it does when it goes may make a hook here.
+    #[must_use]
+    fn take_ended(&mut self) -> Vec<KeyedScope> {
+        let ended = self.children.extract_if(.., |child| !child.scope.is_live()).collect();
+        self.clears_at = (self.children.len() * 2).max(16);
+        self.ended = 0;
+        ended
+    }
 }
 
 fn count(lines: &mut HashMap<u64, u32>, line: u64) -> u32 {
@@ -137,13 +152,29 @@ impl Scope {
     }
 
     pub(crate) fn made_child<K: Any>(&self, list: ListPlace, key: K, scope: Scope) {
-        let hooks = &mut *self.0.hooks.borrow_mut();
-        if hooks.children.len() >= hooks.clears_at {
-            hooks.children.retain(|child| child.scope.is_live());
-            hooks.clears_at = (hooks.children.len() * 2).max(16);
-        }
         let key_type = std::any::type_name::<K>();
-        hooks.children.push(KeyedScope { container: list.place, line: list.line, key: Box::new(key), key_type, scope });
+        let child = KeyedScope { container: list.place, line: list.line, key: Box::new(key), key_type, scope };
+        let mut hooks = self.0.hooks.borrow_mut();
+        let over = if hooks.children.len() >= hooks.clears_at { hooks.take_ended() } else { Vec::new() };
+        hooks.children.push(child);
+        drop(hooks);
+        drop(over);
+    }
+
+    /// Says that `count` children have ended. Their scopes go when they are more than those that are open, so that a screen that
+    /// was left is not held by what is around it, and a list that loses one row after the other does not look at all of them each
+    /// time.
+    pub(crate) fn children_ended(&self, count: usize) {
+        let mut hooks = self.0.hooks.borrow_mut();
+        hooks.ended += count;
+        let mut over = Vec::new();
+        if hooks.ended > 16 && hooks.ended * 2 > hooks.children.len() {
+            over = hooks.take_ended();
+            let room = hooks.clears_at;
+            hooks.children.shrink_to(room);
+        }
+        drop(hooks);
+        drop(over);
     }
 
     /// The scope of the child that `list` had under this key in the tree before.
@@ -274,6 +305,47 @@ pub(crate) struct ChangedLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A screen with many rows is left. What was around it held the scope of each of them, until there were twice as many.
+    #[test]
+    fn children_that_have_ended_are_let_go() {
+        let (around, list) = (Scope::default(), ListPlace::default());
+        let rows: Vec<Scope> = (0..2_000).map(|_| Scope::default()).collect();
+        for (key, row) in rows.iter().enumerate() {
+            around.made_child(list, key, row.clone());
+        }
+        let held = || rows.iter().filter(|row| std::rc::Rc::strong_count(&row.0) > 1).count();
+        for (gone, row) in rows[5..].iter().enumerate() {
+            row.end();
+            around.children_ended(1);
+            let (open, ended) = (rows.len() - gone - 1, held() + gone + 1 - rows.len());
+            assert!(ended <= open.max(16), "{ended} that have ended are held, and {open} are open");
+        }
+        assert_eq!(around.all_children().len(), 5, "those that are open are there");
+    }
+
+    /// The key of a row is a value of the app. What it does when it goes may ask the scope for something, which is not busy then.
+    #[test]
+    fn a_key_that_makes_a_hook_when_it_goes_finds_the_scope_free() {
+        struct Key(Scope);
+        impl Drop for Key {
+            fn drop(&mut self) {
+                self.0.made_signal(9, SignalId::default());
+            }
+        }
+        let (around, list) = (Scope::default(), ListPlace::default());
+        let row = |number: usize| {
+            let row = Scope::default();
+            around.made_child(list, Key(around.clone()), row.clone());
+            row.end();
+            number
+        };
+        // The note is full before anybody says that a row has ended, and then somebody says it.
+        let made = (0..40).map(row).count();
+        around.children_ended(made);
+        assert!(around.is_repeated(9), "the keys are gone, and nothing was busy");
+        assert!(around.0.hooks.borrow().children.is_empty());
+    }
 
     /// A loop over ten thousand rows asks for the second one whether the first was given something, and for no other.
     #[test]

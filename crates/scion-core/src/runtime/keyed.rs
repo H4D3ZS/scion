@@ -81,12 +81,14 @@ where
 
         let (mut live, gone): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.live).into_iter().partition(|child| wanted.place(&child.key).is_some());
+        let ended = gone.len();
         for child in gone {
             for id in child.nodes {
                 rt.remove_node(id);
             }
             rt.end_scope(&child.scope);
         }
+        self.place.0.children_ended(ended);
 
         live.sort_by_cached_key(|child| wanted.place(&child.key));
         rt.reorder_children(container, live.iter().flat_map(|child| child.nodes.iter().copied()).collect());
