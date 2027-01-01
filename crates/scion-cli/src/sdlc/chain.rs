@@ -116,9 +116,18 @@ impl Chain {
             chain.wrong(&name(signature), "this signs an entry that is not there: an entry is never taken away, bring it back from Git".to_string());
         }
         match gone(root, &waiting.iter().map(|entry| entry.hash.clone()).collect()) {
-            Ok(gone) => gone.into_iter().for_each(|file| {
-                chain.wrong(&file, format!("Git had this entry with its signature and it is gone: an entry is never taken away. Bring both files back: `git log --full-history -- ':(top,icase){file}*'`"));
-            }),
+            Ok(gone) => {
+                for (file, other) in gone {
+                    let how = other.map_or_else(
+                        || format!("Bring both files back: `git log --full-history -- ':(top,icase){file}*'`"),
+                        |other| format!(
+                            "{other} has it: one of the two is a copy of the other, and both went on with the same approvals. In one commit, bring over to the original what the \
+                             copy has signed since, each entry with its .sig, move the copy to another directory, and take `{DIR}` out of it there. Then it begins a list of its own"
+                        ),
+                    );
+                    chain.wrong(&file, format!("Git had this entry with its signature and it is gone: an entry is never taken away. {how}"));
+                }
+            }
             Err(why) => chain.trouble = Some(why),
         }
         // Each entry after all that it names.
@@ -457,6 +466,9 @@ fn is_plain(root: &Path) -> Result<(), (String, String)> {
 /// Files by their path in small letters, each with the blobs it ever had.
 type Had = BTreeMap<String, BTreeSet<String>>;
 
+/// Missing entries by file, each with the other project that has it now.
+type Gone = BTreeMap<String, Option<String>>;
+
 /// Every blob that the `files` ever had in the history of `from`, and the text of each. Each commit against each of its parents: without that,
 /// Git leaves out the side of a merge that lost. With `-z`, or it writes `caf\303\251` for `café`.
 ///
@@ -483,19 +495,20 @@ fn history(root: &Path, from: &str, files: &str) -> Result<(Had, BTreeMap<String
 
 /// The entries that Git ever had with a good signature, on any side of a merge, and that are not among `here`, by file. Of this project:
 /// those of every directory that this chain ever was in, which is one that had an entry of it. And those of a directory that is no project
-/// any more, or the chain could be left behind and another begun.
+/// any more, or the chain could be left behind and another begun. With each goes the other project that has it now, if one does. It is missing
+/// all the same: a copy from before a rejection would look approved.
 ///
 /// An entry with a signature that nobody in any list made was never one. It may go, or a wrong key could not be put right.
 ///
 /// # Errors
 /// When Git does not have all of it.
-fn gone(root: &Path, here: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+fn gone(root: &Path, here: &BTreeSet<String>) -> Result<Gone, String> {
     if git(root, &["rev-parse", "--git-dir"]).is_err() {
         let why = "this is no Git repository, and it is Git that knows whether an entry is missing";
-        return if root.join(DIR).is_dir() { Err(why.to_string()) } else { Ok(BTreeSet::new()) };
+        return if root.join(DIR).is_dir() { Err(why.to_string()) } else { Ok(Gone::new()) };
     }
     if git(root, &["rev-parse", "--verify", "HEAD^{commit}"]).is_err() {
-        return Ok(BTreeSet::new());
+        return Ok(Gone::new());
     }
     if git(root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
         return Err("this clone has only the newest commits: `git fetch --unshallow`".to_string());
@@ -532,12 +545,19 @@ fn gone(root: &Path, here: &BTreeSet<String>) -> Result<BTreeSet<String>, String
     }
     let top = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n'));
     let listed = git(&top, &["ls-files", "-z", "--cached", "--others", "--", &format!(":(glob)**/{DIR}/*.toml")])?;
-    let is_project = |file: &&str| file.split_once(DIR).is_some_and(|(project, _)| Settings::is_set(&top.join(project)) == Some(true));
-    let there: BTreeSet<String> = listed.split('\0').filter(is_project).filter_map(|file| Entry::read(&top.join(file)).ok()).filter(|entry| entry.is_signed).map(|entry| entry.hash).collect();
-    let mut gone = BTreeSet::new();
+    // Where each signed entry of another project is.
+    let mut elsewhere: BTreeMap<String, String> = BTreeMap::new();
+    for file in listed.split('\0') {
+        let Some((project, _)) = file.split_once(DIR).filter(|(project, _)| top.join(project) != root && Settings::is_set(&top.join(project)) == Some(true)) else { continue };
+        if let Some(entry) = Entry::read(&top.join(file)).ok().filter(|entry| entry.is_signed) {
+            let project = if project.is_empty() { "the project at the top of the repository".to_string() } else { format!("`{}`", project.trim_end_matches('/')) };
+            elsewhere.insert(entry.hash, project);
+        }
+    }
+    let mut gone = Gone::new();
     for (place, entries) in &signed {
-        let missing = entries.iter().filter(|(hash, _)| !here.contains(*hash) && (own.contains(place) || !there.contains(*hash)));
-        gone.extend(missing.map(|(_, file)| file.clone()));
+        let missing = entries.iter().filter(|(hash, _)| !here.contains(*hash) && (own.contains(place) || !elsewhere.contains_key(*hash)));
+        gone.extend(missing.map(|(hash, file)| (file.clone(), elsewhere.get(hash).cloned())));
     }
     Ok(gone)
 }

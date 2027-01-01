@@ -670,6 +670,61 @@ fn a_copy_of_the_chain_has_all_of_it() {
     is_missed(&new);
 }
 
+/// `one` and `two` in one repository, with approved work. `two` is a copy of `one` with its approvals, and not committed.
+fn copied(home: &Home) -> (Home, Home) {
+    let one = project_in(home, "one");
+    one.write("Cargo.toml", "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n");
+    one.write("scion.toml", "[sdlc]\nmethodology = \"hybrid\"\n");
+    one.write(REQUIREMENT, "title = \"Refunds need a manager\"\n");
+    one.first_list("owner");
+    one.approve("REQ-0001", "owner");
+    one.commit();
+    let out = Command::new("cp").arg("-R").arg(home.root().join("one")).arg(home.root().join("two")).output().unwrap();
+    assert!(out.status.success());
+    (one, project_in(home, "two"))
+}
+
+const SECOND: &str = "docs/sdlc/requirements/REQ-0002.toml";
+
+/// A person does what the message says, and both projects go on.
+#[test]
+fn a_copy_that_was_signed_in_gets_apart_as_the_message_says() {
+    let home = Home::new("");
+    let (one, two) = copied(&home);
+    two.commit();
+    two.write(SECOND, "title = \"Refunds within a week\"\n");
+    let entry = two.approve("REQ-0002", "owner");
+    two.commit();
+    let found = one.findings();
+    let [message] = &found[..] else { panic!("{found:#?}") };
+    for said in [GONE, "`two` has it", "bring over to the original what the copy has signed since, each entry with its .sig", "move the copy to another directory", "take `docs/sdlc/approvals` out of it there", "it begins a list of its own"] {
+        assert!(message.contains(said), "{said}: {message}");
+    }
+    assert!(!message.contains("git log"), "{message}");
+
+    for end in ["", ".sig"] {
+        one.write(&format!("{entry}{end}"), &two.read(&format!("{entry}{end}")));
+    }
+    home.git(&["mv", "two", "three"]);
+    let three = project_in(&home, "three");
+    fs::remove_dir_all(three.root().join("docs/sdlc/approvals")).unwrap();
+    home.commit();
+    three.first_list("owner");
+    for id in ["REQ-0001", "REQ-0002"] {
+        three.approve(id, "owner");
+    }
+    three.commit();
+    for turn in ["as they were parted", "and after both signed again"] {
+        for project in [&one, &three] {
+            project.accepts();
+            assert!(!said(&project.judge().approvals).contains("is a copy of"), "{turn}: {:?}", project.judge().approvals);
+            project.write(REQUIREMENT, &format!("title = \"{turn}\"\n"));
+            project.approve("REQ-0001", "owner");
+            project.commit();
+        }
+    }
+}
+
 /// Git has the commits and not the texts, and the server that has them does not answer.
 #[test]
 fn a_clone_without_the_earlier_texts_verifies_nothing() {
