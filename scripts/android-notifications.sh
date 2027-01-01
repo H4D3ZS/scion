@@ -5,7 +5,7 @@
 #
 #   scripts/android-notifications.sh <serial> [part ...]   # an emulator that is up, with API 33 or later, without Play
 #
-# The parts are: whose transfers many closed answers strangers shared accounts reminders clock stop taps leave restart late.
+# The parts are: whose transfers many closed answers owed strangers shared accounts reminders clock stop taps leave restart late.
 # Without one, all of them. It prints one line for each check, `passed` or `failed`, a line `measured` for what only a system can say, and
 # ends with 1 if one failed. A screenshot of each step is in the folder that it names at the end. The taps are made in the shade
 # itself, by what is written there. The clock is set, so the image has to allow `adb root`.
@@ -22,7 +22,7 @@
 # emulator trusts it until it is restarted. Nothing leaves the computer.
 set -u
 serial=${1:?usage: $0 <serial of an emulator> [part ...]}; shift
-all="whose transfers many closed answers strangers shared accounts reminders clock stop taps leave restart late"
+all="whose transfers many closed answers owed strangers shared accounts reminders clock stop taps leave restart late"
 parts=${*:-$all}
 for part in $parts; do [[ " $all " = *" $part "* ]] || { echo "there is no part $part: $all"; exit 2; }; done
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -302,6 +302,24 @@ answers() {
   sh "kill -9 ${running:-0}"; start=$(now_ms); heard 'button answer: chat-7 with \"slowTwo\", given again' 240; r=$?
   check "an answer is given again after the process ended, with nobody opening the app" $r
   [ $r = 0 ] && measured "seconds from there to its end" "$(( ($(now_ms) - start) / 1000 ))"
+}
+
+# A sign-out with no screen. What the screens named waits for the next start, which clears it, and the start after that clears nothing.
+file_of() {
+  local said; said=$(sh "run-as $app ls files 2>/dev/null"); if [[ "$said" = *scion-kv.json* ]]; then sighted files; else blind files "the files of the app could not be listed"; fi
+  grep -qx "$1" <<<"$said"
+}
+owed() {
+  home_screen; tap "Sign out"; sleep 2; tap "I am Mia"; sees "Pushes are for mia"; check "Mia signs in" $?
+  end_process; mark; opened_with --es link notifications://orders/8; sees "Order 8"; notes | grep -q '"last_order":8'; check "the order she looked at is kept" $?
+  message; answer "Reply" SignMeOut; heard "still there: the screens"; check "she is signed out with no screen, and the app hears what is left" $?
+  notes | grep -q '"last_order":8' && file_of scion-sign-out-owed; check "what a screen named is still there, and it is noted" $?
+  open_app; sees "I am Ben"; r=$?; shot owed; check "the next start has nobody signed in" $r
+  [ -z "$(notes | grep -o '"last_order":')" ]; check "and what the screen named is gone" $?
+  ! file_of scion-sign-out-owed && ! file_of scion-sign-out-tried; check "no note is left" $?
+  tap "I am Ben"; sees "Pushes are for ben"; check "Ben signs in" $?
+  end_process; mark; opened_with --es link notifications://orders/9; sees "Order 9"; end_process; open_app
+  notes | grep -q '"last_order":9'; r=$?; sees "Pushes are for ben" || r=1; check "the starts after that take nothing of his" $r
 }
 
 # Another app knows every name, and not the secret of the install.

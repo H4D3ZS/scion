@@ -31,6 +31,7 @@ const TIDY: &str = "dev.scion.notifications.tidy";
 const EXPORT: &str = "dev.scion.notifications.export";
 const SIGNED_IN: &str = "signed_in";
 const STARTS: &str = "starts";
+const LAST_ORDER: &str = "last_order";
 /// A server on the computer that the phone hangs on: `scripts/android-notifications.sh` has one, and nobody else.
 const SERVER: &str = "https://localhost:8443";
 
@@ -176,6 +177,10 @@ pub fn on_launch() {
             heard::note(format!("began with {}", response.id));
             std::thread::sleep(std::time::Duration::from_secs(12));
         }
+        if response.text.as_deref() == Some("SignMeOut") {
+            // As when a server answers that the session is over. There is no screen, so what the screens named goes at the next start.
+            leave();
+        }
         if response.text.as_deref() == Some("map") {
             // With no screen, from the answer to a message.
             note_end("map", transfers::start(&Transfer::download("map", format!("{SERVER}/map"), "map.bin")));
@@ -237,6 +242,9 @@ pub fn build(cx: &mut UiContext<'_>) -> Router<Screen> {
     push::on_tap(|tap| heard::note(format!("tap {}", tap.payload_json)));
     push::on_message(|message| heard::note(format!("while open: {}", message.title.unwrap_or_default())));
     push::on_registration_failed(|why| heard::note(format!("no token: {}", why.message())));
+    cx.forgets("the order that was looked at last", || {
+        kv().remove(LAST_ORDER).map_err(|why| Failure::Failed(why.to_string()))
+    });
     let router = Router::create(cx, Screen::Home);
     router.gate(signed_in, Screen::SignIn);
     let theme = Preset::Shadcn.resolve(cx);
@@ -249,6 +257,9 @@ pub fn build(cx: &mut UiContext<'_>) -> Router<Screen> {
 }
 
 fn order(cx: &mut UiContext<'_>, router: Router<Screen>, number: u32, theme: Theme) {
+    if let Err(why) = kv().set(LAST_ORDER, &number) {
+        println!("[notifications] the order that was looked at is not kept: {why}");
+    }
     PageScaffold::new(theme).mount(cx, move |cx| {
         app_bar_with_back(cx, format!("Order {number}"), theme, move || {
             router.pop();
