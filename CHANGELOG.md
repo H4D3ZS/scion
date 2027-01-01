@@ -40,11 +40,15 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   against 8 and 134 against 113; 1,000 rows 7.5 against 6.3 and 4.0 against 2.5). The first frame of 8,000 rows with `cx.keyed` takes 64 ms against 104.
   Release, Apple M1, median of three; before and now were measured in two sessions, which differed by up to 9 % for the plain list and 2 % for
   `cx.keyed`, and both differences at 8,000 rows are far larger than that. **These figures were measured before the last changes of this
-  release, and two of the statements above are now known to be too kind.** On the released code, going dark with `cx.keyed` at 8,000 rows
-  takes about 162 ms. The commit the 134 was measured on took 147 on that same evening, so times from different sessions differ by more
-  than the 2 % stated here. Measured side by side, the released code is about 10 % slower than that commit, and that commit was about 19 %
-  slower than the one before the repair. The cause of the 10 % is being looked for. The difference in kind stands; the size of it will be
-  corrected here once it has been measured per commit.
+  release, and two of the statements above are too kind: the 134 ms for going dark with `cx.keyed`, and the 2 % between sessions.**
+  It has since been measured per commit, with the count of processor instructions beside the time, because on this machine the same
+  commit has measured anywhere between 134 and 385 ms for that one figure. **In work, going dark with `cx.keyed` at 8,000 rows: the
+  repair costs 12 % more than the code before it — not the 19 % in time quoted above — and what has landed since adds 2.3 %, so the
+  released code does 14.6 % more work than the code before the repair.** In time, for the same pair, single undisturbed rounds have
+  given +21.6 % and between +18 and +19 % on different evenings, which is why the work and not the time is the number here. The
+  released code against the commit the 134 was measured on: +2.3 % in work, and 164 against 151 ms in time on 2 January where the same
+  pair gave 162 and 147 earlier that evening. **The new mark for what a row stands for is not the cause: 0.005 % more work.**
+  Measured in the same run and in the other direction: a **plain** list needs **70 % less** work than before the repair for going dark.
   1,000 typed rows
   take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit where about 1,828 did.
 - **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
