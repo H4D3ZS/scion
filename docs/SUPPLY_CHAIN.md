@@ -35,7 +35,7 @@ is in one and not in the other fails it, and so does a Cargo that could change a
 | `bundletool` | you, with the command that `scion doctor` prints | the SHA-256 of the archive. `BUNDLETOOL_JAR` can name another for a test build, which says so; a build for a store refuses it | `crates/scion-cli/src/bundletool.rs` | `crates/scion-cli/src/bundletool.rs` curl |
 | The image of `scion ship --cloud` | Tart | its digest, which you name; the `scion` in it is not used, yours is | your command | `crates/scion-cli/src/ship.rs` tart |
 | `rustup-init`, the JDK | `scripts/setup/bootstrap.sh` | SHA-256 | `scripts/setup/versions.env` | `scripts/setup/bootstrap.sh` curl |
-| The vendors' libraries that the tests of `play-billing`, `fcm` and `revenuecat` compile against | `curl`, in tests that are run by name | the SHA-256 of each archive | the test | `plugins/play-billing/tests/jvm.rs` curl, `plugins/fcm/tests/jvm.rs` curl, `plugins/revenuecat/tests/compiles.rs` curl |
+| The vendors' libraries that the tests of `play-billing`, `fcm`, `revenuecat` and `material-expressive` compile against | `curl`, in tests that are run by name | the SHA-256 of each archive | the test | `plugins/play-billing/tests/jvm.rs` curl, `plugins/fcm/tests/jvm.rs` curl, `plugins/revenuecat/tests/compiles.rs` curl, `plugins/material-expressive/tests/jvm.rs` curl |
 | The actions of this repository's CI, and the website's packages | GitHub, npm | one commit each; the SHA-512 of each package in `website/package-lock.json` | `.github/`, `website/` | `.github/workflows/website.yml` npm |
 
 ## Not held
