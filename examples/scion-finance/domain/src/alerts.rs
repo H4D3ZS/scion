@@ -4,6 +4,8 @@
 //! and on every new day by [`refresh`]. One that is not true any more goes. What is kept of it is whether it was read, and that it
 //! was wiped away.
 
+use std::cmp::Ordering;
+
 use crate::budget::{Standing, worst_first};
 use crate::data::{Alert, AlertKind, Category, Day, Ledger};
 use crate::{recurrence, report};
@@ -68,8 +70,13 @@ fn facts(ledger: &Ledger, today: Day, write: &impl Fn(Day) -> String) -> Vec<Ale
     }
     for bill in recurrence::upcoming(ledger, today, AHEAD) {
         if bill.amount < 0 && bill.id != 0 {
-            let title = if bill.next == today { format!("{} is due today", bill.name) } else { format!("{} is due on {}", bill.name, write(bill.next)) };
-            out.push(alert(id(3, bill.id, bill.next.ordinal()), AlertKind::BillDue, title, "See that there is enough for it.".into(), false));
+            let (name, day) = (&bill.name, write(bill.next));
+            let (title, body) = match bill.next.cmp(&today) {
+                Ordering::Less => (format!("{name} was due on {day}"), "If it has been paid, mark it as paid."),
+                Ordering::Equal => (format!("{name} is due today"), "Mark it as paid when it is."),
+                Ordering::Greater => (format!("{name} is due on {day}"), "See that there is enough for it."),
+            };
+            out.push(alert(id(3, bill.id, bill.next.ordinal()), AlertKind::BillDue, title, body.into(), false));
         }
     }
     for goal in ledger.goals.iter().filter(|goal| goal.target > 0 && goal.saved >= goal.target) {

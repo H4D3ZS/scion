@@ -279,6 +279,28 @@ pub fn keep_account(ledger: &mut Ledger, mut account: Account) -> u32 {
     account.id
 }
 
+/// Deletes an account with everything that went through it. No other account changes: where money was moved to it or from it, the
+/// other half stays as a correction, which is what it is without this one.
+pub fn remove_account(ledger: &mut Ledger, id: u32) {
+    if ledger.accounts.iter().all(|a| a.id != id) {
+        return;
+    }
+    let own: Vec<u32> = ledger.transactions.iter().filter(|t| t.account == id).map(|t| t.id).collect();
+    for row in &own {
+        if let Some(other) = other_half(ledger, *row) {
+            ledger.transactions.iter_mut().filter(|t| t.id == other).for_each(|t| t.category = Category::Adjustment);
+            ledger.transfers.retain(|pair| pair.0 != *row && pair.1 != *row);
+        }
+    }
+    ledger.transactions.retain(|t| t.account != id);
+    ledger.accounts.retain(|a| a.id != id);
+}
+
+/// Puts an account in front of all the others, wherever they are listed.
+pub fn put_first(ledger: &mut Ledger, id: u32) {
+    ledger.accounts.sort_by_key(|a| a.id != id);
+}
+
 /// The other half of the transfer that transaction `id` is part of.
 fn other_half(ledger: &Ledger, id: u32) -> Option<u32> {
     ledger.transfers.iter().find_map(|(from, to)| if *from == id { Some(*to) } else { (*to == id).then_some(*from) })
@@ -442,6 +464,23 @@ mod tests {
         assert_eq!(l.transactions.iter().filter(|t| t.category == Category::Transfer).count(), 2, "half a transfer is no lunch");
         remove(&mut l, into.id);
         assert_eq!(l, ledger(), "and it goes as one");
+    }
+
+    #[test]
+    fn an_account_goes_with_what_went_through_it_and_no_other_one_changes() {
+        let mut l = ledger();
+        record(&mut l, payment(2, -700, TODAY));
+        record(&mut l, payment(1, -100, TODAY));
+        transfer(&mut l, None, between(1, 2, 3_000)).expect("a transfer");
+        put_first(&mut l, 2);
+        assert_eq!(balances(&l), [-1_700, 6_900], "the card is first");
+        remove_account(&mut l, 2);
+        assert_eq!((balances(&l), l.transactions.len(), l.transfers.len()), (vec![6_900], 2, 0));
+        let left = l.transactions.iter().find(|t| t.amount == -3_000).expect("where the money went");
+        assert_eq!((left.category, left.merchant.as_str()), (Category::Adjustment, "To Account 2"));
+        let before = l.clone();
+        remove_account(&mut l, 2);
+        assert_eq!(l, before);
     }
 
     #[test]

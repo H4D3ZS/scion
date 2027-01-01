@@ -262,6 +262,100 @@ fn a_change_takes_nobodys_place_on_a_page_away() {
     }
 }
 
+/// One screen over a store that `change` has been at, with both handed back.
+fn over(route: &Route, change: impl FnOnce(Store)) -> (Harness, Store) {
+    set_today(TODAY);
+    unlock();
+    let kept: Rc<Cell<Option<Store>>> = Rc::new(Cell::new(None));
+    let handle = Rc::clone(&kept);
+    let h = Harness::mount(viewport(375.0, false), scion_finance::ui::theme_for(false).surface, |rt| {
+        rt.build(|cx| {
+            let store = Store::in_memory(cx, TODAY);
+            change(store);
+            handle.set(Some(store));
+            build_screen(cx, store, route);
+        });
+    });
+    (h, kept.get().expect("built"))
+}
+
+/// A tap on the last control that reads `text`: the one in the dialog, where the page under it has one as well.
+fn tap_on_top(h: &mut Harness, text: &str) -> bool {
+    let taps = |n: &UiNode| n.event_handlers.get(&EventKind::Tap).copied();
+    let found = h.rt.nodes().filter(|(id, n)| n.text.as_deref() == Some(text) && !h.hidden(*id)).filter_map(|(_, n)| taps(n)).last();
+    let Some(handler) = found else { return false };
+    h.rt.dispatch_event(handler, EventPayload::Click);
+    h.relayout();
+    true
+}
+
+#[test]
+fn a_bill_becomes_a_payment_when_its_owner_says_so() {
+    let (mut h, store) = over(&Route::Recurring, |_| {});
+    let (worth, spent) = (store.net_worth(), store.spent_in(TODAY));
+    let due = store.bills().into_iter().find(|bill| bill.name == "Fibrelink").expect("a bill");
+    let row = h.rt.nodes().find_map(|(id, n)| n.a11y_label.as_deref().is_some_and(|l| l.starts_with("Fibrelink,")).then_some(id)).expect("its row");
+    assert!(h.rt.tap(row));
+    h.relayout();
+    assert!(h.tap_text("Mark as paid"), "{:?}", h.texts());
+    assert_eq!((store.net_worth(), store.spent_in(TODAY)), (worth + due.amount, spent - due.amount));
+    let next = store.bills().into_iter().find(|bill| bill.name == "Fibrelink").expect("still a bill").next;
+    assert!(next > due.next, "it is still due on {next:?}");
+    assert!(store.alerts().iter().all(|alert| !alert.title.starts_with("Fibrelink")));
+}
+
+#[test]
+fn a_bill_that_was_missed_says_that_it_is_late() {
+    let (h, store) = over(&Route::Recurring, |s| s.update(|l| l.recurring[2].next = Day::new(2026, 12, 9)));
+    assert!(h.shows("Was due 3 days ago"), "{:?}", h.texts());
+    assert!(store.alerts().iter().any(|alert| alert.title == "Fibrelink was due on 9 Dec"), "{:?}", store.alerts());
+}
+
+#[test]
+fn an_account_is_deleted_with_what_went_through_it() {
+    let (mut h, store) = over(&Route::AccountForm(Some(3)), |_| {});
+    let (worth, card) = (store.net_worth(), store.account(3).expect("the card").balance);
+    assert!(h.tap_text("Delete account"));
+    assert!(store.account(3).is_some(), "without being asked");
+    assert!(tap_on_top(&mut h, "Delete it"), "{:?}", h.texts());
+    assert_eq!((store.account(3), store.net_worth()), (None, worth - card));
+    assert!(store.with(|l| l.transactions.iter().all(|t| t.account != 3)));
+}
+
+#[test]
+fn a_ledger_can_begin_with_nothing() {
+    let (mut h, store) = over(&Route::ProfileSetup, |_| {});
+    assert!(h.enter("Name", "Ada Lovelace"));
+    assert!(h.tap("Nothing", A11yRole::Tab) || h.tap_text("Nothing"), "{:?}", h.texts());
+    assert!(h.tap_text("Continue"), "the email can stay empty: {:?}", h.texts());
+    assert_eq!(store.with(|l| (l.accounts.len(), l.transactions.len(), l.goals.len(), l.alerts.len())), (0, 0, 0, 0));
+    assert_eq!(store.profile().name, "Ada Lovelace");
+}
+
+#[test]
+fn a_name_can_be_changed_and_an_account_put_first() {
+    let (mut h, store) = over(&Route::Profile, |_| {});
+    assert!(h.tap("Edit name and email", A11yRole::Button));
+    assert!(h.enter("Name", "Grace Hopper") && h.tap_text("Save"));
+    assert_eq!(store.profile().name, "Grace Hopper");
+    assert!(h.shows("Grace Hopper"), "{:?}", h.texts());
+    let (mut h, store) = over(&Route::AccountForm(Some(4)), |_| {});
+    assert!(h.tap_text("Put it first"));
+    assert_eq!(store.with(|l| l.accounts[0].id), 4);
+}
+
+#[test]
+fn the_line_of_the_worth_can_be_read_day_by_day() {
+    let (mut h, store) = over(&Route::Dashboard, |_| {});
+    let history = store.worth_history(91);
+    let of = |day: usize| scion_finance::format::money(history[day], "USD");
+    assert!(h.shows("From 13 Sep"), "the line has a scale: {:?}", h.texts());
+    assert!(h.tap(&format!("Today, {}", of(90)), A11yRole::Button), "{:?}", h.texts());
+    assert!(h.shows(&format!("Today: {}", of(90))), "{:?}", h.texts());
+    assert!(h.tap("The day before", A11yRole::Button));
+    assert!(h.shows(&format!("11 Dec: {}", of(89))), "{:?}", h.texts());
+}
+
 /// An iPhone refuses an underscore in it, and Android a hyphen. It had one, and no Android package could be made with these settings.
 #[test]
 fn both_systems_take_the_name_the_app_is_installed_under() {
@@ -269,4 +363,15 @@ fn both_systems_take_the_name_the_app_is_installed_under() {
     let id = settings.lines().find_map(|line| line.strip_prefix("bundle_id = ")).expect("an id").trim_matches('"');
     let is_part = |part: &str| part.starts_with(|c: char| c.is_ascii_alphabetic()) && part.chars().all(|c| c.is_ascii_alphanumeric());
     assert!(id.split('.').count() > 1 && id.split('.').all(is_part), "{id}");
+}
+
+/// The specification asks for a place for a receipt and for a split payment, and the app can do neither. Until it can, it does not say
+/// that there is none: that would be a promise. `docs/evidence/framework-10/labs-rules.md` has both as open.
+#[test]
+fn a_payment_promises_nothing_the_app_cannot_do() {
+    let h = screen(&Route::Transaction(1));
+    assert!(h.shows("Repeats"), "the page of a payment: {:?}", h.texts());
+    for word in ["Receipt", "Split"] {
+        assert!(!h.shows(word), "{word}: {:?}", h.texts());
+    }
 }

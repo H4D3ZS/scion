@@ -8,7 +8,7 @@ use crate::domain::budget::Standing;
 use crate::domain::passcode::{DIGITS, Refusal, Request};
 use crate::routes::Route;
 use crate::security;
-use crate::ui::{App, budget_bar, card, category_badge, tile_colours};
+use crate::ui::{App, budget_bar, card, category_badge, section_heading, tile_colours};
 use crate::unlock;
 
 /// The three panels the introduction pages through: what it claims, and the line under it.
@@ -196,20 +196,31 @@ pub fn profile_setup(cx: &mut UiContext<'_>, app: App) {
     let email = Field::new(
         cx,
         saved.email.clone(),
-        vec![Rule::required("An address, so a statement has somewhere to go"), Rule::email("That is not an email address")],
+        vec![Rule::email("That is not an email address")],
     );
     let form = Form::new(cx, vec![name, email]);
+    let begins = cx.create_signal(0usize);
     let currency = cx.create_signal(CURRENCIES.iter().position(|c| *c == saved.currency).unwrap_or(0));
 
     super::pushed(cx, app, "About you", move |cx| {
-        cx.text("Two details and a currency. Everything else the app works out for itself.")
+        cx.text("What to call you, and what your money is counted in. The email is only shown on your page, and can stay empty.")
             .text_style(TextStyle::body(theme).color(theme.ink_secondary).line_height(1.4));
         card(cx, theme, move |cx| {
             name.mount(cx, "Name", "Alex Mercer", theme);
-            email.mount(cx, "Email", "alex@example.com", theme);
+            email.mount(cx, "Email, if you like", "alex@example.com", theme);
             native_select_picker(cx, "Currency", &CURRENCIES, currency, theme);
         })
         .gap(theme.m);
+        section_heading(cx, "Begin with", theme, None);
+        SegmentedControl::new(&["An example year", "Nothing"], theme).mount_native(cx, "Begin with", begins);
+        cx.reactive_text(move || {
+            if begins.get() == 0 {
+                "Accounts, payments and goals that are made up, to look around in. You can empty it at any time.".to_string()
+            } else {
+                "An empty ledger. You add your first account next.".to_string()
+            }
+        })
+        .text_style(TextStyle::label(theme).color(theme.ink_secondary).line_height(1.4));
         button(cx, "Continue", ButtonVariant::Primary, theme)
             .width(Dimension::Percent(100.0))
             .haptic(HapticStyle::Light)
@@ -224,6 +235,12 @@ pub fn profile_setup(cx: &mut UiContext<'_>, app: App) {
                     p.email = address;
                     p.currency = picked;
                 });
+                // Nobody has written anything down yet, so nothing is lost by going back and choosing again.
+                if begins.get() == 1 {
+                    store.reset_to_nothing();
+                } else if store.with(|l| l.accounts.is_empty()) {
+                    store.reset();
+                }
                 router.push(Route::SecuritySetup);
             });
     });
@@ -276,6 +293,39 @@ pub fn security_setup(cx: &mut UiContext<'_>, app: App) {
     });
 }
 
+/// How high the closed wallet on the lock is.
+const CLOSED_WALLET: f32 = 152.0;
+
+/// The cards of the wallet with nothing on them, and a lock on the one in front. Whoever holds the phone has not said yet who they
+/// are, so there is no name, no amount, and no more or fewer cards than for anybody else.
+fn closed_wallet(cx: &mut UiContext<'_>) {
+    cx.zstack(move |cx| {
+        for (index, (colour, scale)) in [(5u8, 0.84), (1, 0.92), (0, 1.0)].into_iter().enumerate() {
+            let (from, to) = tile_colours(colour);
+            cx.zstack(move |cx| {
+                if index == 2 {
+                    Icon::system("lock.fill", 34.0, 0xFFFF_FFFF).mount(cx);
+                }
+            })
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .width(Dimension::Px(196.0 * scale))
+            .height(Dimension::Px(120.0))
+            .margin(Insets { top: 32.0 * (index as f32 - 1.0), ..Insets::ZERO })
+            .corner_radius(20.0)
+            .background(to)
+            .gradient(Gradient::linear(50.0, [from, to]))
+            .shadow(Shadow::new(0x0B12_2033, 6.0, 18.0))
+            .entrance_stagger(index, 70);
+        }
+    })
+    .a11y_hidden(true)
+    .align_items(Align::Center)
+    .justify_content(Justify::Center)
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Px(CLOSED_WALLET));
+}
+
 /// 4 — the lock, shown over every tab while the gate is closed.
 pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
@@ -287,18 +337,28 @@ pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
         Some(name) => format!("Hello, {name}"),
         None => "Hello".to_string(),
     };
+    // The digits and the buttons stay above the keyboard, which takes two fifths of a phone. The cards take what that leaves.
+    let (viewport, fit) = (cx.viewport(), Fit::of(cx.viewport()));
+    let words = fit.height(&greeting, TextStyle::title(theme).weight(800), 2) + fit.height("Enter your passcode", TextStyle::body(theme), 2);
+    let buttons = if security::recognises_by().is_some() { 2.0 } else { 1.0 };
+    let needed = CLOSED_WALLET + words + 52.0 + buttons * (48.0 + theme.m) + 5.0 * theme.m;
+    let has_room = viewport.height * 0.6 - viewport.safe_insets.top >= needed;
 
     PageScaffold::new(theme).scrollable(false).mount(cx, move |cx| {
         cx.vstack(move |cx| {
-            cx.zstack(move |cx| {
-                Icon::system("lock.fill", 34.0, theme.accent).mount(cx);
-            })
-            .width(Dimension::Px(84.0))
-            .height(Dimension::Px(84.0))
-            .justify_content(Justify::Center)
-            .align_items(Align::Center)
-            .corner_radius(28.0)
-            .background(theme.accent_soft);
+            if has_room {
+                closed_wallet(cx);
+            } else {
+                cx.zstack(move |cx| {
+                    Icon::system("lock.fill", 34.0, theme.accent).mount(cx);
+                })
+                .width(Dimension::Px(84.0))
+                .height(Dimension::Px(84.0))
+                .justify_content(Justify::Center)
+                .align_items(Align::Center)
+                .corner_radius(28.0)
+                .background(theme.accent_soft);
+            }
             cx.text(greeting)
                 .text_style(TextStyle::title(theme).weight(800))
                 .a11y_role(A11yRole::Header);
@@ -312,7 +372,8 @@ pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
             .reactive(move |patch| {
                 patch.set_text_color(if refused.get().is_some() { theme.danger } else { theme.ink_secondary });
             })
-            .text_style(TextStyle::body(theme).color(theme.ink_secondary));
+            .text_style(TextStyle::body(theme).color(theme.ink_secondary))
+            .text_align(TextAlign::Center);
             let entry = otp_pin_input(cx, pin, DIGITS, theme).id();
             let attempt = move || match store.opens_to(&pin.get_untracked()) {
                 Ok(()) => {

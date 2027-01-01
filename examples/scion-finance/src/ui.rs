@@ -385,8 +385,15 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
         stacked,
         move |cx| category_badge(cx, category, 40.0, theme),
         move |cx| {
-            cx.text(merchant).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
-            cx.text(subtitle).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(1);
+            // Below each other there is room for a long name at large type.
+            let lines = if stacked { 3 } else { 1 };
+            let (mut of_name, mut of_rest) = (TextStyle::body(theme).weight(600), TextStyle::caption(theme).color(theme.ink_secondary));
+            if stacked {
+                let line = Fit::of(cx.viewport()).within_padding(theme.m);
+                (of_name, of_rest) = (fills(line, of_name, &merchant), fills(line, of_rest, &subtitle));
+            }
+            cx.text(merchant).text_style(of_name).max_lines(lines);
+            cx.text(subtitle).text_style(of_rest).max_lines(lines);
         },
         move |cx| {
             let color = if amount > 0 { theme.success } else { theme.ink };
@@ -414,11 +421,16 @@ fn stacks_amounts(viewport: Viewport, theme: Theme) -> bool {
 }
 
 /// How high a [`transaction_cell`] is. A recycled list has to know before a row is laid out, and a row grows with the
-/// type in it: two lines, or three where the amount goes below the name.
+/// type in it: two lines, or four where the amount goes below a name that may take two.
 #[must_use]
 pub fn transaction_cell_height(viewport: Viewport, theme: Theme) -> f32 {
-    let lines = if stacks_amounts(viewport, theme) { 72.0 } else { 48.0 };
+    let lines = if stacks_amounts(viewport, theme) { 94.0 } else { 48.0 };
     16.0 + lines * viewport.font_scale.max(1.0)
+}
+
+/// How wide a line beside the badge is in a [`transaction_cell`].
+fn room_in_cell(viewport: Viewport, theme: Theme) -> f32 {
+    viewport.usable_width() - 40.0 - theme.m - 2.0 * theme.l
 }
 
 /// The amount of the transaction that is in a recycled row now, and the balance after it.
@@ -426,8 +438,7 @@ fn amount_in_cell(cx: &mut UiContext<'_>, row: Row, app: App) {
     let (theme, unit) = (app.theme, app.currency());
     let after = unit.clone();
     // Under the name it has the line beside the badge, and no amount of this size may be cut there.
-    let room = cx.viewport().usable_width() - 40.0 - theme.m - 2.0 * theme.l;
-    let style = fixed_place(TextStyle::body(theme).weight(600).tabular(), "-$12,345.67", room);
+    let style = fixed_place(TextStyle::body(theme).weight(600).tabular(), "-$12,345.67", room_in_cell(cx.viewport(), theme));
     cx.reactive_text(move || row.get().map_or_else(String::new, |row| signed_money(row.0.amount, &unit)))
         .text_style(style)
         .max_lines(1)
@@ -477,9 +488,12 @@ pub fn transaction_cell<'a>(cx: &'a mut UiContext<'_>, row: Row, app: App, shown
                 patch.set_background_color(theme.tint_on_surface(row.0.category.color(), 0x24));
             });
             cx.vstack(move |cx| {
+                // The row shows one name after another, so its type is for a word of eleven letters and not for the one it has now.
+                let name = TextStyle::body(theme).weight(600);
+                let name = if is_stacked { fixed_place(name, "Electronics", room_in_cell(cx.viewport(), theme)) } else { name };
                 cx.reactive_text(move || row.get().map_or_else(String::new, |row| row.0.merchant.clone()))
-                    .text_style(TextStyle::body(theme).weight(600))
-                    .max_lines(1);
+                    .text_style(name)
+                    .max_lines(if is_stacked { 2 } else { 1 });
                 cx.reactive_text(move || {
                     row.get().map_or_else(String::new, |row| {
                         let state = if row.0.cleared { "" } else { " \u{b7} pending" };
@@ -669,6 +683,10 @@ pub fn begin_here(
     (label, act): (&str, impl Fn() + 'static),
 ) {
     empty_state(cx, symbol, title, body, theme, move |cx| {
-        button(cx, label, ButtonVariant::Primary, theme).margin(Insets { top: theme.s, ..Insets::ZERO }).on_tap(act);
+        button(cx, label, ButtonVariant::Primary, theme)
+            .width(Dimension::Percent(100.0))
+            .max_width(Dimension::Px(420.0))
+            .margin(Insets { top: theme.s, ..Insets::ZERO })
+            .on_tap(act);
     });
 }

@@ -707,6 +707,14 @@ pub struct Ledger {
     pub dismissed: Vec<u32>,
 }
 
+impl Ledger {
+    /// The ledger of somebody who begins with nothing written down.
+    #[must_use]
+    pub fn empty(profile: Profile, today: Day) -> Self {
+        Self { profile, as_of: today, ..Self::default() }
+    }
+}
+
 /// A small deterministic generator, so a demo looks the same every run and nothing drags in a
 /// random-number crate for data that only has to look plausible.
 struct Seeded(u64);

@@ -191,6 +191,27 @@ fn where_it_went_is_the_same_time_as_the_bars_over_it() {
     let six: Cents = app.store.with(|l| l.transactions.iter().filter(|t| t.date >= Day::new(2026, 7, 1)).map(|t| -t.amount).sum());
     assert!(!h.shows("$900.00"), "the bars come to {six} cents and the list has a payment of January: {:?}", h.texts());
 }
+/// Twenty of twenty-one without a word is a list that looks whole.
+#[test]
+fn a_category_that_lists_only_the_newest_has_a_way_to_the_rest() {
+    let with = |count: u32| {
+        screen(&Route::CategoryDetail(Category::Dining), |s| s.update(|l| {
+            l.transactions = (0..count).map(|id| pay(id, Category::Dining, -1_000, Day::new(2026, 12, 5))).collect();
+        }))
+    };
+    let (h, _) = with(20);
+    assert!(h.shows("Shop 0") && !h.shows("See all"), "all of them are here: {:?}", h.texts());
+    let (mut h, app) = with(21);
+    assert!(h.tap_text("See all"), "{:?}", h.texts());
+    assert_eq!(app.filter.with(|filter| filter.categories.clone()), [Category::Dining]);
+}
+#[test]
+fn a_cash_flow_without_a_payment_is_not_a_page_of_zeros() {
+    let (h, _) = screen(&Route::CashFlow, |s| s.update(|l| l.transactions.clear()));
+    assert!(h.shows("Nothing in or out yet") && !h.shows("0%"), "{:?}", h.texts());
+    let (h, _) = screen(&Route::CashFlow, |s| s.update(|l| l.transactions = vec![pay(1, Category::Dining, -1_000, Day::new(2026, 12, 5))]));
+    assert!(h.shows("Month by month"), "{:?}", h.texts());
+}
 #[test]
 fn the_alert_and_the_page_say_the_same_percentage() {
     let mut wrong = 0;
@@ -325,4 +346,15 @@ fn a_goal_that_was_paid_into_shows_one_percentage() {
     let later = look(&h);
     assert!(after.iter().any(|t| t == "71%"), "{after:?}");
     assert!(after.iter().chain(&later).all(|t| !t.contains("68%")), "$6,370 of $9,000 is 71%");
+}
+fn controls(h: &Harness) -> Vec<String> {
+    h.rt.nodes().filter(|(id, n)| n.event_handlers.contains_key(&EventKind::Tap) && !h.hidden(*id))
+        .map(|(id, n)| h.rt.effective_a11y_label(id).or_else(|| n.text.clone()).unwrap_or_default()).collect()
+}
+#[test]
+fn what_one_can_do_with_oneself_and_an_account() {
+    let (h, _) = screen(&Route::Profile, |_| {});
+    let (h2, _) = screen(&Route::AccountForm(Some(1)), |_| {});
+    let has = |h: &Harness, w: &str| controls(h).iter().any(|c| c.to_lowercase().contains(w));
+    assert_eq!((has(&h, "export"), has(&h, "name"), has(&h2, "delete")), (true, true, true), "(export, edit the name, delete an account)");
 }

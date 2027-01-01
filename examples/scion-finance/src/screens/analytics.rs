@@ -9,8 +9,8 @@ use crate::domain::search::Filter;
 use crate::format::{compact_money, delta_percent, money, month_title, percent};
 use crate::routes::Route;
 use crate::ui::{
-    App, amount_row, as_one_reads, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
-    transaction_row,
+    App, amount_row, as_one_reads, begin_here, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading,
+    stacks, transaction_row,
 };
 
 use super::action;
@@ -266,6 +266,9 @@ fn month_switcher(cx: &mut UiContext<'_>, app: App) {
     .width(Dimension::Percent(100.0));
 }
 
+/// How many payments the page of a category lists itself. The ledger has the rest.
+const NEWEST: usize = 20;
+
 /// 17 — one category: six months of it, who it was paid to, and every line.
 pub fn category_detail(cx: &mut UiContext<'_>, app: App, category: Category) {
     super::pushed_with(cx, app, category.label(), Vec::new(), move |cx| {
@@ -351,13 +354,17 @@ fn category_figures(cx: &mut UiContext<'_>, app: App, category: Category) {
                     .gap(0.0);
                 }
 
-                section_heading(cx, "Transactions", theme, None);
+                let all = move || {
+                    app.set_filter(Filter { categories: vec![category], ..Filter::default() });
+                    app.router.switch_tab(Route::LEDGER_TAB);
+                };
+                section_heading(cx, "Transactions", theme, (lines.len() > NEWEST).then(|| ("See all", Box::new(all) as Box<dyn Fn()>)));
                 if lines.is_empty() {
                     nothing_here(cx, "tray", "Nothing here", "No spending in this category in six months.", theme);
                     return;
                 }
                 rows(cx, theme, move |cx| {
-                    for (index, t) in lines.iter().take(20).enumerate() {
+                    for (index, t) in lines.iter().take(NEWEST).enumerate() {
                         if index > 0 {
                             between(cx, theme);
                         }
@@ -379,6 +386,11 @@ fn cash_figures(cx: &mut UiContext<'_>, app: App) {
     let (theme, store) = (app.theme, app.store);
     let currency = store.currency();
     let flow = store.cash_flow(6);
+    if flow.iter().all(|(_, earned, spent)| *earned == 0 && *spent == 0) {
+        let words = ("arrow.up.arrow.down", "Nothing in or out yet", "What came in beside what went out, month by month, and how much of it you kept.");
+        begin_here(cx, words, theme, ("Add a transaction", move || app.router.present(Route::TransactionForm(None))));
+        return;
+    }
     let labels: Vec<String> = flow.iter().map(|(m, _, _)| Day::month_short(m.month).to_string()).collect();
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
     let earned: Vec<f32> = flow.iter().map(|(_, earned, _)| *earned as f32 / 100.0).collect();
@@ -411,7 +423,7 @@ fn cash_figures(cx: &mut UiContext<'_>, app: App) {
                     LineSeries { label: "Out".into(), points: spent, color: Some(theme.danger), fill: false },
                 ];
                 card(cx, theme, move |cx| {
-                    line_chart(cx, &label_refs, &series, 200.0, theme);
+                    line_chart_from_zero(cx, &label_refs, &series, 200.0, theme);
                 });
 
             },

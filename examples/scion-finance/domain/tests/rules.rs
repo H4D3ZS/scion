@@ -8,7 +8,9 @@
 //! 5. What is dated tomorrow changes nothing today, and does on its day.
 //! 6. What is deleted is gone, and what is put back is as it was.
 //! 7. A correction does not change what was held yesterday.
-//! 8. It does not matter on how many days the ledger was looked at in between.
+//! 8. A bill that is paid is not due, and what it cost has gone out of one account.
+//! 9. An account that is deleted takes what it held out of the worth, and changes no other one.
+//! 10. It does not matter on how many days the ledger was looked at in between.
 //!
 //! They are tried on ledgers and on changes that are made up, from a number each: a failure says which number, and that number
 //! always makes the same one. That closing and opening changes nothing is tried in the application, which has the disk.
@@ -147,7 +149,7 @@ fn change(l: &mut Ledger, dice: &mut Dice, today: &mut Day) -> &'static str {
     let before = l.clone();
     let (was, worth) = (figures(l, *today), balance::total(&l.accounts));
     let some = |dice: &mut Dice, l: &Ledger| dice.of(&l.transactions);
-    match dice.below(10) {
+    match dice.below(12) {
         0 | 1 => {
             let written = dice.payment(l, *today);
             let (is_past, is_refund) = (written.date <= *today, written.amount > 0 && written.category.is_spending());
@@ -229,7 +231,30 @@ fn change(l: &mut Ledger, dice: &mut Dice, today: &mut Day) -> &'static str {
             "a category"
         }
         8 => {
-            // 8. A week on: every day looked at, or none of them.
+            let bill = dice.of(&l.recurring);
+            let due = recurrence::next_unpaid(&bill, &l.transactions, *today).next;
+            if bill.paused {
+                return "nothing";
+            }
+            let on = recurrence::pay(l, bill.id, *today).expect("there is an account");
+            let next = recurrence::next_unpaid(&bill, &l.transactions, *today).next;
+            assert!(next > due, "8. paid on {on:?} for {due:?}, and due on {next:?}");
+            assert_eq!(balance::total(&l.accounts) - worth, if on <= *today { bill.amount } else { 0 }, "8.");
+            "a bill"
+        }
+        9 => {
+            if l.accounts.len() < 3 {
+                return "nothing";
+            }
+            let gone = dice.of(&l.accounts);
+            balance::remove_account(l, gone.id);
+            let others: Vec<(u32, Cents)> = was.balances.iter().copied().filter(|(id, _)| *id != gone.id).collect();
+            assert_eq!(figures(l, *today).balances, others, "9.");
+            assert_eq!(balance::total(&l.accounts), worth - gone.balance, "9.");
+            "an account"
+        }
+        10 => {
+            // 10. A week on: every day looked at, or none of them.
             let mut at_once = l.clone();
             let later = today.plus_days(1 + dice.below(20) as u32);
             for day in today.ordinal() + 1..=later.ordinal() {

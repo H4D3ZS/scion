@@ -5,7 +5,7 @@ use scion::prelude::*;
 
 use crate::data::{Cents, Day, Goal, Pace, Period, Recurring};
 use crate::domain::recurrence;
-use crate::format::{compact_money, edit_money, in_a_sentence, long_date, money, read_money, plain_money, relative_day, short_date, signed_money};
+use crate::format::{compact_money, edit_money, day_in_a_sentence, long_date, money, read_money, plain_money, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
     App, amount_row, as_one_reads, some_amount, begin_here, between, caption, card, category_badge, figure, fills, live, nothing_here, rows, section_heading, stacks,
@@ -483,7 +483,7 @@ fn commitment(cx: &mut UiContext<'_>, app: App, item: Recurring, unit: &str, tod
     let (theme, store) = (app.theme, app.store);
     let (id, category, amount, period, next, paused) = (item.id, item.category, item.amount, item.period, item.next, item.paused);
     let (name, figure, a_month) = (item.name.clone(), signed_money(amount, unit), compact_money(period.per_month(amount), unit));
-    let spoken = format!("{name}, {figure} {}", period.label());
+    let spoken = format!("{name}, {figure} {}, {}", period.label(), relative_day(next, today));
     let forget = move || {
         // As it is written down, and not with the day that is shown.
         let Some(item) = store.recurring(id) else { return };
@@ -492,6 +492,13 @@ fn commitment(cx: &mut UiContext<'_>, app: App, item: Recurring, unit: &str, tod
             app.toasts.show_with_action(StatusKind::Success, "Removed", 6_000, "Undo", move || store.keep_recurring(item.clone()));
         }
     };
+    let pay = move || match store.pay_bill(id) {
+        Some(day) if day > today => app.confirm(format!("Written down for {}", short_date(day))),
+        Some(_) => app.confirm("Paid"),
+        None => app.toasts.show(StatusKind::Danger, "Add an account to pay it from first"),
+    };
+    // What comes in is marked in the same way, and is not called paid.
+    let done = if amount > 0 { "It came in" } else { "Mark as paid" };
     let actions = vec![
         SwipeAction::new(if paused { "Resume" } else { "Pause" }, if paused { "play.fill" } else { "pause.fill" }, theme.info, move || {
             store.toggle_recurring(id);
@@ -507,8 +514,12 @@ fn commitment(cx: &mut UiContext<'_>, app: App, item: Recurring, unit: &str, tod
             move |cx| category_badge(cx, category, 40.0, theme),
             move |cx| {
                 cx.text(name).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
-                cx.text(if paused { period.label().to_string() } else { format!("Next {}", in_a_sentence(&relative_day(next, today))) })
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                let (when, ink) = match (paused, next < today) {
+                    (true, _) => (period.label().to_string(), theme.ink_secondary),
+                    (_, true) => (format!("Was due {}", day_in_a_sentence(next, today)), theme.danger),
+                    _ => (format!("Next {}", day_in_a_sentence(next, today)), theme.ink_secondary),
+                };
+                cx.text(when).text_style(TextStyle::caption(theme).color(ink));
             },
             move |cx| {
                 let ink = if amount > 0 { theme.success } else { theme.ink };
@@ -523,17 +534,23 @@ fn commitment(cx: &mut UiContext<'_>, app: App, item: Recurring, unit: &str, tod
         .opacity(if paused { 0.6 } else { 1.0 })
         .a11y_group()
         .a11y_label(spoken)
+        .a11y_role(A11yRole::Button)
+        .interactive_press()
+        // A tap opens the same menu: nobody finds what only a long press shows.
+        .on_tap(move || menu.set(true))
         .on_long_press(move || menu.set(true));
     })
     .corner_radius(0.0)
     .width(Dimension::Percent(100.0))
     .id();
     let items = [
+        MenuItem::new(done).icon("checkmark.circle"),
         MenuItem::new(if paused { "Resume" } else { "Pause" }).icon(if paused { "play" } else { "pause" }),
         MenuItem::new("Delete").icon("trash").destructive().separated(),
     ];
     native_context_menu(cx, "Bill", menu, anchor, &items, theme, move |choice| match choice {
-        0 => store.toggle_recurring(id),
+        0 => pay(),
+        1 => store.toggle_recurring(id),
         _ => forget(),
     });
 }

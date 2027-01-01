@@ -21,7 +21,7 @@ use crate::domain::balance::{Removed, Transfer};
 use crate::domain::budget::{self, Standing};
 use crate::domain::passcode::{Refusal, Request};
 use crate::domain::search::{self, Filter, SearchResults};
-use crate::domain::{balance, recurrence, report};
+use crate::domain::{balance, export, recurrence, report};
 use crate::security;
 
 mod saved;
@@ -231,13 +231,18 @@ impl Store {
 
     /// Throws away every change and makes a fresh year, for the same person.
     pub fn reset(self) {
-        self.start_over(self.profile());
+        self.start_over(generate(self.today, 7), self.profile());
+    }
+
+    /// Throws away every change and leaves nothing, for the same person: no account, no payment, no goal.
+    pub fn reset_to_nothing(self) {
+        self.start_over(Ledger::empty(Profile::default(), self.today), self.profile());
     }
 
     /// Throws away everything, the person and their lock included. The passcode goes last, once the
     /// ledger it locked is off the disk.
     pub fn erase(self) {
-        self.start_over(generate(self.today, 7).profile);
+        self.start_over(generate(self.today, 7), Profile::default());
         if self.unsaved().is_none() {
             security::forget(&mut *security::device());
         }
@@ -245,14 +250,30 @@ impl Store {
 
     /// The copies of saves that could not be read go too, once there is a ledger to take their place:
     /// both of these are asked for with "nothing can be recovered".
-    fn start_over(self, profile: Profile) {
-        self.update(|ledger| *ledger = Ledger { profile, ..generate(self.today, 7) });
+    fn start_over(self, fresh: Ledger, profile: Profile) {
+        self.update(|ledger| *ledger = Ledger { profile, ..fresh });
+        // An export is a copy of what is to go.
+        let _ = std::fs::remove_dir_all(exports());
         if self.unsaved().is_some() {
             return;
         }
         if let Some(file) = self.file.with(Clone::clone) {
             self.fault.set(file.erase_copies().err());
         }
+    }
+
+    /// Writes the ledger into a file that any other program reads, and says where it is. The one before it goes.
+    ///
+    /// # Errors
+    ///
+    /// Why there is no file.
+    pub fn export(self) -> std::io::Result<PathBuf> {
+        let dir = exports();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(export::file_name(self.today));
+        std::fs::write(&file, self.with(export::csv))?;
+        Ok(file)
     }
 
     // -- the lock ------------------------------------------------------------------------------
@@ -545,6 +566,23 @@ impl Store {
         });
     }
 
+    /// Deletes an account and everything that went through it.
+    pub fn delete_account(self, id: u32) {
+        self.update(|l| balance::remove_account(l, id));
+    }
+
+    /// Has an account stand in front of the others.
+    pub fn put_account_first(self, id: u32) {
+        self.update(|l| balance::put_first(l, id));
+    }
+
+    /// Writes down that a bill has been paid, and says on which day. `None` when there is no account to pay it from.
+    pub fn pay_bill(self, id: u32) -> Option<Day> {
+        let mut paid = None;
+        self.update(|l| paid = recurrence::pay(l, id, self.today));
+        paid
+    }
+
     /// Adds a budget, or replaces the one with the same id.
     pub fn save_budget(self, mut budget: Budget) {
         self.update(|l| {
@@ -683,6 +721,11 @@ impl Store {
     pub fn profile(self) -> Profile {
         self.with(|l| l.profile.clone())
     }
+}
+
+/// Where an exported ledger is kept until the next one.
+fn exports() -> PathBuf {
+    storage::app_data_path("exports")
 }
 
 /// Has `ledger` be about `today`: what has become due has moved its account, and the alerts say what is true now.

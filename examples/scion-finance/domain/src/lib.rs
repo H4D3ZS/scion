@@ -14,6 +14,7 @@ pub mod alerts;
 pub mod balance;
 pub mod budget;
 pub mod data;
+pub mod export;
 pub mod money;
 pub mod passcode;
 pub mod recurrence;

@@ -201,6 +201,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     cx.restores(chosen_tint);
     let title = if id.is_some() { "Edit account" } else { "New account" };
 
+    let deleting = cx.create_signal(false);
     super::form(cx, app, title, move |cx| {
         card(cx, theme, move |cx| {
             name.mount(cx, "Name", "Everyday checking", theme);
@@ -269,10 +270,41 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
             });
 
         if let Some(existing_id) = id {
+            if store.with(|l| l.accounts.first().is_some_and(|first| first.id != existing_id)) {
+                button(cx, "Put it first", ButtonVariant::Secondary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
+                    store.put_account_first(existing_id);
+                    app.confirm("It stands before the others now");
+                    super::close(app);
+                });
+            }
+            button(cx, "Delete account", ButtonVariant::Destructive, theme)
+                .width(Dimension::Percent(100.0))
+                .on_tap(move || deleting.set(true));
             let balance_now = store.account(existing_id).map_or(0, |a| a.balance);
             let unit = store.currency();
             cx.text(format!("Balance on record: {}. Another one is written into the ledger as a correction of today.", signed_money(balance_now, &unit)))
                 .text_style(TextStyle::caption(theme).color(theme.ink_muted));
         }
     });
+    if let Some(id) = id {
+        let count = store.with(|l| l.transactions.iter().filter(|t| t.account == id).count());
+        let goes = match count {
+            0 => "Nothing went through it.".to_string(),
+            1 => "The one transaction on it goes with it.".to_string(),
+            count => format!("The {count} transactions on it go with it, and out of every total they were counted in."),
+        };
+        AlertDialog::new("Delete this account?", format!("{goes} This cannot be undone."), theme)
+            .confirm_label("Delete it")
+            .cancel_label("Keep it")
+            .destructive(true)
+            .mount_native(cx, deleting, move || {
+                super::close(app);
+                // Its own page is under the form, and has nothing left to show.
+                if app.router.current() == Route::Account(id) {
+                    app.router.pop();
+                }
+                store.delete_account(id);
+                app.confirm("Account deleted");
+            });
+    }
 }

@@ -555,11 +555,6 @@ fn transaction_body(cx: &mut UiContext<'_>, app: App, t: Transaction) {
         key_value_row(cx, "Repeats", if recurring { "Every month" } else { "No" }, false, theme)
             .min_height(theme.min_hit)
             .padding(Insets::symmetric(0.0, theme.xs));
-        divider(cx, theme);
-        // The specification asks for a place for both, and says that nothing goes in it yet.
-        key_value_row(cx, "Receipt", "None attached", false, theme).min_height(theme.min_hit).padding(Insets::symmetric(0.0, theme.xs));
-        divider(cx, theme);
-        key_value_row(cx, "Split", "Not split", false, theme).min_height(theme.min_hit).padding(Insets::symmetric(0.0, theme.xs));
         if !note.is_empty() {
             divider(cx, theme);
             key_value_row(cx, "Note", note, false, theme).min_height(theme.min_hit).padding(Insets::symmetric(0.0, theme.xs));

@@ -292,7 +292,7 @@ fn a_wide_window_shows_the_transaction_beside_the_ledger() {
             });
         });
         let app = handle.expect("built");
-        let (list, detail) = (place(&h, "December 2026"), place(&h, "Split"));
+        let (list, detail) = (place(&h, "December 2026"), place(&h, "Repeats"));
         assert!(h.shows("Edit") && detail.x > list.x + 300.0, "{width} pt: the newest one is open beside the list: {list:?} {detail:?}");
         let newest = app.chosen.get_untracked().expect("something is chosen");
         // The rows of the list that are not chosen, from the top.
@@ -306,6 +306,7 @@ fn a_wide_window_shows_the_transaction_beside_the_ledger() {
         let chosen = app.chosen.get_untracked().expect("something is chosen");
         assert_ne!(chosen, newest, "{width} pt");
         assert!(h.shows("Edit") && h.shows("Spending"), "{width} pt: the list stays");
+        assert!(h.shows("Repeats"), "{width} pt: a line that only the page of a payment has, which is how a phone is told below");
         // A change builds the screen again, and must not lose what was chosen.
         app.store.recategorize(chosen, Category::Travel);
         h.relayout();
@@ -316,7 +317,7 @@ fn a_wide_window_shows_the_transaction_beside_the_ledger() {
         assert!(app.chosen.get_untracked().is_some_and(|id| id != chosen) && h.shows("Edit"), "{width} pt");
     }
     let h = screen(&Route::Transactions, viewport(430.0, false));
-    assert!(!h.shows("Not split"), "a phone has the list alone");
+    assert!(!h.shows("Repeats"), "a phone has the list alone");
 }
 
 #[test]
@@ -333,4 +334,25 @@ fn what_a_phone_shows_below_each_other_a_tablet_shows_in_two_columns() {
         let large = screen(&route, Viewport { font_scale: 2.0, ..viewport(834.0, false) });
         assert!(place(&large, second).y > place(&large, first).y, "{}: large type is one column again", route.title());
     }
+}
+
+/// Text that is put together for a sentence loses its capitals easily, and with them the name of a month: "Next feb 1". It depends on
+/// how the phone writes a day, so both ways are tried. "may" is a word as well and is not looked for.
+#[test]
+fn no_screen_writes_a_month_in_lower_case() {
+    use scion::scion_core::region::{DateOrder, Region, set_region};
+    const MONTHS: [&str; 22] = [
+        "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "jan", "feb", "mar",
+        "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let mut wrong = Vec::new();
+    for date_order in [DateOrder::DayMonthYear, DateOrder::MonthDayYear] {
+        set_region(Region { date_order, ..Region::default() });
+        for route in every_screen() {
+            let says = screen(&route, viewport(375.0, false)).texts();
+            wrong.extend(says.into_iter().filter(|text| text.split(|c: char| !c.is_alphabetic()).any(|word| MONTHS.contains(&word))));
+        }
+    }
+    set_region(Region::default());
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

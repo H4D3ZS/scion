@@ -33,6 +33,12 @@ pub fn plain_money(amount: Cents, currency: &str) -> String {
     written(amount, currency, money::has_cents(currency) && amount % 100 != 0)
 }
 
+/// `$47,636`: [`money`] to the nearest whole unit, where cents are more than is asked.
+#[must_use]
+pub fn whole_money(amount: Cents, currency: &str) -> String {
+    written(amount, currency, false)
+}
+
 fn written(amount: Cents, currency: &str, has_cents: bool) -> String {
     let (sign, amount) = (if amount < 0 { "-" } else { "" }, amount.saturating_abs());
     // A currency without a smaller unit has no place for one.
@@ -111,11 +117,11 @@ pub fn relative_day(date: Day, today: Day) -> String {
     }
 }
 
-/// `text` after other words: "next in 4 days". A date that begins with its day stays as it is.
+/// [`relative_day`] after other words: "next in 4 days". A date stays as it is, and with it the name of its month.
 #[must_use]
-pub fn in_a_sentence(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map_or_else(String::new, |first| first.to_lowercase().chain(letters).collect())
+pub fn day_in_a_sentence(date: Day, today: Day) -> String {
+    let says = relative_day(date, today);
+    if says == short_date(date) { says } else { says.to_lowercase() }
 }
 
 /// `62%`, rounded, never past 100 so a progress label matches its bar.
@@ -173,6 +179,7 @@ mod tests {
         assert_eq!(compact_money(1_450_000, "$"), "$14k");
         assert_eq!(compact_money(314_080_000, "$"), "$3.1M");
         assert_eq!(compact_money(-124_500, "$"), "-$1.2k");
+        assert_eq!((whole_money(4_763_615, "$").as_str(), whole_money(-151, "$").as_str()), ("$47,636", "-$2"));
     }
 
     #[test]
@@ -185,6 +192,8 @@ mod tests {
         set_region(Region { date_order: DateOrder::MonthDayYear, ..Region::default() });
         let day = Day::new(2026, 12, 12);
         assert_eq!((short_date(day).as_str(), long_date(day).as_str()), ("Dec 12", "December 12, 2026"));
+        let (near, far) = (day_in_a_sentence(Day::new(2026, 12, 15), day), day_in_a_sentence(Day::new(2027, 2, 1), day));
+        assert_eq!((near.as_str(), far.as_str()), ("in 3 days", "Feb 1"), "a month keeps its capital");
         assert_eq!((read_money("1,800"), read_money("1.800"), read_money("99999999999999")), (Some(180_000), None, None));
         set_region(Region::default());
     }

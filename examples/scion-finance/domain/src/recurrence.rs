@@ -92,13 +92,33 @@ pub fn unpaid(item: &Recurring, transactions: &[Transaction], from: Day, days: u
     due.into_iter().filter(|day| !paid.contains(day)).collect()
 }
 
-/// `item` with the next day, from `today` on, that it is due and has not been paid. A paused one has the day it would come round.
+/// For how many days a bill that was missed is asked about, and never for more than half the time between two of them.
+const LATE: u32 = 14;
+
+/// `item` with the next day that it is due and has not been paid. That can be a day that has gone by: nothing is paid by itself,
+/// so a bill that was missed is late, and not a month away. A paused one has the day it would come round.
 #[must_use]
 pub fn next_unpaid(item: &Recurring, transactions: &[Transaction], today: Day) -> Recurring {
-    // Two years and a little: the longest period twice, for one that was paid ahead.
     let running = Recurring { paused: false, ..item.clone() };
-    let next = unpaid(&running, transactions, today, 2 * 366 + 1).first().copied();
+    let late = if item.paused { 0 } else { LATE.min(item.period.days() / 2) };
+    // Two years and a little: the longest period twice, for one that was paid ahead.
+    let next = unpaid(&running, transactions, Day::from_ordinal(today.ordinal() - i64::from(late)), 2 * 366 + 1).first().copied();
     Recurring { next: next.unwrap_or_else(|| seen_from(item, today).next), ..item.clone() }
+}
+
+/// Writes down that the next time of bill `id` is paid, and says on which day: today, or the day it is due where today would count
+/// for another time. It goes through the account that the last one went through.
+pub fn pay(ledger: &mut Ledger, id: u32, today: Day) -> Option<Day> {
+    let bill = ledger.recurring.iter().find(|bill| bill.id == id)?.clone();
+    let due = next_unpaid(&bill, &ledger.transactions, today).next;
+    let date = if time_paid(&bill, today) == Some(due) { today } else { due };
+    let last = ledger.transactions.iter().filter(|t| pays(t, &bill.name)).find(|t| ledger.accounts.iter().any(|a| a.id == t.account));
+    let account = last.map(|t| t.account).or_else(|| ledger.accounts.first().map(|a| a.id))?;
+    let Recurring { name, category, amount, .. } = bill;
+    let payment =
+        Transaction { id: 0, account, merchant: name, category, amount, date, note: String::new(), recurring: true, cleared: date <= today };
+    crate::balance::record(ledger, payment);
+    Some(date)
 }
 
 /// Everything in `items` that is due on `day` and has not been paid.
@@ -115,14 +135,14 @@ pub fn commitments(items: &[Recurring]) -> (usize, Cents) {
     paid.fold((0, 0), |(count, total), item| (count + 1, total + item.monthly_cost()))
 }
 
-/// What is due from `today` on, for `days` days, and is not paused: each bill with the next day it is due, and each payment that
-/// is written down for a later day. Soonest first.
+/// What is due in the `days` days from `today` on, and what is late, unless it is paused: each bill with the next day it is due, and
+/// each payment that is written down for a later day. Soonest first.
 #[must_use]
 pub fn upcoming(ledger: &Ledger, today: Day, days: u32) -> Vec<Recurring> {
     let limit = today.plus_days(days);
     let bills = ledger.recurring.iter().filter(|item| !item.paused).map(|item| next_unpaid(item, &ledger.transactions, today));
     let written = ledger.transactions.iter().filter(|t| t.date > today && t.category != crate::data::Category::Transfer).map(begun_by);
-    let mut due: Vec<Recurring> = bills.chain(written).filter(|item| item.next >= today && item.next <= limit).collect();
+    let mut due: Vec<Recurring> = bills.chain(written).filter(|item| item.next <= limit).collect();
     due.sort_by_key(|item| item.next);
     due
 }
@@ -202,7 +222,8 @@ mod tests {
         assert_eq!((begun.name.as_str(), begun.amount, begun.period), ("Bill", -1_500, Period::Monthly));
         let next = |today| next_unpaid(&begun, std::slice::from_ref(&last), today).next;
         assert_eq!(next(Day::new(2027, 1, 31)), Day::new(2027, 2, 28), "what began it has been paid");
-        assert_eq!(next(Day::new(2027, 3, 1)), Day::new(2027, 3, 31), "February did not move it for good");
+        assert_eq!(next(Day::new(2027, 3, 1)), Day::new(2027, 2, 28), "a day late, and not a month away");
+        assert_eq!(next(Day::new(2027, 3, 20)), Day::new(2027, 3, 31), "February did not move it for good");
     }
 
     #[test]
@@ -239,6 +260,28 @@ mod tests {
         assert!(ledger.recurring.is_empty(), "it was deleted, and a tick on an old payment is no wish to have it back");
         follow(&mut ledger, Some(&Transaction { recurring: false, ..newer.clone() }), &newer);
         assert_eq!(ledger.recurring.len(), 1, "that is one");
+    }
+
+    #[test]
+    fn a_bill_is_paid_when_its_owner_says_so() {
+        let account = |id| crate::data::Account { id, name: String::new(), kind: crate::data::AccountKind::Checking, last4: String::new(), balance: 0, tint: 0 };
+        let today = Day::new(2027, 1, 10);
+        let with = |next| Ledger {
+            accounts: vec![account(1), account(2)],
+            recurring: vec![bill(-900, Period::Monthly, next)],
+            transactions: vec![Transaction { account: 2, ..paid(Day::new(2026, 11, 8), -900) }],
+            as_of: today,
+            ..Ledger::default()
+        };
+        // Late, due soon, and so far ahead that today would count for the time before it.
+        for (due, on) in [(Day::new(2027, 1, 7), today), (Day::new(2027, 1, 14), today), (Day::new(2027, 1, 30), Day::new(2027, 1, 30))] {
+            let mut ledger = with(due);
+            assert_eq!(pay(&mut ledger, 1, today), Some(on), "{due:?}");
+            assert_eq!(next_unpaid(&ledger.recurring[0], &ledger.transactions, today).next.month, 2, "{due:?} is still due");
+            assert_eq!(ledger.accounts[1].balance, if on > today { 0 } else { -900 }, "from the account it always goes from");
+        }
+        assert_eq!(pay(&mut with(today), 9, today), None);
+        assert_eq!(pay(&mut Ledger { accounts: Vec::new(), transactions: Vec::new(), ..with(today) }, 1, today), None, "from no account");
     }
 
     #[test]

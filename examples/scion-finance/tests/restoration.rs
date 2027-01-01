@@ -215,7 +215,7 @@ fn a_half_filled_sign_up_comes_back() {
     let root = Scratch::new("restoration-sign-up");
     let (mut h, app) = launch(&root, None);
     go(&mut h, app, Route::ProfileSetup);
-    assert!(h.enter("Name", "Grace") && h.enter("Email", "grace@"));
+    assert!(h.enter("Name", "Grace") && h.enter("Email, if you like", "grace@"));
     let left = h.rt.snapshot_state(|_| None).to_bytes();
     drop(h);
     let (h, app) = launch(&root, Some(&left));

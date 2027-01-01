@@ -1,11 +1,13 @@
 //! Screens 6–8: the dashboard a returning user opens on, the alert centre, and global search.
 
+use std::rc::Rc;
+
 use scion::motion::play;
 use scion::prelude::*;
 
-use crate::data::{AlertKind, Category, Cents};
+use crate::data::{AlertKind, Category, Cents, Day};
 use crate::domain::search::Filter;
-use crate::format::{delta_percent, money, month_title, plain_money, relative_day, short_date, signed_money};
+use crate::format::{delta_percent, day_in_a_sentence, money, month_title, plain_money, relative_day, short_date, signed_money, whole_money};
 use crate::routes::Route;
 use crate::ui::{
     App, account_row, amount_row, as_one_reads, begin_here, between, budget_bar, choice, caption, card, date_tile, digits_of, drawn_from_the_start, fills, live,
@@ -94,20 +96,37 @@ fn net_worth(cx: &mut UiContext<'_>, app: App) {
     // The line stands between the margins of the page, as everything on it does. Only the dot on its end reaches over them.
     const DOT: f32 = 8.0;
     let (span, height, room) = (app.span, 148.0, fit.room());
+    // The day of the line that is read, counted from its beginning.
+    let read = cx.create_signal(None::<usize>);
+    cx.never_restores(read);
     let is_rtl = cx.viewport().direction.is_rtl();
     let line = cx.vstack(move |cx| {
         cx.dynamic(ContainerKind::VStack, move || (span.get(), store.revision()), move |cx, (span, _)| {
             let (_, days) = SPANS[(*span).min(SPANS.len() - 1)];
             let history = store.worth_history(days);
+            read.set_if_changed(None);
             let unit = store.currency();
             let (first, last) = (history.first().copied().unwrap_or(0), history.last().copied().unwrap_or(0));
             let spoken = format!("Net worth over {days} days, from {} to {}", money(first, &unit), money(last, &unit));
+            let (held, scale) = (Rc::new(history.clone()), Rc::new(history.clone()));
             cx.vstack(move |cx| {
-                drawn_from_the_start(cx, app, room + DOT, theme.surface, move |cx| worth_line(cx, &history, height, room / (room + DOT), theme));
+                let end = room / (room + DOT);
+                cx.zstack(move |cx| {
+                    cx.vstack(move |cx| {
+                        drawn_from_the_start(cx, app, room + DOT, theme.surface, move |cx| worth_line(cx, &history, height, end, theme));
+                    })
+                    .a11y_group()
+                    .a11y_role(A11yRole::Image)
+                    .a11y_label(spoken)
+                    .width(Dimension::Percent(100.0));
+                    touched_day(cx, read, held.len(), height, end, theme);
+                    places_to_touch(cx, app, read, &held, height, room);
+                })
+                .width(Dimension::Percent(100.0))
+                .height(Dimension::Px(height));
+                day_that_is_read(cx, app, read, Rc::clone(&scale), room);
             })
-            .a11y_group()
-            .a11y_role(A11yRole::Image)
-            .a11y_label(spoken)
+            .gap(theme.xs)
             .width(Dimension::Percent(100.0))
         })
         .width(Dimension::Percent(100.0));
@@ -117,6 +136,106 @@ fn net_worth(cx: &mut UiContext<'_>, app: App) {
 
     let labels = SPANS.map(|(label, _)| label);
     SegmentedControl::new(&labels, theme).mount_native(cx, "How far back", span);
+}
+
+/// The places of the line that can be touched, each as wide as a finger and read out with its day and its amount. A second touch
+/// lets go of it.
+fn places_to_touch(cx: &mut UiContext<'_>, app: App, read: Signal<Option<usize>>, history: &[Cents], height: f32, room: f32) {
+    let (store, theme) = (app.store, app.theme);
+    let count = ((room / theme.min_hit) as usize).clamp(1, history.len().max(1));
+    let last = history.len().saturating_sub(1);
+    let places: Vec<(usize, String)> = (0..count)
+        .map(|place| {
+            // The first and the last one are the ends of the line, and not somewhere near them.
+            let day = if count < 2 { last } else { place * last / (count - 1) };
+            let label = format!("{}, {}", day_of_line(app, day, history.len()), money(history.get(day).copied().unwrap_or(0), &store.currency()));
+            (day, label)
+        })
+        .collect();
+    cx.hstack(move |cx| {
+        for (day, label) in places {
+            cx.view(|_| {})
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0))
+                .height(Dimension::Px(height))
+                .a11y_label(label)
+                .a11y_role(A11yRole::Button)
+                .haptic(HapticStyle::Selection)
+                .on_tap(move || read.update(|now| *now = if *now == Some(day) { None } else { Some(day) }));
+        }
+    })
+    .width(Dimension::Px(room));
+}
+
+/// What day `index` of a line of `days` days is called.
+fn day_of_line(app: App, index: usize, days: usize) -> String {
+    let back = days.saturating_sub(index + 1);
+    if back == 0 { "Today".to_string() } else { short_date(Day::from_ordinal(app.store.today.ordinal() - back as i64)) }
+}
+
+/// A line down through the day that is read.
+fn touched_day(cx: &mut UiContext<'_>, read: Signal<Option<usize>>, days: usize, height: f32, end: f32, theme: Theme) {
+    cx.dynamic(ContainerKind::VStack, move || read.get(), move |cx, day| {
+        let day = *day;
+        cx.hstack(move |cx| {
+            let Some(day) = day else { return };
+            let share = day as f32 / days.saturating_sub(1).max(1) as f32;
+            cx.view(|_| {}).width(Dimension::Percent(share * end * 100.0)).flex_shrink(1.0);
+            cx.view(|_| {}).width(Dimension::Px(1.5)).height(Dimension::Px(height)).flex_shrink(0.0).background(theme.ink_secondary);
+        })
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Px(height))
+    })
+    .a11y_hidden(true)
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Px(height));
+}
+
+/// Under the line: how far it goes and between which amounts, or the day that is read, with a step to the one before and after it.
+fn day_that_is_read(cx: &mut UiContext<'_>, app: App, read: Signal<Option<usize>>, history: Rc<Vec<Cents>>, room: f32) {
+    let (theme, store) = (app.theme, app.store);
+    cx.dynamic(ContainerKind::VStack, move || read.get(), move |cx, day| {
+        let (day, history, unit) = (*day, Rc::clone(&history), store.currency());
+        let small = TextStyle::label(theme).weight(500).color(theme.ink_secondary).tabular();
+        cx.hstack(move |cx| {
+            let last = history.len().saturating_sub(1);
+            let Some(day) = day.map(|day| day.min(last)) else {
+                let (low, high) = (history.iter().min().copied().unwrap_or(0), history.iter().max().copied().unwrap_or(0));
+                cx.text(format!("From {}", day_of_line(app, 0, history.len()))).text_style(small);
+                cx.text(format!("{} to {}", whole_money(low, &unit), whole_money(high, &unit))).text_style(small);
+                return;
+            };
+            let vp = cx.viewport();
+            for (symbol, name, to) in [(chevron_back(vp), "The day before", day.checked_sub(1)), (chevron_forward(vp), "The day after", Some(day + 1).filter(|day| *day <= last))] {
+                if name == "The day after" {
+                    let says = format!("{}: {}", day_of_line(app, day, history.len()), money(history[day], &unit));
+                    cx.text(says)
+                        .text_style(TextStyle::body(theme).weight(600).tabular())
+                        .text_align(TextAlign::Center)
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
+                }
+                icon_button(cx, symbol, name, theme.accent, theme)
+                    .reactive(move |patch| {
+                        patch.set_a11y_disabled(to.is_none());
+                        patch.set_opacity(if to.is_none() { 0.3 } else { 1.0 });
+                    })
+                    .on_tap(move || {
+                        if to.is_some() {
+                            read.set(to);
+                        }
+                    });
+            }
+        })
+        .justify_content(Justify::SpaceBetween)
+        .flex_wrap(day.is_none())
+        .gap(theme.s)
+        .align_items(Align::Center)
+        // As high with a day in it as without one, so that nothing under it moves.
+        .min_height(Dimension::Px(theme.min_hit))
+        .width(Dimension::Percent(100.0))
+    })
+    .width(Dimension::Px(room));
 }
 
 /// The line of a balance, which ends at `end` of the width with a dot on today.
@@ -229,10 +348,10 @@ fn insight(cx: &mut UiContext<'_>, app: App) {
     let less = now < before;
     let share = delta.trim_start_matches(['+', '-']).to_string();
     let line = format!(
-        "{share} {} than by this day last month. That is {} {}.",
+        "{share} {} spent than by this day last month: {} {}.",
         if less { "less" } else { "more" },
         plain_money((now - before).abs() / 100 * 100, &store.currency()),
-        if less { "still yours" } else { "to keep an eye on" },
+        if less { "less" } else { "more" },
     );
     let tone = if less { Tone::Success } else { Tone::Warning };
     let (fill, ink) = tone.colors(theme);
@@ -377,7 +496,9 @@ fn upcoming(cx: &mut UiContext<'_>, app: App) {
                 move |cx| date_tile(cx, next, theme),
                 move |cx| {
                     cx.text(name).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
-                    cx.text(relative_day(next, today)).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                    let is_late = next < today;
+                    let when = if is_late { format!("Was due {}", day_in_a_sentence(next, today)) } else { relative_day(next, today) };
+                    cx.text(when).text_style(TextStyle::caption(theme).color(if is_late { theme.danger } else { theme.ink_secondary }));
                 },
                 move |cx| {
                     let ink = if amount > 0 { theme.success } else { theme.ink };

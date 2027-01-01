@@ -5,7 +5,7 @@ use std::rc::Rc;
 use scion::prelude::*;
 
 use crate::routes::Route;
-use crate::ui::{App, nothing_here};
+use crate::ui::{App, begin_here};
 
 pub mod accounts;
 pub mod analytics;
@@ -143,5 +143,5 @@ pub fn about<K: std::fmt::Debug + 'static>(
 /// The page for something that is not in the ledger any more. A link that is old can lead here.
 pub fn gone(cx: &mut UiContext<'_>, app: App, title: &str, line: &'static str) {
     let theme = app.theme;
-    pushed(cx, app, title, move |cx| nothing_here(cx, "questionmark.circle", "Gone", line, theme));
+    pushed(cx, app, title, move |cx| begin_here(cx, ("questionmark.circle", "Gone", line), theme, ("Go back", move || close(app))));
 }
