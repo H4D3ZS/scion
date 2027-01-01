@@ -189,6 +189,15 @@ struct Place {
 }
 
 impl Place {
+    /// Where nothing is zoomed.
+    const REST: Self = Self { x: 0.0, y: 0.0, scale: 1.0, angle: 0.0 };
+
+    /// This place, unless it is none: a view that was put there would never be seen again.
+    fn or_rest(self) -> Self {
+        let is_one = [self.x, self.y, self.scale, self.angle].iter().all(|value| value.is_finite()) && self.scale > 0.0;
+        if is_one { self } else { Self::REST }
+    }
+
     /// The same view, grown `by` times and turned by `degrees` around the point `(x, y)`.
     fn around(self, x: f32, y: f32, by: f32, degrees: f32) -> Self {
         let (sin, cos) = degrees.to_radians().sin_cos();
@@ -277,7 +286,7 @@ impl MotionEngine {
         if sample.phase == PanPhase::Began {
             self.grab(node, config, room);
         }
-        let Some(mut place) = self.in_hand(node) else { return };
+        let Some(mut place) = self.in_hand(node).map(Place::or_rest) else { return };
         if sample.is_finite() && sample.phase != PanPhase::Cancelled {
             place.x += sample.dx;
             place.y += sample.dy;
@@ -286,7 +295,9 @@ impl MotionEngine {
             let is = resist_scale(place.scale * sample.scale_by, config.scales);
             let turn_by = if config.angles.is_empty() { 0.0 } else { sample.turn_by };
             let moved = place.around(sample.x, sample.y, is / was, turn_by);
-            place = Place { scale: place.scale * sample.scale_by, ..moved };
+            // However far the fingers go: it is seen up to a tenth of a percent, and a thousand times as large.
+            let scale = (place.scale * sample.scale_by).clamp(config.scales.0 * 1e-3, config.scales.1 * 1e3);
+            place = Place { scale, ..moved }.or_rest();
         }
         match sample.phase {
             PanPhase::Began | PanPhase::Changed => self.carry(node, place, config, room),
@@ -404,6 +415,7 @@ impl MotionEngine {
 
     /// Lets go of the view at `from`, on its way to `to` or as near as its edges allow.
     fn settle(&mut self, node: NodeId, from: Place, to: Place, speed: (f32, f32), config: &ZoomMotionConfig, room: Room) {
+        let (from, to) = (from.or_rest(), to.or_rest());
         self.held.retain(|held| held.node != node || !CHANNELS.contains(&held.channel));
         let [reach_x, reach_y] = room.reach(to.scale, to.angle);
         for (channel, from, to, speed, reach) in

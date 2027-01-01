@@ -442,7 +442,7 @@ impl IosAppState {
     /// new parents, then every live track at its current value, so nothing shows at rest for a
     /// frame before the display link steps it.
     fn place_motion(&mut self) {
-        let placed = self.exits.finish(&self.runtime, &mut self.motion_engine);
+        let placed = self.exits.finish(&self.runtime, &mut self.motion_engine, true);
         self.mounter.apply_ops(&placed, &self.runtime);
         self.drain_motion_requests();
         self.mounter.apply_motion_batch(&self.motion_engine.snapshot());
@@ -499,6 +499,8 @@ impl IosAppState {
         // Start exit tracks for ghosts the mounter rescued from this flush's teardown.
         for (ghost, preset, (w, h), opacity) in self.mounter.take_pending_ghost_exits() {
             let plan = preset.resolve(w, h).with_opacity(opacity);
+            // As when its whole tree is replaced: it fades where it is, so that something says that it went.
+            let plan = if self.motion_engine.reduce_motion_active() { plan.in_place(opacity) } else { plan };
             for track in &plan.tracks {
                 self.motion_engine.start_exit(
                     ghost,

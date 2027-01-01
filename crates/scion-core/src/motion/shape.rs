@@ -41,6 +41,16 @@ const MOST_ITEMS: usize = 128;
 /// What is in `root`, for [`MotionEngine::keep_shapes`]. A view that `has_own` transition looks after itself.
 #[must_use]
 pub fn shape_items(runtime: &Runtime, root: NodeId, has_own: impl Fn(NodeId) -> bool) -> Vec<ShapeItem> {
+    shape_items_from(runtime, root, has_own, |node| runtime.frame_before(node))
+}
+
+/// [`shape_items`] for a tree that took the place of another, which knows where everything was.
+pub(crate) fn shape_items_from(
+    runtime: &Runtime,
+    root: NodeId,
+    has_own: impl Fn(NodeId) -> bool,
+    before: impl Fn(NodeId) -> Option<Frame>,
+) -> Vec<ShapeItem> {
     let mut items: Vec<ShapeItem> = Vec::new();
     let mut open = vec![(root, None)];
     while let Some((id, inside)) = open.pop() {
@@ -55,7 +65,7 @@ pub fn shape_items(runtime: &Runtime, root: NodeId, has_own: impl Fn(NodeId) -> 
             if items.len() == MOST_ITEMS {
                 return items;
             }
-            let before = runtime.frame_before(child).unwrap_or(after);
+            let before = before(child).unwrap_or(after);
             open.push((child, Some(items.len())));
             let fit = node.image.as_ref().map(|(_, fit)| *fit);
             items.push(ShapeItem { node: child, inside, kind: node.kind, fit, before, after });
@@ -355,6 +365,9 @@ impl MotionEngine {
         let Some((root, index)) = self.in_shape.remove(&node) else { return };
         let Some(shape) = self.shapes.get_mut(&root) else { return };
         shape.items[index].stay = Stay::Gone;
+        if shape.items[index].fit == Some(ContentMode::Cover) {
+            self.uncropped.push(node);
+        }
         for at in index + 1..shape.items.len() {
             let outer = shape.items[at].inside.map(|outer| shape.items[outer].stay);
             if shape.items[at].stay == Stay::In && outer.is_some_and(|outer| outer != Stay::In) {

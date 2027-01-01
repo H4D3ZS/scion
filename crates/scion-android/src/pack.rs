@@ -1949,7 +1949,9 @@ impl AndroidFramePacker {
 
     /// Lets two fingers zoom `node`.
     pub fn register_zoom_motion(&mut self, node: NodeId, config: scion_core::ZoomMotionConfig) {
-        if self.zoom_motions.insert(node, config).is_none() {
+        // Java has the words for a screen reader, and whether the view turns and hears a double tap.
+        if self.zoom_motions.get(&node) != Some(&config) {
+            self.zoom_motions.insert(node, config);
             self.pending_gesture_binds.push(GestureBind::Zoom(node));
         }
     }
@@ -1969,6 +1971,12 @@ impl AndroidFramePacker {
         if first {
             self.pending_gesture_binds.push(GestureBind::Scroll(node));
         }
+    }
+
+    /// Forgets which views leave and glide in a way of their own: a tree was built again over the same views, and says it anew.
+    pub fn forget_transitions(&mut self) {
+        self.exits.clear();
+        self.layout_transitions.clear();
     }
 
     /// Takes the gesture recognizers Java must attach for nodes bound since the last call.

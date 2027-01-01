@@ -161,8 +161,9 @@ impl ReorderableList {
             scroll: cx.component_state(0.0),
             first: cx.component_state(0),
             count: cx.component_state(0),
-            hand: RefCell::new(None),
-            lifts: Cell::new(0),
+            hand: cx.component_state(None),
+            lifts: cx.component_state(0),
+            glides: cx.component_state(false),
             known: RefCell::new(Vec::new()),
             keys: Box::new(keys),
             on_move: Box::new(on_move),
@@ -174,8 +175,6 @@ impl ReorderableList {
                 cx.zstack(move |cx| {
                     let follow = Rc::clone(&body);
                     cx.use_effect(move || follow.follow_the_items());
-                    let window = Rc::clone(&body);
-                    cx.use_effect(move || window.keep_window());
                     for (slot, row) in body.rows.iter().copied().enumerate() {
                         let state = Rc::clone(&body);
                         let drag = PanMotionConfig::new(PanMotionAxis::Y).snap_y(vec![0.0]).after_long_press();
@@ -196,6 +195,9 @@ impl ReorderableList {
                             .id();
                         body.nodes.borrow_mut().push(node);
                     }
+                    // Once the rows are there: one that turns up somewhere else is told not to fly.
+                    let window = Rc::clone(&body);
+                    cx.use_effect(move || window.keep_window());
                 })
                 .width(Dimension::Percent(100.0))
                 .reactive(move |patch| {
@@ -210,6 +212,7 @@ impl ReorderableList {
             })
             .height(Dimension::Px(viewport_height));
         state.list.set(list.id());
+        state.hold_on();
         list
     }
 }
@@ -218,6 +221,7 @@ impl ReorderableList {
 #[derive(Clone, Debug)]
 struct Hand<K> {
     slot: usize,
+    node: NodeId,
     key: K,
     /// How far down the page it was when it was lifted.
     top: f32,
@@ -230,7 +234,7 @@ struct Hand<K> {
 /// Moves the item with the first key to the place of the one with the second.
 type OnMove<K> = Box<dyn Fn(&K, &K)>;
 
-struct Reorder<K> {
+struct Reorder<K: 'static> {
     pitch: f32,
     row_height: f32,
     viewport_height: f32,
@@ -241,9 +245,11 @@ struct Reorder<K> {
     scroll: Signal<f32>,
     first: Signal<usize>,
     count: Signal<usize>,
-    hand: RefCell<Option<Hand<K>>>,
+    hand: Signal<Option<Hand<K>>>,
     /// Counts the lifts, so that what the last one left to do does not disturb the next.
-    lifts: Cell<u32>,
+    lifts: Signal<u32>,
+    /// Whether the rows glide when the list moves them: from a lift until the last row is in its place.
+    glides: Signal<bool>,
     /// The keys as they were read last.
     known: RefCell<Vec<K>>,
     keys: Box<dyn Fn() -> Vec<K>>,
@@ -256,15 +262,49 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
     }
 
     fn hand(&self) -> Option<Hand<K>> {
-        self.hand.borrow().clone()
+        self.hand.get_untracked()
+    }
+
+    /// The slot in the hand.
+    fn held(&self) -> Option<usize> {
+        self.hand.with_untracked(|hand| hand.as_ref().map(|hand| hand.slot))
+    }
+
+    /// The tree was built again over the state of the one before, as when the phone goes dark, with a row in the hand. Where the
+    /// views are the same the finger still has it, and what ended with the old tree starts again. A new view knows no finger.
+    fn hold_on(self: &Rc<Self>) {
+        let Some(hand) = self.hand() else { return };
+        if self.node(hand.slot) == hand.node {
+            self.glide();
+            self.watch_the_edge();
+        } else {
+            self.hand.set(None);
+            self.glides.set(false);
+        }
+    }
+
+    fn glide(&self) {
+        self.glides.set(true);
+        for &node in self.nodes.borrow().iter() {
+            request_motion(MotionRequest::LayoutTransition { node, spring: SpringConfig::snappy() });
+        }
+    }
+
+    fn watch_the_edge(self: &Rc<Self>) {
+        let state = Rc::clone(self);
+        let mut last = None;
+        scion_core::frame_loop(move |now| {
+            let passed = last.replace(now).map_or(0, |last| now - last);
+            state.scroll_at_the_edge(passed as f32 / 1000.0)
+        });
     }
 
     fn on_pan(self: &Rc<Self>, slot: usize, event: PanEvent) {
         match event {
             PanEvent::Began => self.lift(slot),
             PanEvent::Changed { dy, .. } => {
-                let is_held = self.hand.borrow_mut().as_mut().filter(|hand| hand.slot == slot).map(|hand| hand.moved = dy).is_some();
-                if is_held {
+                if self.held() == Some(slot) {
+                    self.hand.update(|hand| hand.iter_mut().for_each(|hand| hand.moved = dy));
                     self.make_room();
                 } else {
                     // Its item is gone, or another row is in the hand.
@@ -272,7 +312,7 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
                 }
             }
             PanEvent::Ended { .. } => {
-                if self.hand.borrow().as_ref().is_some_and(|hand| hand.slot == slot) {
+                if self.held() == Some(slot) {
                     self.put_down();
                 }
             }
@@ -282,30 +322,28 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
     fn lift(self: &Rc<Self>, slot: usize) {
         let row = self.rows[slot].get_untracked();
         let Some(key) = self.known.borrow().get(row).cloned() else { return };
-        if self.hand.borrow().is_some() {
+        if self.held().is_some() {
             return;
         }
-        let hand = Hand { slot, key, top: row as f32 * self.pitch, moved: 0.0, scroll: self.scroll.get_untracked() };
-        self.hand.replace(Some(hand));
-        self.lifts.set(self.lifts.get().wrapping_add(1));
-        for &node in self.nodes.borrow().iter() {
-            request_motion(MotionRequest::LayoutTransition { node, spring: SpringConfig::snappy() });
-        }
-        let _ = animate(self.node(slot)).scale(LIFTED_SCALE).play();
-        let state = Rc::clone(self);
-        let mut last = None;
-        scion_core::frame_loop(move |now| {
-            let passed = last.replace(now).map_or(0, |last| now - last);
-            state.scroll_at_the_edge(passed as f32 / 1000.0)
-        });
+        let node = self.node(slot);
+        let hand = Hand { slot, node, key, top: row as f32 * self.pitch, moved: 0.0, scroll: self.scroll.get_untracked() };
+        self.hand.set(Some(hand));
+        self.lifts.update(|lifts| *lifts = lifts.wrapping_add(1));
+        self.glide();
+        let _ = animate(node).scale(LIFTED_SCALE).play();
+        self.watch_the_edge();
     }
 
     fn put_down(self: &Rc<Self>) {
-        let Some(hand) = self.hand.take() else { return };
+        let Some(hand) = self.hand() else { return };
+        self.hand.set(None);
         let _ = animate(self.node(hand.slot)).scale(1.0).play();
-        let (state, lift) = (Rc::clone(self), self.lifts.get());
+        // It may have been far from the window, where its item had gone.
+        self.recycle(self.first.get_untracked(), None);
+        let (state, lift) = (Rc::clone(self), self.lifts.get_untracked());
         scion_core::after_ms(SETTLED_MS, move || {
-            if state.lifts.get() == lift {
+            if state.lifts.get_untracked() == lift {
+                state.glides.set(false);
                 for &node in state.nodes.borrow().iter() {
                     request_motion(MotionRequest::NoLayoutTransition { node });
                 }
@@ -320,7 +358,7 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
         if self.count.get_untracked() != keys.len() {
             self.count.set(keys.len());
         }
-        let place = self.hand.borrow().as_ref().map(|hand| (hand.slot, keys.iter().position(|key| *key == hand.key)));
+        let place = self.hand().map(|hand| (hand.slot, keys.iter().position(|key| *key == hand.key)));
         self.known.replace(keys);
         match place {
             Some((slot, Some(row))) => {
@@ -330,6 +368,8 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
                         other.set(was);
                     }
                     self.rows[slot].set(row);
+                    // Where nothing showed that row, nothing shows now what was here.
+                    self.recycle(self.first.get_untracked(), Some(slot));
                 }
             }
             Some((slot, None)) => {
@@ -342,7 +382,7 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
 
     /// Lets the row in the hand change places with its neighbours until it is where it is held.
     fn make_room(self: &Rc<Self>) {
-        if self.hand.borrow().is_none() {
+        if self.held().is_none() {
             return;
         }
         self.follow_the_items();
@@ -357,7 +397,7 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
             (self.on_move)(&hand.key, &onto);
             self.follow_the_items();
             // The app may have refused, or have done something else with it.
-            if row() != next || self.hand.borrow().is_none() {
+            if row() != next || self.held().is_none() {
                 break;
             }
         }
@@ -369,7 +409,7 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
     fn on_scroll(self: &Rc<Self>, y: f32) {
         let by = y - self.scroll.get_untracked();
         self.scroll.set(y);
-        let held = self.hand.borrow().as_ref().map(|hand| hand.slot);
+        let held = self.held();
         if let Some(slot) = held {
             // The row lies on the page and the finger does not.
             request_motion(MotionRequest::Nudge { node: self.node(slot), dx: 0.0, dy: by });
@@ -386,8 +426,7 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
     fn keep_window(&self) {
         let first = self.first.get();
         self.rows.iter().for_each(|row| _ = row.get());
-        let held = self.hand.borrow().as_ref().map(|hand| hand.slot);
-        self.recycle(first, held);
+        self.recycle(first, self.held());
     }
 
     /// Gives the slots whose row left the window the rows that came into it. A drag leaves the slots in any order, so they are
@@ -402,11 +441,13 @@ impl<K: Clone + PartialEq + 'static> Reorder<K> {
             }
             let Some(next) = missing.next() else { break };
             self.rows[slot].set(next);
-            if held.is_some() {
-                // It turns up somewhere else and does not fly there.
+            // It turns up somewhere else and does not fly there, also when the last row that was put down still glides.
+            if self.glides.get_untracked() {
                 let node = self.node(slot);
                 request_motion(MotionRequest::NoLayoutTransition { node });
-                request_motion(MotionRequest::LayoutTransition { node, spring: SpringConfig::snappy() });
+                if held.is_some() {
+                    request_motion(MotionRequest::LayoutTransition { node, spring: SpringConfig::snappy() });
+                }
             }
         }
     }
@@ -654,6 +695,14 @@ mod tests {
         let left = screen.names();
         for ty in [90.0, 200.0] {
             screen.drag(row, PanPhase::Changed, ty);
+        }
+        // The finger is still down, and holds nothing: every row is at home.
+        for _ in 0..120 {
+            screen.frame();
+        }
+        for (place, name) in left.iter().enumerate() {
+            let at = at(&screen, name).unwrap();
+            assert!((at - place as f32 * ROW).abs() < 0.6, "{name} hangs on the finger, at {at}");
         }
         screen.drag(row, PanPhase::Ended, 200.0);
         assert_eq!(screen.names(), left, "what came into its place is not dragged");

@@ -537,6 +537,8 @@ fn drain_motion_requests(state: &mut AndroidAppState) {
         #[cfg(feature = "motion-acceptance")]
         probe::ghost_started(ghost);
         let plan = preset.resolve(w, h).with_opacity(opacity);
+        // As when its whole tree is replaced: it fades where it is, so that something says that it went.
+        let plan = if state.motion_engine.reduce_motion_active() { plan.in_place(opacity) } else { plan };
         for track in &plan.tracks {
             state.motion_engine.start_exit(
                 ghost,
@@ -1020,6 +1022,8 @@ fn flush_state_inner<'local>(env: &mut Env<'local>, state: &mut AndroidAppState)
                 scion_layout::motion::retain_restyles();
                 state.runtime = fresh;
                 state.events = EventQueue::new();
+                // The mounted views keep only what the new build asks for, which is drained with this flush.
+                state.packer.forget_transitions();
             } else {
                 // The tree is replaced: exiting views are handed over under ids the fresh runtime
                 // cannot reissue and the rest are destroyed. Clearing the registrations first keeps
@@ -1121,7 +1125,7 @@ fn place_motion<'local>(
     mounter: &JObject<'local>,
     state: &mut AndroidAppState,
 ) -> jni::errors::Result<()> {
-    let placed = state.exits.finish(&state.runtime, &mut state.motion_engine);
+    let placed = state.exits.finish(&state.runtime, &mut state.motion_engine, true);
     if !placed.is_empty() {
         let batch = state.packer.pack_frame(&placed);
         push_batch_to_java(env, mounter, &batch)?;

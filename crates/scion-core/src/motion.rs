@@ -43,7 +43,7 @@ mod zoom;
 pub use link::{follow, MotionLink};
 pub use play::{Ease, Play, PlayId, PlayTarget, PlayTrack, Timeline, TimelineStep, REDUCED_FADE_SECS};
 pub use shape::{ShapeItem, shape_items};
-pub(crate) use shape::shape_items_of;
+pub(crate) use shape::{shape_items_from, shape_items_of};
 pub use zoom::{ZoomInput, ZoomMotionConfig, ZoomSample};
 
 /// A WebKit-style unit cubic-bézier timing curve `(x1, y1, x2, y2)` with anchors at `(0,0)`/`(1,1)`.
@@ -1204,6 +1204,10 @@ pub struct MotionEngine {
     poses: NodeMap<MotionFrame>,
     /// The channels a finger is holding.
     held: Vec<Held>,
+    /// What a finger held in a tree that was replaced, under its new name, and where it was seen. See [`Self::bring_home`].
+    orphans: Vec<(NodeId, Channel, f32)>,
+    /// The pictures whose place nobody looks after any more, and that the hosts have not been told of.
+    uncropped: Vec<NodeId>,
     /// The plays with a live track.
     plays: Vec<play::Running>,
     /// Plays that ended since the host last asked, and whether each one ran to its end.
@@ -1257,6 +1261,8 @@ impl MotionEngine {
             immediates: Vec::new(),
             poses: NodeMap::default(),
             held: Vec::new(),
+            orphans: Vec::new(),
+            uncropped: Vec::new(),
             plays: Vec::new(),
             ended: Vec::new(),
             declared: NodeMap::default(),
@@ -1649,6 +1655,13 @@ impl MotionEngine {
     /// Used across a rebuild, where the same content comes back under other ids. Returns the
     /// ghosts that lost their exit this way, whose views the host still has to free.
     pub fn rekey(&mut self, rename: impl Fn(NodeId) -> Option<NodeId>) -> Vec<GhostId> {
+        // The view a finger was on is gone, and with it whoever would have said that the finger lifted.
+        for held in std::mem::take(&mut self.held) {
+            if let (Some(node), Some(at)) = (rename(held.node), self.shown(held.node, held.channel)) {
+                self.orphans.push((node, held.channel, at));
+            }
+        }
+        self.uncropped.clear();
         for i in 0..self.tracks.len() {
             if !self.tracks[i].active {
                 continue;
@@ -1707,11 +1720,6 @@ impl MotionEngine {
                 dropped.push(*ghost);
             }
             keep
-        });
-        self.held.retain_mut(|held| {
-            let renamed = rename(held.node);
-            held.node = renamed.unwrap_or(held.node);
-            renamed.is_some()
         });
         // A retained view still shows its last pose. Every other view is mounted afresh at rest, so
         // all that carries over is what a live track writes back through `snapshot`.
@@ -1905,6 +1913,14 @@ impl MotionEngine {
         }
     }
 
+    /// Sends what a finger held when its tree was replaced to where it belongs in the new one. Call it once that one is laid out.
+    pub(crate) fn bring_home(&mut self) {
+        for (node, channel, from) in std::mem::take(&mut self.orphans) {
+            let to = self.declared(node).value(channel);
+            self.start_scalar(node, channel, from, 0.0, to, Driver::Spring(SpringConfig::snappy()), MotionPriority::HighImpact);
+        }
+    }
+
     /// The live value of a scalar track, if still active.
     #[must_use]
     pub fn value_of(&self, id: TrackId) -> Option<f32> {
@@ -1921,6 +1937,9 @@ impl MotionEngine {
     pub fn step(&mut self, dt_secs: f32) -> &MotionBatch {
         self.batch.clear();
         self.exit_stopped = false;
+        for node in self.uncropped.drain(..) {
+            self.batch.crops.push((node, None));
+        }
         if self.active_count == 0 && self.immediates.is_empty() && !self.links_waiting() && self.shapes.is_empty() {
             return &self.batch;
         }
@@ -2095,7 +2114,8 @@ impl ResolvedPreset {
 
     /// What is left of an exit under reduced motion: the view fades out where it is, also when the preset only
     /// travels, because something has to say that it went. `opacity` is what the view rests at.
-    pub(crate) fn in_place(mut self, opacity: f32) -> Self {
+    #[must_use]
+    pub fn in_place(mut self, opacity: f32) -> Self {
         if !self.tracks.is_empty() {
             self.tracks = vec![PresetTrack { channel: Channel::Opacity, from: opacity, to: 0.0 }];
         }

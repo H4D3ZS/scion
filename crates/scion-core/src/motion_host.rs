@@ -203,7 +203,7 @@ impl MotionHost {
     /// Ends a rebuild once `fresh` is laid out: returns the ops that put the exiting views into the
     /// new tree, to apply after everything it flushed.
     pub fn finish_rebuild(&mut self, fresh: &Runtime) -> Vec<MutationOp> {
-        self.pool.finish(fresh, &mut self.engine)
+        self.pool.finish(fresh, &mut self.engine, false)
     }
 
     /// Views held back for an exit right now.
@@ -391,7 +391,8 @@ impl MotionHost {
                     }
                 }
                 MotionRequest::ZoomMotion { node, config } => {
-                    if self.zooms.insert(node, config).is_none() {
+                    if self.zooms.get(&node) != Some(&config) {
+                        self.zooms.insert(node, config);
                         self.pending_binds.push(GestureBind::Zoom(node));
                     }
                 }

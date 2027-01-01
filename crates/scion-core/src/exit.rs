@@ -21,7 +21,7 @@ use std::hash::BuildHasher;
 use std::panic::Location;
 
 use crate::id::{node_id_from_u64, node_id_to_u64, NodeId};
-use crate::motion::{discard_entrances, has_queued_entrances, GhostId, MotionEngine, Preset, SpringConfig};
+use crate::motion::{discard_entrances, has_queued_entrances, shape_items_from, GhostId, MotionEngine, Preset, SpringConfig};
 use crate::mutation::{MutationOp, WidgetKind};
 use crate::node::{Frame, UiNode};
 use crate::runtime::Runtime;
@@ -83,6 +83,8 @@ pub struct ExitPool {
     issued: u64,
     ghosts: Vec<Ghost>,
     flips: Vec<Flip>,
+    /// Where everything that stayed was in the old tree, by its new name.
+    were: HashMap<NodeId, Frame>,
     /// Between [`Self::begin`] and [`Self::finish`]: the ghosts are not in the new tree yet.
     unplaced: bool,
 }
@@ -222,6 +224,12 @@ impl ExitPool {
                 self.flips.push(Flip { node: *node, was, spring: *spring });
             }
         }
+        // What is in a box that grows keeps its shape, and the new tree does not know where it was.
+        self.were = if self.flips.is_empty() {
+            HashMap::new()
+        } else {
+            stayed.iter().filter_map(|(was, is)| Some((*is, old.get_node(*was)?.frame?))).collect()
+        };
         let arrived: HashSet<NodeId> = stayed.into_values().collect();
         discard_entrances(|id| arrived.contains(&id));
         ops
@@ -230,13 +238,28 @@ impl ExitPool {
     /// Completes [`Self::begin`] once `fresh` is laid out: returns the ops that put the ghosts into
     /// the new tree (apply them after everything `fresh` emitted), and starts the layout
     /// transitions of content that moved.
-    pub fn finish(&mut self, fresh: &Runtime, engine: &mut MotionEngine) -> Vec<MutationOp> {
-        for (node, spring, was, now) in moved(fresh, std::mem::take(&mut self.flips)) {
+    ///
+    /// `shows_parts`: whether the host can show a part of a picture, see [`MotionBatch::crops`](crate::MotionBatch::crops).
+    pub fn finish(&mut self, fresh: &Runtime, engine: &mut MotionEngine, shows_parts: bool) -> Vec<MutationOp> {
+        engine.bring_home();
+        let were = std::mem::take(&mut self.were);
+        let flips = std::mem::take(&mut self.flips);
+        let has_own: HashSet<NodeId> = flips.iter().map(|flip| flip.node).collect();
+        for (node, spring, was, now) in moved(fresh, flips) {
             // Still moving from an earlier change: go on from where the view is, to where it was
             // going.
             let rect = |f: Frame| (f.x, f.y, f.width, f.height);
             let inverted = engine.flip_from_pose(node, rect(was), rect(now));
             engine.start_flip(node, inverted, spring);
+            if (was.width, was.height) == (now.width, now.height) {
+                continue;
+            }
+            let (Some(was), Some(now)) = (were.get(&node), fresh.get_node(node).and_then(|node| node.frame)) else { continue };
+            let mut items = shape_items_from(fresh, node, |id| has_own.contains(&id), |id| were.get(&id).copied());
+            if !shows_parts {
+                items.iter_mut().for_each(|item| item.fit = None);
+            }
+            engine.keep_shapes(node, *was, now, &items);
         }
 
         if !std::mem::take(&mut self.unplaced) {
@@ -658,7 +681,7 @@ mod tests {
             let mut pool = ExitPool::default();
             let transitions = HashMap::from([(from.1, SpringConfig::gentle())]);
             pool.begin(&from.0, &to.0, &HashMap::new(), &transitions, engine);
-            pool.finish(&to.0, engine);
+            pool.finish(&to.0, engine, true);
         }
         // The height on screen, and how fast it grows.
         fn growing(engine: &mut MotionEngine, card: NodeId, layout: f32) -> (f32, f32) {
