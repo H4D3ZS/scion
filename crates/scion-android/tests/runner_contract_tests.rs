@@ -1476,6 +1476,14 @@ fn a_background_task_has_the_directories_of_the_app() {
     assert!(ready.contains("crate::sdk::dirs::attach(env, app)?;"));
     // A handler may sign somebody out with no screen, and what Android keeps of theirs has to go all the same.
     assert!(ready.find("Person::of_this_app().install();").unwrap() < ready.find("keep_answers").unwrap());
+    // A handler may call a plugin, and push is what gives it work. The activity was there before, or comes later.
+    assert!(ready.find("plugins::install_without_a_screen(env, app);").unwrap() < ready.find("crate::transfers::install").unwrap());
+    let init = section(&bridge, "ScionHost_nativeInit<", "Runtime::with_viewport(");
+    assert!(init.find("crate::plugins::install(env, &activity);").unwrap() < init.find("crate::process::ready(").unwrap());
+    // The first thread that comes may be a push service's. Taken for the main one, it would be that for as long as the process lives.
+    let plugins = repo_file("crates/scion-android/src/plugins.rs");
+    assert!(!plugins.contains("ThreadId") && !plugins.contains("thread::current()"));
+    assert!(section(&plugins, "pub(crate) fn is_ui_thread(", "\n}\n").contains("getMainLooper"));
     // The launch function runs before both. Without a provider it would get the directories of a desktop.
     let load = section(&bridge, "pub fn on_load_register_app(", "\n}\n");
     assert!(load.find("crate::sdk::dirs::install()").unwrap() < load.find("guard_mut(\"JNI_OnLoad\"").unwrap());

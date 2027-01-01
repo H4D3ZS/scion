@@ -126,6 +126,10 @@ app without it has neither. It has been compiled, and has not run on a device.
 - An iOS adapter that uses a Swift package or a pinned `.xcframework` is not in a direct build, and one with a pinned
   `.xcframework` has to be compiled into it: the source beside it is taken for the archive's own.
 - A plugin on Android does not get the answer of another activity, such as a picker, from the runner.
+- **Without a screen**, in an app that a push, a task or a transfer has started, a plugin works as far as it needs no activity. On Android
+  `activity()` is `null` there: answer `call.blocked("no_activity", ..)`, as the adapters in `crates/scion-plugin/src/adapters/` do, and as the
+  runner does when it is to ask for a permission. Your adapter may be made on any thread, so give a `Handler` the main looper by name.
+  Whether the library of a vendor works there is for you to try.
 - An app extension (a widget, a Live Activity, the share sheet, a notification service) is written with `scion open ios
   --new-extension <name> --kind <kind>` and built with Xcode ([NOTIFICATIONS.md](NOTIFICATIONS.md)). It holds no plugin's
   adapter.

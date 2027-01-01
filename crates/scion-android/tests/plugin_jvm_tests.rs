@@ -408,7 +408,9 @@ fn the_runner_has_what_the_bridge_calls() {
         assert!(rust.contains(&call), "{call}");
         assert!(java.contains(declaration), "{declaration}");
     }
-    assert_eq!(rust.matches("call_static_method(").count(), calls.len(), "a call is not listed here");
+    // What goes to the system and not to the runner is in `p6_runner_calls.rs`.
+    let of_android = rust.matches("call_static_method(jni_str!(\"android/").count();
+    assert_eq!(rust.matches("call_static_method(").count() - of_android, calls.len(), "a call is not listed here");
     assert!(java.contains("private static native boolean nativeOnPluginMessage(long id, String json);"));
     assert!(rust.contains("Java_dev_scion_runner_ScionPlugins_nativeOnPluginMessage"));
 }

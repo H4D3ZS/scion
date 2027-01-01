@@ -37,11 +37,13 @@ const FRAMEWORK: &[(&str, &str, &str)] = &[
     ("getLineCount", "()I", "android.text.Layout"),
     ("getLineMax", "(I)F", "android.text.Layout"),
     ("getLocationOnScreen", "([I)V", "android.view.View"),
+    ("getMainLooper", "()Landroid/os/Looper;", "android.os.Looper"),
     ("getNoBackupFilesDir", "()Ljava/io/File;", "android.content.Context"),
     ("getRefreshRate", "()F", "android.view.Display"),
     ("getResources", "()Landroid/content/res/Resources;", "android.view.View"),
     ("getTextSize", "()F", "android.widget.TextView"),
     ("i", "(Ljava/lang/String;Ljava/lang/String;)I", "android.util.Log"),
+    ("isCurrentThread", "()Z", "android.os.Looper"),
     ("isShown", "()Z", "android.view.View"),
     ("size", "()I", "java.util.List"),
 ];

@@ -56,6 +56,8 @@ mod background;
 mod process;
 #[cfg(target_os = "android")]
 mod region;
+#[cfg(any(target_os = "android", test))]
+mod attached;
 #[cfg(all(target_os = "android", feature = "sdk-app-group"))]
 mod shared;
 #[cfg(all(target_os = "android", feature = "sdk-transfers"))]

@@ -37,6 +37,8 @@ pub(crate) fn ready(env: &mut jni::Env<'_>, app: &JObject<'_>) -> jni::errors::R
     // And the photos, videos and documents that they gave the app.
     #[cfg(any(feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-document-picker"))]
     forget_taken(env, app);
+    // The handler of a push or a task may call a plugin. It returns no error, like the one above.
+    crate::plugins::install_without_a_screen(env, app);
     #[cfg(feature = "sdk-app-group")]
     crate::shared::install(env, app)?;
     #[cfg(feature = "sdk-transfers")]

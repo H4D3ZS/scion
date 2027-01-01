@@ -5,7 +5,6 @@
 //! sent, and in the adapter `ScionPlugin` turns it into the end of the call.
 
 use std::sync::{Arc, OnceLock};
-use std::thread::ThreadId;
 
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JClass, JObject, JString, JValue};
@@ -13,6 +12,7 @@ use jni::sys::{jboolean, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 use scion_platform::plugin_bridge::{self, Invocation, PluginHost, view_slot};
 
+use crate::attached::{Attached, counts_as_main};
 use crate::jni_bridge::{PlatformViewHandlers, register_platform_view_with};
 use crate::logcat;
 
@@ -20,18 +20,31 @@ type JniResult<T> = Result<T, jni::errors::Error>;
 
 struct Runner {
     vm: jni::JavaVM,
-    /// `ScionPlugins`, resolved on the UI thread: a thread attached from Rust sees no app classes.
+    /// `ScionPlugins`, resolved in a call from Java: a thread attached from Rust sees no app classes.
     class: Global<JClass<'static>>,
-    ui_thread: ThreadId,
 }
 
 static RUNNER: OnceLock<Runner> = OnceLock::new();
+
+static ATTACHED: Attached = Attached::nobody();
 
 /// Connects the bridge to `host`, the `ScionHost` of the activity that is up now. `nativeInit` calls it
 /// on the UI thread, before the app is built. A runner without `ScionPlugins` leaves the app without a
 /// bridge, and every plugin answers that it is blocked.
 pub(crate) fn install(env: &mut Env<'_>, host: &JObject<'_>) {
-    if let Err(error) = attach(env, host) {
+    let attached = ATTACHED.screen(|| attach(env, host));
+    installed(env, attached);
+}
+
+/// The same with the application, for a process that the system started without a screen: on whichever thread that is, and
+/// without effect once an activity has been there. A plugin that needs an activity answers then that it is blocked.
+pub(crate) fn install_without_a_screen(env: &mut Env<'_>, app: &JObject<'_>) {
+    let attached = ATTACHED.no_screen(|| attach(env, app));
+    installed(env, attached);
+}
+
+fn installed(env: &mut Env<'_>, attached: JniResult<()>) {
+    if let Err(error) = attached {
         env.exception_clear();
         logcat::error(&format!("plugins are off: {error}"));
         return;
@@ -45,7 +58,6 @@ fn attach(env: &mut Env<'_>, host: &JObject<'_>) -> JniResult<()> {
         let runner = Runner {
             vm: env.get_java_vm()?,
             class: env.new_global_ref(&class)?,
-            ui_thread: std::thread::current().id(),
         };
         let _ = RUNNER.set(runner);
     }
@@ -146,9 +158,15 @@ impl PluginHost for AndroidPlugins {
     }
 }
 
-/// Whether this is the thread the screen is drawn on. Without a screen none is.
+/// Whether this is the main thread of the process, which draws the screen when there is one. Android is asked each time: the first
+/// thread that came here may have been a push service's. Without an answer of Android's, see [`counts_as_main`].
 pub(crate) fn is_ui_thread() -> bool {
-    RUNNER.get().is_some_and(|runner| runner.ui_thread == std::thread::current().id())
+    counts_as_main(jni::JavaVM::singleton().and_then(|vm| vm.attach_current_thread(|env| -> JniResult<bool> {
+        let main = env
+            .call_static_method(jni_str!("android/os/Looper"), jni_str!("getMainLooper"), jni_sig!("()Landroid/os/Looper;"), &[])?
+            .l()?;
+        env.call_method(&main, jni_str!("isCurrentThread"), jni_sig!("()Z"), &[])?.z()
+    })))
 }
 
 /// For what has no answer to give its error to.

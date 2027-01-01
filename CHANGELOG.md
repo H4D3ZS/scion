@@ -142,8 +142,10 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   included. A `POST` is sent once, and one that never left is tried again; a transfer has an end, 64
   notifications wait at most, and an exception on a thread of the runner no longer ends the app.
 - Each module of the system finds the others in an app that was started without a screen. A sign-out stops what `carry_on` runs.
-  **This is true of the system's own modules and not of plugins on Android**, where a handler of a push, a task or a transfer that calls a
-  plugin is answered `blocked`; on iOS a plugin works there. Found by a reading of the branch, and open.
+- **On Android, a handler of a push, a task or a transfer can call a plugin in an app that was started without a screen.** It was answered
+  `blocked`; on iOS it worked. What needs an activity still answers `blocked` there, `no_activity`: asking for a permission
+  that is not granted, and what a plugin shows. An adapter may be made on another thread than the main one
+  now; by reading, none of the eleven in this repository minds. Checked by tests on a computer and by reading, not on a phone.
 - On Android an answer that is given again has the time of its handler, also when something else woke the app. The app was frozen in the
   middle of a longer one.
 - On Android a share that hangs no longer holds up the ones after it, a download that is nearly there is not given up, an upload whose file is
