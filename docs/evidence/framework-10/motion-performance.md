@@ -281,7 +281,7 @@ The fifth came to one sheet and not to another for no other reason than their he
 | Finance, Overview, nothing open | 364 and 363 | none |
 | Finance, Goals, a sheet open and low | 586 and 326 | none |
 
-By reading, the reason in Travel is the name of a node and not its shape: what `cx.dynamic` or `cx.keyed` has built again since the start has new names, and a tree that is built from nothing has the first ones. So an app that was used will mostly have its views made anew. What that costs was not measured here.
+By reading, the reason in Travel is the name of a node and not its shape: what `cx.dynamic` or `cx.keyed` has built again since the start has new names, and a tree that is built from nothing has the first ones. From that it would follow that an app which was used for a while mostly has its views made anew. That is not shown: all four screens were looked at right after a start. What it costs was not measured here either. The figures for going dark in section 8 are for a tree that is kept.
 
 A correction for the sheet was written for views that are kept, was green, and was taken back before it was published: where the views are new, the component remembered a height that the sheet no longer had. The control on the emulator showed it, before anybody had run the corrected package.
 
