@@ -74,38 +74,37 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   that value. It was a panic with a message about `with()`, which had nothing to do with it. It needs a value that is restored or bound to a
   control. `scion-finance`, open at midnight with nothing changed since it was opened, did it. `set()` was never affected.
 - A value comes back only where it is certain: the same line, as many of them, the same start. Elsewhere the screen starts afresh and
-  `cx.started_afresh()` says so. **What it costs, counted in processor instructions in a build as an app ships, before this work against
-  the released code — going dark with `cx.keyed`:** **The figures in this entry describe the version before the loops it names were
-  taken out. What that saves has not been counted yet.**
+  `cx.started_afresh()` says so. **What it costs to go dark with `cx.keyed`, in millions of processor
+  instructions, in a build as an app ships:**
 
-  | Rows | before | released | |
+  | Rows | before this work | first version of it | now |
   |---|---|---|---|
-  | 1,000 | 21.8 million | 28.1 million | **+29 %** |
-  | 4,000 | 209.5 million | 148.2 million | **−29 %** |
-  | 8,000 | 744.8 million | 406.0 million | **−45 %** |
+  | 1,000 | 21.8 | 28.1 | 25.0 |
+  | 4,000 | 209.5 | 148.2 | not counted |
+  | 8,000 | 744.8 | 406.0 | 185.2 |
 
-  Each figure in this entry was measured in **one process per commit**, so read every whole per cent as "about": they are good to
-  roughly ±3 %, and ±4 % for leaving a screen. A later tool runs each program in eight processes in turn and takes the lowest count,
-  which brings the scatter under 0.5 %; the figures below predate it. **−28 % and "two to three times" stand at that tolerance.**
-  In time at 8,000 rows, quickest of five runs: **38.5 ms against 77.8**. Building changes by +2, −27 and −37 % at those three sizes.
-  **Leaving is dearer at every size: +17, +31 and +49 %, at 8,000 rows 13.3 ms against 8.8.** A **plain** list is cheaper to build
-  (−41 to −67 %) and to go dark (**−28 % at 1,000 rows and −71 % at 8,000**). To leave, it takes two to three times the instructions,
-  but stays under 1.5 ms: 1.35 ms against 0.42.
-  **So the cost falls on small lists and the saving on large ones**, and a release note that gave one number for it would have been wrong
-  for half its readers.
-  **There is no figure per row, because the cost does not grow in step with the rows**: about 28,000 instructions a row at 1,000, 37,000 at
-  4,000 and 51,000 at 8,000. **That is a finding rather than a footnote — in the shipped code the cost grows as if something
-  walked all the rows for each row**, about 3.5 instructions a row times the number of rows, when building and when going dark, for keyed and for plain lists alike. **Before this work two others of
-  this shape were there, and together they were steeper; this work removed them and brought this one.** It is about a sixth of building
-  at 1,000 rows and two thirds at 8,000. It was each field
-  looking through all signals bound beside it, and it is gone now. So is one of the same shape in the first frame, where each view was looked
-  for among all its siblings.
-  A list built with `VirtualList` does not meet it.
-  **Measured with the developer tools on, which no shipped app has, the same pair reads 1,231 against 1,411 million instructions, +14.6 %** —
-  and seven tenths of the larger figure is one loop in the hot-reload helper, which walked every signal remembered so far for each row it
-  kept; that one is gone too. **Every figure this entry carried before 2 January was measured that way** — among them the 134 ms for going dark with `cx.keyed`
-  at 8,000 rows, which this entry quoted until then; they describe a release build with the developer tools on, and not an app. Release, Apple M1; the counts of one commit differ by 0.01 to 0.2 % between runs, and up to 0.7 % for leaving,
-  while the times on this machine have differed by a factor of nearly three.
+  The last column is from a later count, in which the first version reads 27.8 and 403.1. **So going dark is still dearer than before at
+  1,000 rows, and about a quarter at 8,000.**
+
+  What changed between the first version and now is two loops that walked over all rows for each row. One of them had come with this work. A
+  third was only in builds with the developer tools. The savings, for `cx.keyed` and for plain rows:
+
+  | Rows | building | first frame | going dark | leaving the app |
+  |---|---|---|---|---|
+  | 1,000 | −15 and −23 % | −6 % | −10 and −16 % | no change |
+  | 8,000 | −63 and −73 % | −34 % | −54 and −68 % | no change |
+
+  A row costs about the same now at 1,000 and at 8,000 rows. A list built with `VirtualList` never met these loops.
+  **Leaving the app is dearer than before this work at every size**: that is when everything open is written down, for the case that the
+  system ends the app. For `cx.keyed` it is 17 % at 1,000 rows, 31 % at 4,000 and 49 % at 8,000. A plain list takes two to three times the
+  instructions, but stays under 1.5 ms. What it costs to close a *screen* with many rows was not counted.
+  **How good the figures are:** the first two columns and those for leaving the app come from **one process per commit**. Read them as "about": they are
+  good to roughly ±3 %, and ±4 % for leaving. The last column and the savings come from a later tool, which runs each program in eight processes
+  in turn and takes the lowest count. They scatter by about 0.5 %, and 1 % for leaving the app. That going dark is dearer at 1,000 rows, and leaving the app at every size,
+  is more than either tolerance.
+  **These are instructions and not time**, counted headless on an Apple M1, and no native view is in them. Times were only measured for the
+  first version, at 8,000 rows, the quickest of five runs: 38.5 ms against 77.8 for going dark, and 13.3 against 8.8 for leaving
+  the app. Figures that this entry carried before 2 January, among them 134 ms for going dark, were measured with the developer tools on and describe no app.
   What is kept is larger: 1,000 typed rows take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit
   where about 1,828 did.
 - **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
