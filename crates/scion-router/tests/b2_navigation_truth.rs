@@ -32,9 +32,10 @@ impl Route for Page {
     }
 }
 
-/// Android keeps the routes it is told of on a stack of its own, and the back button pops that one
-/// first. Restoring was the only navigation that told it by itself, so after a restart the first
-/// back press slid the screen and left the router where it was.
+/// Android used to keep the routes it was told of on a stack of its own, and the back button popped
+/// that one first. Restoring was the only navigation that told it by itself, so after a restart the
+/// first back press slid the screen and left the router where it was. The stack is gone; a restored
+/// app still has nothing to announce.
 #[test]
 fn restoring_tells_the_host_no_more_than_any_other_navigation() {
     let rt = Runtime::new();

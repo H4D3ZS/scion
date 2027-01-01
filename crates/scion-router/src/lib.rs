@@ -1498,9 +1498,11 @@ impl<R: Route> Router<R> {
     /// An app with a `RouterHost` never needs this: its screens and transitions are drawn from the
     /// router's state.
     ///
-    /// iOS and the web ignore a push and a pop. Android slides the whole window, names the activity
-    /// after [`Route::title`], and keeps a back stack of its own that the back button pops first, so an
-    /// app that calls this once has to call it after every navigation.
+    /// iOS and the web ignore a push and a pop. Android slides the whole window a little way, and a
+    /// push names the activity after [`Route::title`]; a pop leaves that name as it is. Android keeps
+    /// no list of these routes, so the back button does not undo a push that was handed over here. It
+    /// goes to what is open over the page, then to the page of a `RouterHost` or a screen with
+    /// `predictive_back`. With none of them the activity ends.
     pub fn flush_to_runtime(self, rt: &mut Runtime) -> usize {
         let ops = rt.enter(|| self.drain_native_ops());
         let count = ops.len();
