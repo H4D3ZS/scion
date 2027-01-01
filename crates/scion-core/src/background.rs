@@ -107,7 +107,10 @@ struct Carried {
 }
 
 /// Held by work for as long as it runs, or is on its way.
-struct Alive;
+#[derive(Default)]
+struct Alive {
+    has_begun: AtomicBool,
+}
 
 static REGISTRY: Mutex<Registry> =
     Mutex::new(Registry { tasks: Vec::new(), sealed: false, scheduler: None, carrier: None, carried: Vec::new() });
@@ -130,7 +133,7 @@ impl State {
     }
 
     fn is_expired(&self) -> bool {
-        self.expired.load(Ordering::Acquire)
+        self.expired.load(Ordering::SeqCst)
     }
 
     fn tells(&self, done: impl FnOnce(bool) + Send + 'static) {
@@ -138,7 +141,8 @@ impl State {
     }
 
     fn expire(&self) {
-        self.expired.store(true, Ordering::Release);
+        // In one order with `Alive::has_begun`: a sign-out sees that the work has begun, or the work that it may not.
+        self.expired.store(true, Ordering::SeqCst);
         self.complete(false);
     }
 }
@@ -337,7 +341,8 @@ impl CarryOn {
             _alive: Some(Arc::clone(&self.alive)),
         };
         // To the end of the work, which may say earlier that it is done.
-        let _alive = self.alive;
+        let alive = self.alive;
+        alive.has_begun.store(true, Ordering::SeqCst);
         started(Expiry(Arc::clone(&state)));
         // Stopped on its way here: `task` is dropped, which tells the system.
         if !state.is_expired() {
@@ -380,7 +385,7 @@ pub fn carry_on(
     subtitle: impl Into<String>,
     work: impl FnOnce(BackgroundTask) + Send + 'static,
 ) -> Result<(), BackgroundError> {
-    let (state, alive) = (State::new(), Arc::new(Alive));
+    let (state, alive) = (State::new(), Arc::new(Alive::default()));
     let (title, subtitle) = (title.into(), subtitle.into());
     let carrier = with_registry(|registry| {
         let carrier = registry.carrier.clone().ok_or(BackgroundError::Unsupported)?;
@@ -400,19 +405,19 @@ pub fn install_carrier(carrier: impl Fn(CarryOn) -> Result<(), String> + Send + 
 
 /// Stops everything that [`carry_on`] has started. The system is told that it is over, and takes it from its own display. The
 /// thread of it ends when the work looks whether its time is up, which nobody can make it do. So it stays in the list until
-/// then, and a sign-out that is tried again names it again.
+/// then, and a sign-out that is tried again names it again. Work that the system has not begun never will, and is not named.
 fn stop_carried() -> Result<(), Failure> {
-    let alive: Vec<_> = with_registry(|registry| {
-        registry.carried.retain(|one| one.alive.strong_count() > 0);
-        registry.carried.iter().map(|one| (one.title.clone(), one.state.upgrade())).collect()
-    });
-    for state in alive.iter().filter_map(|(_, state)| state.as_ref()) {
+    let on_their_way: Vec<_> = with_registry(|registry| registry.carried.iter().filter_map(|one| one.state.upgrade()).collect());
+    for state in on_their_way {
         state.expire();
     }
-    if alive.is_empty() {
+    let titles: Vec<_> = with_registry(|registry| {
+        registry.carried.retain(|one| one.alive.upgrade().is_some_and(|alive| alive.has_begun.load(Ordering::SeqCst)));
+        registry.carried.iter().map(|one| format!("`{}`", one.title)).collect()
+    });
+    if titles.is_empty() {
         return Ok(());
     }
-    let titles: Vec<_> = alive.iter().map(|(title, _)| format!("`{title}`")).collect();
     Err(Failure::Inconclusive(format!(
         "{} was told to stop, and ends when it next asks `is_expired`: until then it can still write",
         titles.join(", ")

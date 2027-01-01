@@ -46,7 +46,8 @@ fn a_sign_out_stops_what_carries_on_also_before_it_has_begun() {
 
     let still = signed_out().left;
     let work = still.iter().find(|part| part.what.contains("goes on")).expect("nobody knows when a thread ends");
-    assert!(work.why.message().contains("Exporting Mia's orders") && work.why.message().contains("Mia's photos"));
+    assert!(work.why.message().contains("Exporting Mia's orders"));
+    assert!(!work.why.message().contains("Mia's photos"), "it has not begun, and will not: it can write nothing");
     has_left.recv_timeout(wait).expect("the work hears it");
     assert_eq!(*ends.lock().unwrap(), ["export false"], "and the system takes it from its own display");
     let run = later.lock().unwrap().take().unwrap();

@@ -6,7 +6,7 @@
 //! tell it once the process has ended**, which a panic does in a shipped app (`panic = "abort"`): what the user did is
 //! then given again by the next process ([`super::kept`]), and a silent push is not.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -192,36 +192,57 @@ fn handle(handler: &super::Handler<Response>, response: Response) {
     kept::over(&key);
 }
 
-/// How many calls of [`run_again`] are at work, and what tells the others of an end.
-static AGAIN: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+struct Again {
+    /// How many calls of [`run_again`] are at work.
+    at_work: usize,
+    /// So long the handler that began last holds up the events that come: it has the time of a handler, and no more.
+    holds_until: Option<Instant>,
+}
+
+/// And what tells the others of an end.
+static AGAIN: (Mutex<Again>, Condvar) = (Mutex::new(Again { at_work: 0, holds_until: None }), Condvar::new());
+
+/// What an old answer may take from the others, in milliseconds. Shorter in a test.
+static OLD_MS: AtomicU64 = AtomicU64::new(HANDLER_MS);
+
+fn again() -> std::sync::MutexGuard<'static, Again> {
+    AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// One that is at work, from before its thread begins: whoever comes next has to see it.
 struct AtWork;
 
 impl AtWork {
     fn begin() -> Self {
-        *AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self
+        again().at_work += 1;
+        Self.handles()
+    }
+
+    /// A handler begins.
+    fn handles(self) -> Self {
+        again().holds_until = Some(Instant::now() + Duration::from_millis(OLD_MS.load(Ordering::Relaxed)));
+        self
     }
 }
 
 impl Drop for AtWork {
     fn drop(&mut self) {
-        *AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        again().at_work -= 1;
         AGAIN.1.notify_all();
     }
 }
 
 /// Calls `done` once no old answer is being given again, or at `until`. The event that woke the app is over, and with it the
-/// time that the system gives: an old answer that began in the same process would stand still in the middle.
+/// time that the system gives: an old answer that began in the same process would stand still in the middle. One whose handler
+/// never returns had its time long ago, and must not make every later event late.
 fn after_the_old_ones(until: Instant, done: impl FnOnce() + Send + 'static) {
-    let (count, changed) = &AGAIN;
-    let mut at_work = count.lock().unwrap_or_else(PoisonError::into_inner);
-    while *at_work > 0 {
+    let mut old = again();
+    while old.at_work > 0 {
+        let until = old.holds_until.map_or(until, |holds| holds.min(until));
         let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
-        at_work = changed.wait_timeout(at_work, left).unwrap_or_else(PoisonError::into_inner).0;
+        old = AGAIN.1.wait_timeout(old, left).unwrap_or_else(PoisonError::into_inner).0;
     }
-    drop(at_work);
+    drop(old);
     done();
 }
 
@@ -233,19 +254,20 @@ fn after_the_old_ones(until: Instant, done: impl FnOnce() + Send + 'static) {
 #[doc(hidden)]
 pub fn run_again(done: impl FnOnce() + Send + 'static) {
     let Some(handler) = super::response_handler() else { return done() };
-    let at_work = AtWork::begin();
-    let again = move || {
+    let mut at_work = AtWork::begin();
+    let work = move || {
         while let Some(response) = kept::next() {
+            at_work = at_work.handles();
             // One that panics must not cost the others.
             scion_core::crash::guard_mut("a push handler", || (), || handle(&handler, response));
         }
         drop(at_work);
-        let mut others = AGAIN.0.lock().unwrap_or_else(PoisonError::into_inner);
-        while *others > 0 {
+        let mut others = again();
+        while others.at_work > 0 {
             others = AGAIN.1.wait(others).unwrap_or_else(PoisonError::into_inner);
         }
     };
-    run(Duration::from_secs(50), (), Arc::default(), again, move |()| done());
+    run(Duration::from_secs(50), (), Arc::default(), work, move |()| done());
 }
 
 /// Host only: gives a silent push to the app's handler and says once what came of it.
@@ -476,6 +498,45 @@ mod tests {
         go_on.send(()).unwrap();
         is_done.recv_timeout(Duration::from_secs(20)).expect("and hears of the end");
         assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(Fetched::New), "with its own answer");
+        push::reset();
+        kept::another_process(None);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// An old answer whose handler never returns made every silent push after it late, by all the time that a push has.
+    #[test]
+    fn an_old_answer_that_hangs_holds_the_others_up_for_its_own_time_and_no_longer() {
+        let _guard = guard();
+        let folder = std::env::temp_dir().join(format!("scion-hangs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        kept::another_process(Some(&folder));
+        kept::write_down(&mut answer(Some("for ever")));
+        kept::another_process(Some(&folder));
+        OLD_MS.store(400, Ordering::Relaxed);
+        let (begun, has_begun) = mpsc::channel();
+        let (ends, may_end) = mpsc::channel::<()>();
+        let may_end = Mutex::new(may_end);
+        push::on_response(move |_| {
+            begun.send(()).unwrap();
+            let _ = may_end.lock().unwrap().recv_timeout(LONG);
+        });
+        push::on_background_push(|_| Fetched::New);
+        run_again(|| {});
+        has_begun.recv_timeout(LONG).unwrap();
+        let took = |times: u32| {
+            let began = Instant::now();
+            for _ in 0..times {
+                let (tell, told) = mpsc::channel();
+                run_background_within(LONG, "{}".to_owned(), move |fetched| tell.send(fetched).unwrap());
+                assert_eq!(told.recv_timeout(LONG), Ok(Fetched::New));
+            }
+            began.elapsed()
+        };
+        assert!(took(1) < LONG / 3, "it had its time");
+        let later = took(3);
+        OLD_MS.store(HANDLER_MS, Ordering::Relaxed);
+        ends.send(()).unwrap();
+        assert!(later < LONG / 3, "and not once more for each that comes: {later:?}");
         push::reset();
         kept::another_process(None);
         let _ = std::fs::remove_dir_all(folder);
