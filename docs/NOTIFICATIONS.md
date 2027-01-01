@@ -1,7 +1,7 @@
 # Notifications, work in the background, widgets
 
 > **No phone has seen Android's half**, 1 January 2027. An emulator with Android 16 has: whose phone it is, answers with the app closed, transfers,
-> reminders over a restart, a set clock and the deep sleep, taps, and what other apps may do. *Not executed*: a phone of any maker, and
+> reminders over a restart, a set clock and the deep sleep, taps, a sign-out with the app closed, and what other apps may do. *Not executed*: a phone of any maker, and
 > delivery by Google.
 >
 > **Read five times by somebody else, and not since.** The first reading found 22 faults, the second 17 more in and beside their corrections,

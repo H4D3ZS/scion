@@ -358,7 +358,22 @@ nothing**: an app that names somebody else in `on_launch` may have that person's
 | Nothing goes for somebody who is signed in, and a name of the builder is not somebody | `whose_phone_tests.rs` |
 | What `signed_in` in `on_launch` signed out is not made up for | `whose_phone_tests.rs`, in the test of F0 |
 
-What ran is in the hand-in, and not here, until it has. **Limits:** the note and the mark are files of the app, so a phone that loses its power in the instant after the
+**What ran, on 2 January 2027.** The tests of the table: passed, headless. Fifteen faults put into this part are each found. Both hosts
+call it at the place that `runner_contract_tests.rs` reads in the source. In the iOS host it has not run: *not executed*.
+
+On the emulator (Android 16), in the package `dcd4d1ca9c7cb80d…` from `1d874573`, with the repaired transfers and shares in it:
+
+| Run | Checks | State |
+|---|---|---|
+| All sixteen parts | 96 | 94 passed. 2 in the new part `owed` were printed as failed and are *inconclusive* by themselves: one was read from the notification shade, which was still open over the app; the other asked two things at once |
+| The part `owed` again, with the script corrected and the same package | 14 | passed |
+
+`owed` signs Mia out from a typed answer with the app closed. The order that her screen had named is still there then, and noted. The next
+start has nobody signed in, the order is gone and no note is left. What Ben looks at afterwards stays over the starts that follow. These runs
+count for that package, and not for a head with other Rust in it. That a stopped run and the next one meet on a phone, as in finding 1 of the
+fifth reading, was not brought about there: *not executed*.
+
+**Limits:** the note and the mark are files of the app, so a phone that loses its power in the instant after the
 note is taken away can find it again. What a sign-out could tell its caller is not in the mark. In a browser there is no sign-out without a
 screen.
 
