@@ -1,4 +1,4 @@
-//! The embedded 150-entry plugin catalog (`catalog.toml`), its hand-written TOML-subset
+//! The embedded 151-entry plugin catalog (`catalog.toml`), its hand-written TOML-subset
 //! parser, and search.
 
 use std::fmt;
@@ -96,11 +96,13 @@ pub enum Category {
     Hardware,
     /// Ads, consent and attestation.
     Compliance,
+    /// Controls of a design system, drawn by its own library.
+    Ui,
 }
 
 impl Category {
     /// Every category, in catalog order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Payments,
         Self::Auth,
         Self::Backend,
@@ -113,6 +115,7 @@ impl Category {
         Self::Growth,
         Self::Hardware,
         Self::Compliance,
+        Self::Ui,
     ];
 
     /// The catalog spelling, such as `"payments"`.
@@ -130,6 +133,7 @@ impl Category {
             Self::Growth => "growth",
             Self::Hardware => "hardware",
             Self::Compliance => "compliance",
+            Self::Ui => "ui",
         }
     }
 }
@@ -717,7 +721,7 @@ impl Run {
 }
 
 /// Written by hand in `plugins/` of Scion, with a native half: `scion plugin add` takes them from there and generates nothing.
-const WITH_SCION: [&str; 4] = ["storekit2", "play-billing", "revenuecat", "fcm"];
+const WITH_SCION: [&str; 5] = ["storekit2", "play-billing", "revenuecat", "fcm", "material-expressive"];
 
 /// What the catalogue says of an entry beyond its other fields: each is a line of `catalog.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

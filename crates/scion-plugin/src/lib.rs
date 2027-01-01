@@ -1,4 +1,4 @@
-//! Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a
+//! Curated 151-entry plugin catalog, the deterministic generator that turns a catalog entry into a
 //! `scion-plugin-<slug>` crate, and the small runtime those generated crates link against.
 //!
 //! - **Tier A** plugins are pure Rust: a [`rest::RestClient`] over `scion_platform::http::Api`.

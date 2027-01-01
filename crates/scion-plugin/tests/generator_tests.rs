@@ -1,4 +1,4 @@
-//! Generates every catalog plugin, compiles all 150, and runs the `MockPlugin` round trips of a
+//! Generates every catalog plugin, compiles all 151, and runs the `MockPlugin` round trips of a
 //! representative set from each tier.
 
 use std::fs;

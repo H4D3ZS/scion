@@ -14,7 +14,7 @@ scion doctor                                   # verify Xcode CLI tools / Androi
 scion new my-shop --with-skills                # Safe-Rust app + .mcp.json + 7 agent skills + AGENTS.md
 cd my-shop
 scion new feature orders                       # another feature crate, with a screen, a test and a tab
-scion plugin add revenuecat paymongo posthog   # from the 150-plugin catalog; wires Cargo.toml + scion.toml
+scion plugin add revenuecat paymongo posthog   # from the 151-plugin catalog; wires Cargo.toml + scion.toml
 scion dev --platform ios                       # shared-cache incremental build → simulator, no DerivedData
 scion dev --platform ios --device mac          # the same app in a window on this Mac, without a Simulator
 scion go                                       # preview on a phone that has the Scion Go app: scan the QR
@@ -85,11 +85,11 @@ The Rust side stays this cheap because standard widgets are real OS views compos
 | Hot UI updates | Debug builds and dev hosts only: signed `.wasm` in a `wasmi` sandbox. [Release builds hold no interpreter](docs/IOS_DEPLOY.md#release-binary-policy-scion016) | CodePush / EAS Update (JS) | Shorebird (native patch) | Store release |
 | On-device AI | Not yet. `scion-ai` streams from an OpenAI-compatible server; its Apple and llama.cpp engines report `Unsupported` | Native module bridge | Platform channel | Native |
 | Agent-driven QA | `scion mcp` + `scion verify` deterministic `VirtualClock` | Manual / Detox | Manual / integration_test | Manual / XCTest |
-| Plugins | 150-entry catalog, Tier A/B/C generator, `MockPlugin` doubles | npm ecosystem | pub.dev | Hand-written |
+| Plugins | 151-entry catalog, Tier A/B/C generator, `MockPlugin` doubles | npm ecosystem | pub.dev | Hand-written |
 
-## 150-plugin catalog
+## 151-plugin catalog
 
-`scion plugin search | info | add` draws from a registry (`crates/scion-plugin/catalog.toml`) across 12 categories: payments, auth, backend/sync, push & messaging, analytics & flags, maps, camera/media/AR, on-device AI, realtime voice/video, deep linking & growth, device hardware, and ads/consent/attestation.
+`scion plugin search | info | add` draws from a registry (`crates/scion-plugin/catalog.toml`) across 13 categories: payments, auth, backend/sync, push & messaging, analytics & flags, maps, camera/media/AR, on-device AI, realtime voice/video, deep linking & growth, device hardware, ads/consent/attestation, and UI controls.
 
 | Tier | What it is | Binary overhead |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ The Rust side stays this cheap because standard widgets are real OS views compos
 
 Every entry carries the `Info.plist` usage descriptions, entitlements, Android permissions, Maven deps, and `SecureStorage` env keys it needs, and generates a deterministic `MockPlugin` so the whole app runs under `scion verify` with zero vendor keys.
 
-**Where the catalogue stands.** Of the 150 entries, 0 are verified, which takes a phone or the real service: none has been on a phone yet. 6 ran for every phone they are for: `device-power`, `calendar`, `pdf-kit`, `image-editor`, `vision-ocr` and `apple-mapkit`. 2 ran for iOS only: `text-to-speech` and `contacts`. Where that was, a Mac, the iOS Simulator or the Android emulator, is in `scion plugin info`. 50 are partial: HTTP clients and native halves that are written and of which not every call has run, and secure storage. 78 are missing their native half: the contract is there and nobody has written the adapter. 0 are defective: the entry itself would be wrong. 14 are delegated: the framework has them as `sdk::*`, and `scion plugin add` refuses them. 0 are unsupported: no build could make them. Every build compiles the Swift, Java and Kotlin of an app's plugins; until an adapter is written its plugin is *blocked*, and the bridge says so per method.
+**Where the catalogue stands.** Of the 151 entries, 0 are verified, which takes a phone or the real service: none has been on a phone yet. 6 ran for every phone they are for: `device-power`, `calendar`, `pdf-kit`, `image-editor`, `vision-ocr` and `apple-mapkit`. 2 ran for iOS only: `text-to-speech` and `contacts`. Where that was, a Mac, the iOS Simulator or the Android emulator, is in `scion plugin info`. 51 are partial: HTTP clients and native halves that are written and of which not every call has run, and secure storage. 78 are missing their native half: the contract is there and nobody has written the adapter. 0 are defective: the entry itself would be wrong. 14 are delegated: the framework has them as `sdk::*`, and `scion plugin add` refuses them. 0 are unsupported: no build could make them. Every build compiles the Swift, Java and Kotlin of an app's plugins; until an adapter is written its plugin is *blocked*, and the bridge says so per method.
 
 ```bash
 scion plugin search payments --tier a --json
@@ -136,7 +136,7 @@ Apps built on Scion follow an inward-only Clean Architecture (`domain-*` → `ap
 | `crates/scion-platform` | `SecureStorage`, `storage::kv()`/`open_db`, and the `sdk::*` modules (biometrics, location, camera with QR, photos, share, …) with iOS and Android backends. Its older capability traits and `http::Api` are interfaces only: use `sdk::*` or `scion::net`, or bring your own implementation. |
 | `crates/scion-net` | HTTP with typed errors, retries and cancellation, server-sent events, WebSocket. |
 | `crates/scion-ai` | `LlmEngine` and `AiEffect::stream_chat` for a model on a server, `HybridRouterEngine` (fallback between engines), `ModelManager` (verified model files), `DeviceMemoryGuard`. No on-device model can answer yet. |
-| `crates/scion-plugin` | 150-plugin catalog, Tier A/B/C crate generator, `PluginClient`/REST runtime. |
+| `crates/scion-plugin` | 151-plugin catalog, Tier A/B/C crate generator, `PluginClient`/REST runtime. |
 | `crates/scion-ota` / `scion-wasm-abi` / `scion-web` | Signed `wasmi` hotfixes with `OtaLimits`, binary ABI codec, browser preview. Patches run in debug builds and development hosts only. |
 | `crates/scion-ios` / `scion-android` | Quarantined FFI mounters (`objc2-ui-kit`; packed-array JNI + zero-Gradle runner). |
 | `crates/scion-ui` | Public facade: `use scion_ui::prelude::*;`. |

@@ -70,7 +70,25 @@ pub struct Expressive {
     accent: u32,
 }
 
+/// [`Expressive`] by the name that every plugin of the catalogue has.
+pub type MaterialExpressivePlugin = Expressive;
+
 impl Expressive {
+    /// The controls in Material's own colours, or why there are none here.
+    ///
+    /// # Errors
+    /// Where the app has no native half: on iOS, on the web and in a test.
+    ///
+    /// ```
+    /// use scion_plugin_material_expressive::MaterialExpressivePlugin;
+    /// assert!(MaterialExpressivePlugin::linked().is_err(), "a computer has no Android controls");
+    /// ```
+    pub fn linked() -> Result<Self, NativeFailure> {
+        let material = Self::new(0);
+        material.support().adapter()?;
+        Ok(material)
+    }
+
     /// Controls whose palette is made of `accent` (`0xRRGGBBAA`) from Android 12 on, and is Material's own before. 0 is
     /// Material's own everywhere.
     #[must_use]

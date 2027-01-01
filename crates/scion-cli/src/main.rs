@@ -348,7 +348,7 @@ COMMANDS:
     sdk <status|verify|pin|import-ios|ios-status> [--dir <path>] [--json]
                                         Inspect/verify scion.lock runner checksums or import an external iPhoneOS.sdk
     plugin search [query] [--category <cat>] [--tier a|b|c] [--json]
-                                        Search the 150-plugin catalog
+                                        Search the 151-plugin catalog
     plugin info <slug>                  Show a plugin's permissions, secrets and Rust quickstart
     plugin add <slug>... [--dir <app>] [--force]
                                         Install plugins into Cargo.toml and scion.toml

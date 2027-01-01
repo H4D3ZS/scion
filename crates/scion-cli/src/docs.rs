@@ -97,7 +97,7 @@ fn topic_one_liner(topic: &str) -> &'static str {
         "ui-craft" => "anti-slop native screens: tokens, spacing, 4-state screens, 120-200 FPS motion (SCION009/011)",
         "ddd" => "Clean Architecture / DDD: pure domain, i64 money, newtypes, closed enums (SCION010/012)",
         "ship" => "pre-release audit: check/verify/identity, Redacted+SecureStorage, OTA, privacy, alignment",
-        "plugins" => "150-plugin catalog: `scion plugin search/info/add`, Tier A/B/C rules",
+        "plugins" => "151-plugin catalog: `scion plugin search/info/add`, Tier A/B/C rules",
         _ => "",
     }
 }
@@ -804,7 +804,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion ota publish --stage <post-dev|production> --version <v> [--package <name> | --wasm <file>] [--push]` — sign a `.wasm` patch onto the stage's OTA channel without Xcode or Gradle
 - `scion open ios [--package <name>] [--no-open]` — generate `.scion/ios/App.xcodeproj` from `scion.toml` and open it in Xcode
 - `scion sdk <status|verify|pin|import-ios|ios-status>` — inspect/pin/validate `scion.lock` SHA-256 digests or register another `iPhoneOS.sdk` for `scion phonycode` on a Mac (*blocked* on any other computer)
-- `scion plugin <search|info|add>` — search and install the 150-plugin catalog (see `scion docs --llms --topic plugins`)
+- `scion plugin <search|info|add>` — search and install the 151-plugin catalog (see `scion docs --llms --topic plugins`)
 - `scion skills install [path] [--target claude|codex|agents|all]` — install the official migration skills (see below) as `SKILL.md` files into `.claude/`, `.codex/`, and/or `.agents/`
 - `scion cache status [--json]` — disk usage of `~/.scion/cache/{target,wasm-target,plugins}`, `~/.scion/sdk`, and stale local `target/` folders
 - `scion cache prune [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]` — LRU-evict build artifacts, always keeping the most recent build (unless `--all`) and skipping directories a build is using

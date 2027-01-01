@@ -1,4 +1,4 @@
-# Project Scion curated plugin catalog: 150 entries, embedded in `scion-plugin` at compile time.
+# Project Scion curated plugin catalog: 151 entries, embedded in `scion-plugin` at compile time.
 #
 # Tiers
 #   A  pure Rust over `scion_platform::http::Api`
@@ -4090,5 +4090,30 @@ pub fn quickstart() -> Result<(), PluginError> {
     let result = plugin.is_supported(&json!({ "environment": "production" }))?;
     println!("{result}");
     Ok(())
+}
+'''
+
+[[plugin]]
+slug = "material-expressive"
+name = "Material 3 Expressive"
+category = "ui"
+tier = "C"
+summary = "Google's Material 3 Expressive segmented buttons, switch, slider, tabs, progress and choice sheet"
+platforms = ["android"]
+note = "Written, and it comes with Scion: `Expressive` in `plugins/material-expressive` mounts each control and binds it to a signal. It has not run on a device. An app on iOS shows its own control where this one answers `Err`. The library brings androidx. A sheet that holds views of Scion's is not in it."
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["com.google.android.material:material:1.14.0"]
+env_secrets = []
+operations = ["segmented view", "switch view", "slider view", "tabs view", "progress view", "loading view", "changes stream main view:int -> value:float", "choose call main deadline=none title:text labels:text[] look:json -> index:int"]
+quickstart_snippet = '''
+use scion_plugin_material_expressive::{MaterialExpressivePlugin, NativeFailure};
+
+/// In a screen: `Expressive::new(accent).segmented(cx, "Size", &["S", "M", "L"], size)?`.
+pub fn quickstart() -> Result<bool, NativeFailure> {
+    let plugin = MaterialExpressivePlugin::linked()?;
+    Ok(plugin.support().gaps().is_empty())
 }
 '''

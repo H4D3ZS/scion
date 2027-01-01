@@ -450,7 +450,7 @@ fn add_completes_a_partial_registration_without_duplicating_tables() {
 #[test]
 fn search_filters_by_query_category_and_tier() {
     let all = stdout(&["plugin", "search"]);
-    assert!(all.contains("150 plugin(s)"), "{all}");
+    assert!(all.contains("151 plugin(s)"), "{all}");
     // The line below the table is counted from it.
     let rows = |standing: &str| all.lines().filter(|line| line.split_whitespace().nth(2) == Some(standing)).count();
     for standing in ["ran", "ran-ios", "partial", "missing", "delegated"] {

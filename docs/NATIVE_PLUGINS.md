@@ -11,7 +11,7 @@ A method that one side lacks is *unsupported* from then on, and is never called.
 ```sh
 scion plugin new greeter             # your own, with a method that works on both phones and a test
 scion plugin new pay --methods "charge call main cents:int -> receipt:text; status stream -> state:text"
-scion plugin search battery          # the catalogue: 150 entries
+scion plugin search battery          # the catalogue: 151 entries
 scion plugin add device-power        # one of them
 ```
 
@@ -103,7 +103,7 @@ stops it with file and line, and so does a missing tool, by name.
 ## Material 3 Expressive
 
 `plugins/material-expressive` has Google's own controls for Android: a connected group of buttons, a switch, a slider, tabs, a wave of progress,
-a loading shape and a sheet of choices. Name it in `scion.toml` and `Cargo.toml`, run `scion plugin lock` once, and call `Expressive::new(accent)`.
+a loading shape and a sheet of choices. `scion plugin add material-expressive` names it in the app. Run `scion plugin lock` once, and call `Expressive::new(accent)`.
 Each function answers `Err` where there is no such control, so that the app shows its own there. It brings androidx and Gradle with it, and an
 app without it has neither. It has been compiled, and has not run on a device.
 

@@ -1,4 +1,4 @@
-//! Invariants of the embedded 150-entry plugin catalog.
+//! Invariants of the embedded 151-entry plugin catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +18,7 @@ fn slugs(entries: &[&PluginEntry]) -> Vec<String> {
 }
 
 #[test]
-fn catalog_holds_150_unique_slugs_in_the_agreed_categories_and_tiers() {
+fn catalog_holds_151_unique_slugs_in_the_agreed_categories_and_tiers() {
     // (category, "slug:tier ...") as the catalog was specified, but for four that are a vendor's SDK and were
     // listed as if the operating system had them: revenuecat, adapty, qonversion and onesignal are tier C.
     let expected = [
@@ -34,6 +34,7 @@ fn catalog_holds_150_unique_slugs_in_the_agreed_categories_and_tiers() {
         ("growth", "universal-links:B branch:C appsflyer:C adjust:C singular:C rating-prompt:B app-update:B share-sheet:B"),
         ("hardware", "biometrics:B secure-storage:B ble:B nfc:B healthkit:B health-connect:C contacts:B calendar:B file-picker:B haptics:B network-info:B device-power:B background-tasks:B home-widgets:B"),
         ("compliance", "admob:C applovin-max:C unity-levelplay:C app-tracking:B gdpr-consent:C device-attestation:B"),
+        ("ui", "material-expressive:C"),
     ];
     let mut actual: BTreeMap<String, String> = BTreeMap::new();
     for e in catalog().entries() {
@@ -48,8 +49,8 @@ fn catalog_holds_150_unique_slugs_in_the_agreed_categories_and_tiers() {
         }
     }
     assert_eq!(actual, wanted);
-    assert_eq!(catalog().entries().len(), 150);
-    assert_eq!(actual.len(), 150);
+    assert_eq!(catalog().entries().len(), 151);
+    assert_eq!(actual.len(), 151);
 }
 
 #[test]
@@ -319,8 +320,8 @@ fn corrected_entries_stay_corrected() {
 #[test]
 fn search_filters_and_ranks() {
     let catalog = catalog();
-    assert_eq!(catalog.search("").len(), 150);
-    assert_eq!(catalog.search("   ").len(), 150);
+    assert_eq!(catalog.search("").len(), 151);
+    assert_eq!(catalog.search("   ").len(), 151);
     assert!(catalog.search("no-such-plugin-anywhere").is_empty());
 
     // An exact slug outranks other mentions of the word.
@@ -345,10 +346,10 @@ fn search_filters_and_ranks() {
         .into_iter()
         .map(|c| catalog.by_category(c).len())
         .sum();
-    assert_eq!(total, 150);
+    assert_eq!(total, 151);
     let counts = [PluginTier::TierA, PluginTier::TierB, PluginTier::TierC]
         .map(|tier| catalog.by_tier(tier).len());
-    assert_eq!(counts, [39, 55, 56]);
+    assert_eq!(counts, [39, 55, 57]);
     assert!(catalog.get("paymongo").is_some());
     assert!(catalog.get("PayMongo").is_none());
 }
@@ -365,9 +366,9 @@ fn every_entry_has_a_standing() {
             *defects.entry(defect.key()).or_default() += 1;
         }
     }
-    let expected = [("delegated", 14), ("missing", 78), ("partial", 50), ("ran", 6), ("ran-ios", 2)];
+    let expected = [("delegated", 14), ("missing", 78), ("partial", 51), ("ran", 6), ("ran-ios", 2)];
     assert_eq!(counts, BTreeMap::from(expected));
-    assert_eq!(counts.values().sum::<usize>(), 150);
+    assert_eq!(counts.values().sum::<usize>(), 151);
     assert_eq!(defects, BTreeMap::new(), "the 24 entries that were wrong are corrected");
 
     // What the framework has is named, and is there.
@@ -546,5 +547,5 @@ fn the_readme_gives_the_standing_of_the_catalogue_as_it_is() {
             assert_eq!(named, are, "the names that the README has for `{key}`");
         }
     }
-    assert!(line.contains("Of the 150 entries") && line.contains("until an adapter is written its plugin is *blocked*"), "{line}");
+    assert!(line.contains("Of the 151 entries") && line.contains("until an adapter is written its plugin is *blocked*"), "{line}");
 }
