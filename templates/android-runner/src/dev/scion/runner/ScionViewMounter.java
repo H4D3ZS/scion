@@ -1359,6 +1359,11 @@ public final class ScionViewMounter {
             // After layout lands this frame's frames, so anchors measure their final positions.
             rootContainer.post(this::fitAnchors);
         }
+        if (rootContainer.isInLayout()) {
+            // The first frame is built while the window is laid out, and Android forgets what asks for a layout then. A
+            // page that does not move stayed empty until something else asked.
+            rootContainer.post(rootContainer::requestLayout);
+        }
         activity.syncBackCallback();
         if (!rootContainer.isAttachedToWindow()) {
             rootContainer.post(activity::syncBackCallback);

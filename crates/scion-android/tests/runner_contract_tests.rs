@@ -1656,3 +1656,13 @@ fn a_sign_out_ends_the_sounds_without_an_activity() {
     assert!(all.contains("jni_str!(\"endAll\"), jni_sig!(\"()Z\")") && !all.contains("with_host") && !all.contains("tell_host"));
     assert!(section(&sdk, "impl AndroidAudio {", "\n}\n").contains("dev/scion/runner/ScionSounds"));
 }
+
+/// An app whose first page stands still opened empty: its frame came while Android laid out the window, and was never laid out
+/// itself. Seen on an emulator, with and without this. This reads the source, so that it stays.
+#[test]
+fn a_frame_that_comes_during_a_layout_asks_for_another() {
+    let mounter = java("ScionViewMounter");
+    let end = section(&mounter, "default:\n                    throw new IllegalStateException(\"Unknown Scion opcode: \" + op);", "\n    }\n");
+    let asks = section(end, "if (rootContainer.isInLayout()) {", "}");
+    assert!(asks.contains("rootContainer.post(rootContainer::requestLayout);"), "{asks}");
+}
