@@ -1700,8 +1700,9 @@ impl Runtime {
 
         // 1. Mount any newly created nodes in top-down tree order (parents before children).
         let mount_order = self.collect_unmounted_in_tree_order();
+        let mut next_places = NodeMap::default();
         for id in mount_order {
-            self.emit_mount_ops(id, &mut ops);
+            self.emit_mount_ops(id, &mut ops, &mut next_places);
         }
         ops.extend(focus_ops);
 
@@ -1746,7 +1747,7 @@ impl Runtime {
             }
             if std::mem::take(&mut self.children_added) {
                 for id in self.collect_unmounted_in_tree_order() {
-                    self.emit_mount_ops(id, &mut ops);
+                    self.emit_mount_ops(id, &mut ops, &mut next_places);
                 }
             }
         }
@@ -2006,7 +2007,9 @@ impl Runtime {
         }
     }
 
-    fn emit_mount_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>) {
+    /// `next_places` says for a parent which of its children is mounted next, if they come in their order as they nearly
+    /// always do. To look each one up among its siblings would be to walk all of them for each.
+    fn emit_mount_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>, next_places: &mut NodeMap<usize>) {
         let Some(node) = self.nodes.get(id).cloned() else {
             return;
         };
@@ -2027,11 +2030,9 @@ impl Runtime {
 
         if let Some(parent_id) = node.parent
             && let Some(parent_node) = self.nodes.get(parent_id) {
-                let index = parent_node
-                    .children
-                    .iter()
-                    .position(|&c| c == id)
-                    .unwrap_or(0);
+                let next = next_places.entry(parent_id).or_default();
+                let index = place_among(&parent_node.children, id, *next);
+                *next = index + 1;
                 ops.push(MutationOp::AttachChild {
                     parent: parent_id,
                     child: id,
@@ -2670,6 +2671,14 @@ impl Runtime {
         self.next_handler_id += 1;
         self.next_handler_id
     }
+}
+
+/// Where `id` is among `children`: at `next`, or somewhere else.
+fn place_among(children: &[NodeId], id: NodeId, next: usize) -> usize {
+    if children.get(next) == Some(&id) {
+        return next;
+    }
+    children.iter().position(|child| *child == id).unwrap_or(0)
 }
 
 type FrameLoop = Box<dyn FnMut(u64) -> bool>;
@@ -4773,3 +4782,19 @@ impl<'a> NodeBuilder<'a> {
 /// ```
 #[cfg(doctest)]
 struct BuildersNoHostActsOn;
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_child_is_found_where_it_is_expected_and_where_it_is_not() {
+        let mut nodes = SlotMap::<NodeId, ()>::with_key();
+        let all: Vec<NodeId> = (0..4).map(|_| nodes.insert(())).collect();
+        for (next, id) in all.iter().enumerate() {
+            assert_eq!(place_among(&all, *id, next), next);
+            assert_eq!(place_among(&all, *id, 3 - next), next, "the one that was expected is another");
+            assert_eq!(place_among(&all, *id, 9), next, "past the end");
+        }
+    }
+}

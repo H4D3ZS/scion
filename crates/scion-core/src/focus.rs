@@ -2,7 +2,7 @@
 //! tab/next traversal order of focusable inputs, plus pure keyboard-avoidance geometry helpers
 //! consumed by `scion-layout` and `scion verify`.
 
-use crate::id::NodeId;
+use crate::id::{NodeId, NodeMap};
 
 /// Small breathing margin (in logical points) kept between a focused field's bottom edge and the
 /// top of the software keyboard when computing scroll avoidance.
@@ -16,6 +16,8 @@ pub const KEYBOARD_AVOIDANCE_MARGIN: f32 = 12.0;
 pub struct FocusManager {
     focused: Option<NodeId>,
     order: Vec<NodeId>,
+    /// The nodes of `order`, so that a form of ten thousand fields does not walk all of them for each.
+    known: NodeMap<()>,
 }
 
 impl FocusManager {
@@ -39,11 +41,12 @@ impl FocusManager {
     /// Clears the traversal order (called at the start of each build pass before re-registering).
     pub fn clear_order(&mut self) {
         self.order.clear();
+        self.known.clear();
     }
 
     /// Appends `node` to the focus traversal order if not already present.
     pub fn register(&mut self, node: NodeId) {
-        if !self.order.contains(&node) {
+        if self.known.insert(node, ()).is_none() {
             self.order.push(node);
         }
     }
@@ -52,6 +55,7 @@ impl FocusManager {
     /// already has one.
     pub(crate) fn adopt(&mut self, old: &Self) {
         self.order.clone_from(&old.order);
+        self.known.clone_from(&old.known);
         self.focused = self.focused.or(old.focused);
     }
 
@@ -86,7 +90,9 @@ impl FocusManager {
 
     /// Drops `node` from the traversal order and clears focus if it was focused.
     pub fn remove(&mut self, node: NodeId) {
-        self.order.retain(|n| *n != node);
+        if self.known.remove(&node).is_some() {
+            self.order.retain(|n| *n != node);
+        }
         if self.focused == Some(node) {
             self.focused = None;
         }
@@ -110,4 +116,30 @@ pub fn keyboard_avoidance_offset(
     let keyboard_top = viewport_height - keyboard_height;
     let required_clear = field_bottom + margin;
     (required_clear - keyboard_top).max(0.0)
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn a_field_is_in_the_order_once_and_not_after_it_is_removed() {
+        let mut nodes = slotmap::SlotMap::<NodeId, ()>::with_key();
+        let [a, b, c] = [nodes.insert(()), nodes.insert(()), nodes.insert(())];
+        let mut focus = FocusManager::new();
+        [a, b, a, c, b].into_iter().for_each(|node| focus.register(node));
+        assert_eq!(focus.order(), [a, b, c]);
+        focus.remove(b);
+        focus.remove(b);
+        assert_eq!(focus.order(), [a, c]);
+        focus.register(b);
+        assert_eq!(focus.order(), [a, c, b]);
+        let mut next = FocusManager::new();
+        next.adopt(&focus);
+        next.register(a);
+        assert_eq!(next.order(), [a, c, b], "it knows what it has taken over");
+        next.clear_order();
+        next.register(a);
+        assert_eq!(next.order(), [a]);
+    }
 }

@@ -447,8 +447,9 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
         if let Some(slot) = store.slots.get_mut(id) {
             (slot.place, slot.made_at) = (place, made_at);
         }
-        // A second row. The first may have been given what another row held in another process.
-        if scope.is_repeated(line) {
+        // A second row. The first may have been given what another row held in another process. Once is enough: from here on
+        // `keep` gives nothing to a row of this line, and to ask again for each row would be to walk all rows for each.
+        if scope.is_second(line) {
             let is_given = |row: &SignalId| store.slots.get(*row).is_some_and(|slot| slot.line == line && slot.given == Given::Saved);
             if let Some(first) = scope.hook_signals().into_iter().find(is_given) {
                 store.does_not_fit(first, &scope, "makes several signals now");

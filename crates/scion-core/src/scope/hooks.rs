@@ -107,6 +107,11 @@ impl Scope {
         self.0.hooks.borrow().lines.get(&line).is_some_and(|times| *times > 1)
     }
 
+    /// Whether the signal that `line` has just made is its second.
+    pub(crate) fn is_second(&self, line: u64) -> bool {
+        self.0.hooks.borrow().lines.get(&line) == Some(&2)
+    }
+
     pub(crate) fn made_store(&self, line: u64, id: StoreId) {
         let mut hooks = self.0.hooks.borrow_mut();
         hooks.stores.push((line, id));
@@ -264,4 +269,22 @@ pub(crate) struct ChangedLine {
     pub(crate) now: u32,
     pub(crate) is_store: bool,
     pub(crate) signals: Vec<SignalId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A loop over ten thousand rows asks for the second one whether the first was given something, and for no other.
+    #[test]
+    fn a_line_that_makes_many_rows_is_looked_through_once() {
+        let scope = Scope::default();
+        let asked = (0..10_000).filter(|_| {
+            scope.made_signal(7, SignalId::default());
+            scope.is_second(7)
+        });
+        assert_eq!(asked.count(), 1);
+        scope.made_signal(8, SignalId::default());
+        assert!(!scope.is_second(8) && scope.is_repeated(7) && !scope.is_repeated(8));
+    }
 }
