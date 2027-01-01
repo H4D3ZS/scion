@@ -183,8 +183,14 @@ fn the_app_reaches_this_computer_and_no_other_until_the_developer_says_so() {
     // An address that belongs to nobody, so that nothing is sent to anybody when this fails.
     let (reached, why) = connect(held, "192.0.2.1/443");
     assert!(!reached && why.contains("Operation not permitted"), "{why}");
-    let (reached, said) = connect(held, &format!("127.0.0.1/{port}"));
-    assert!(reached && said.starts_with("kept in ") && said.contains("reach"), "{said}");
+    for this in ["127.0.0.1", "localhost"] {
+        let (reached, said) = connect(held, &format!("{this}/{port}"));
+        assert!(reached && said.starts_with("kept in ") && said.contains("reach"), "{this}: {said}");
+    }
+    // Nor does a name get out. With the look-up free it is found, and then the connection is refused in other words. A Mac without a
+    // network finds no name either way, and there this line proves nothing.
+    let (reached, why) = connect(held, "example.com/80");
+    assert!(!reached && why.contains("nodename nor servname provided"), "{why}");
 
 }
 

@@ -16,10 +16,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ### `scion mcp` drives your own app (`scion-cli`)
 - **An agent taps the real app now, so look at this if yours can order, pay or delete.** `open_app`, `tap_node`, `type_text` and the others
-  drove the hello-lippie demo. They build and run the app at `--root`. On a Mac it is held while they do: its **connections** reach this
-  computer and no other, and `--allow-network` lets them out. **A reading of the branch found one thing that still leaves the machine:
-  the lookup of a name.** The connection that would follow it is held, so nothing is fetched, but a name the app asks for is seen outside.
-  An app whose hostnames are themselves private should not be driven this way until that is closed. **On Linux and Windows nothing holds them**: point the app at a test server, or start
+  drove the hello-lippie demo. They build and run the app at `--root`. On a Mac it is held while they do: it reaches this
+  computer and no other and looks up no name, and `--allow-network` lets its requests out. What it has another program do, such as a page
+  in the browser, is not held. **On Linux and Windows nothing holds them**: point the app at a test server, or start
   the server with `--read-only`, which runs nothing. `network` in the first answer says which it is.
 - `scion verify` and `native_picture` tap nothing and are not held: what a screen requests as it opens goes out, as before.
 - `scion verify --gate` runs the tests of the app, `scion check` and `scion verify`, and gives one short answer. **Two things about

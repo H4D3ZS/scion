@@ -331,7 +331,12 @@ impl McpServer {
 /// What macOS runs a program with fewer rights with.
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 /// No connection and no packet to another computer, whatever library asks for it. A server on this one is reached.
-const ONLY_THIS_COMPUTER: &str = r#"(version 1)(allow default)(deny network-outbound (remote ip))(allow network-outbound (remote ip "localhost:*"))"#;
+///
+/// Two programs of the system go out for others, so the app may not ask them: the one that looks names up, which shows a name to
+/// whoever runs the name server, and the one that goes on with transfers after an app has ended.
+const ONLY_THIS_COMPUTER: &str = r#"(version 1)(allow default)(deny network-outbound (remote ip))(allow network-outbound (remote ip "localhost:*"))
+(deny network-outbound (literal "/private/var/run/mDNSResponder"))
+(deny mach-lookup (global-name "com.apple.dnssd.service") (global-name "com.apple.mDNSResponder") (global-name "com.apple.nsurlsessiond"))"#;
 
 /// How far the requests of the user's app go while an agent drives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
