@@ -310,7 +310,7 @@ public final class Harness {
     public static void main(String[] args) throws Exception {
         // A wait that nobody ends is a failure, and not a test that runs for ever.
         Thread end = new Thread(() -> {
-            try { Thread.sleep(150_000); } catch (InterruptedException e) { return; }
+            try { Thread.sleep(300_000); } catch (InterruptedException e) { return; }
             for (Map.Entry<Thread, StackTraceElement[]> one : Thread.getAllStackTraces().entrySet()) if (one.getKey().getName().equals("main")) System.err.println("it hangs at " + Arrays.toString(one.getValue()));
             System.exit(1);
         });

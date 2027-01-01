@@ -39,10 +39,19 @@ import java.util.HashMap;
 /** The files of other apps, by their address. */
 public class ContentResolver {
     public static final String SCHEME_CONTENT = "content";
-    public static final HashMap<String, InputStream> FILES = new HashMap<>();
+    /** Read by the threads of the shares while the harness puts more in. */
+    public static final java.util.concurrent.ConcurrentHashMap<String, InputStream> FILES = new java.util.concurrent.ConcurrentHashMap<>();
     public static String name;
+    /** An app that takes its time to open a file. */
+    public static volatile java.util.concurrent.CountDownLatch opening;
+    public static volatile boolean isOpening;
     public InputStream openInputStream(Uri uri) throws FileNotFoundException {
         InputStream file = FILES.get(uri.toString());
+        java.util.concurrent.CountDownLatch waits = opening;
+        if (waits != null) {
+            isOpening = true;
+            try { waits.await(); } catch (InterruptedException e) { throw new FileNotFoundException(); }
+        }
         if (file == null) throw new FileNotFoundException(uri.toString());
         return file;
     }
@@ -212,6 +221,11 @@ public final class Harness {
         });
         return uri;
     }
+    private static Uri stream(String name, InputStream from) {
+        Uri uri = Uri.parse("content://com.other.files/" + name);
+        ContentResolver.FILES.put(uri.toString(), from);
+        return uri;
+    }
     private static void empty() {
         for (File item : INBOX.listFiles()) { for (File part : item.listFiles()) part.delete(); item.delete(); }
         HEARD.clear();
@@ -230,8 +244,10 @@ public final class Harness {
     private static String kept(Intent intent) throws Exception {
         check("taken", ScionShared.receive(new Context(), intent));
         same("told", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
-        File folder = INBOX.listFiles()[0];
-        check("whole", !folder.getName().startsWith("."));
+        // Beside one that is still on its way, if there is one.
+        File[] whole = INBOX.listFiles((folder, name) -> !name.startsWith("."));
+        check("whole", whole.length == 1);
+        File folder = whole[0];
         StringBuilder out = new StringBuilder(new String(Files.readAllBytes(new File(folder, "item.json").toPath()), "UTF-8"));
         String[] names = folder.list();
         Arrays.sort(names);
@@ -251,7 +267,7 @@ public final class Harness {
     public static void main(String[] args) throws Exception {
         // A wait that nobody ends is a failure, and not a test that runs for ever.
         Thread end = new Thread(() -> {
-            try { Thread.sleep(150_000); } catch (InterruptedException e) { return; }
+            try { Thread.sleep(300_000); } catch (InterruptedException e) { return; }
             for (Map.Entry<Thread, StackTraceElement[]> one : Thread.getAllStackTraces().entrySet()) if (one.getKey().getName().equals("main")) System.err.println("it hangs at " + Arrays.toString(one.getValue()));
             System.exit(1);
         });
@@ -336,12 +352,192 @@ public final class Harness {
         ScionShared.patienceMs = 0;
         check("a place", ScionShared.receive(app, share("in time")));
         same("it arrives", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+        same("the half of the one that lost it is gone, and its thread still waits", 8, INBOX.list().length);
         ScionShared.patienceMs = 60_000;
         never.countDown();
         rest();
         same("the one that lost its place comes too late, and the seven do not", 7, HEARD.size());
         same("and it leaves nothing", 8, INBOX.list().length);
         empty();
+        // One that loses its place while the other app is still opening the file. It opens too late, and is closed all the same.
+        CountDownLatch opens = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        ContentResolver.opening = opens;
+        check("begun", ScionShared.receive(app, share(null, stream("late", new InputStream() {
+            @Override public int read() { return -1; }
+            @Override public void close() { closed.countDown(); }
+        }))));
+        rest(1);
+        while (!ContentResolver.isOpening) Thread.sleep(5);
+        ContentResolver.opening = null;
+        CountDownLatch others = new CountDownLatch(1);
+        for (int i = 0; i < 7; i++) check("begun", ScionShared.receive(app, share(null, silent("other" + i, others))));
+        ScionShared.patienceMs = 0;
+        check("a place", ScionShared.receive(app, share("in its place")));
+        ScionShared.patienceMs = 60_000;
+        opens.countDown();
+        check("what opens too late is closed", closed.await(LONG, TimeUnit.SECONDS));
+        others.countDown();
+        rest();
+        empty();
+
+        // Nearly all of the room is taken by one that then gives nothing more, or a byte now and then. After the time in which it
+        // would lose its place it loses the room too, and the photos after it arrive.
+        for (boolean drips : new boolean[] {false, true}) {
+            ScionShared.mostBytes = 100_000;
+            ScionShared.patienceMs = 60_000;
+            CountDownLatch brought = new CountDownLatch(1), letsGo = new CountDownLatch(1);
+            check("begun", ScionShared.receive(app, share(null, stream("holds" + drips, new InputStream() {
+                private int left = 90_000;
+                @Override public int read() throws IOException {
+                    if (left > 0) { left--; return 'x'; }
+                    brought.countDown();
+                    try { if (letsGo.await(drips ? 10 : 60_000, TimeUnit.MILLISECONDS)) return -1; } catch (InterruptedException e) { throw new IOException(e); }
+                    return 'x';
+                }
+                @Override public int read(byte[] to, int at, int length) throws IOException {
+                    if (left == 0) { int one = read(); if (one < 0) return -1; to[at] = 'x'; return 1; }
+                    int n = Math.min(left, length); left -= n; return n;
+                }
+            }))));
+            check("nearly all of it", brought.await(LONG, TimeUnit.SECONDS));
+            same("what fits arrives beside it", "{\"files\":[\"0-a.png\"]} 0-a.png=x", kept(share(null, foreign("x"))));
+            check("begun", ScionShared.receive(app, share(null, foreign("y".repeat(30_000)))));
+            rest(1);
+            check("before that it keeps what it has", HEARD.isEmpty());
+            ScionShared.patienceMs = 400;
+            Thread.sleep(500);
+            for (int i = 0; i < 20; i++) {
+                check("begun", ScionShared.receive(app, share(null, foreign("y".repeat(30_000)))));
+                same("photo " + i + " arrives, drips " + drips, "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+                for (File item : INBOX.listFiles()) if (!item.getName().startsWith(".")) { for (File part : item.listFiles()) part.delete(); item.delete(); }
+            }
+            letsGo.countDown();
+            rest();
+            same("and the one that held the room leaves nothing", 0, INBOX.list().length);
+            ScionShared.patienceMs = 60_000;
+            empty();
+        }
+        // Two that fit alone and not together: one of them has to go, and not both.
+        ScionShared.mostBytes = 100_000;
+        CyclicBarrier half = new CyclicBarrier(2);
+        for (int i = 0; i < 2; i++) {
+            check("begun", ScionShared.receive(app, share(null, stream("half" + i, new InputStream() {
+                private int given;
+                @Override public int read() { return -1; }
+                @Override public int read(byte[] to, int at, int length) throws IOException {
+                    if (given == 40_000) try { half.await(LONG, TimeUnit.SECONDS); } catch (Exception e) { throw new IOException(e); }
+                    if (given == 80_000) return -1;
+                    int n = Math.min(length, (given < 40_000 ? 40_000 : 80_000) - given); given += n; return n;
+                }
+            }))));
+        }
+        same("one of the two", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+        rest();
+        check("and one alone", HEARD.isEmpty() && INBOX.list().length == 1);
+        empty();
+
+        // One that waits in a read that only its own end ends. Its thread is let go when it is given up.
+        ScionShared.mostBytes = 1 << 20;
+        CountDownLatch stuck = new CountDownLatch(8);
+        List<CountDownLatch> overs = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            CountDownLatch over = new CountDownLatch(1);
+            overs.add(over);
+            check("begun", ScionShared.receive(app, share(null, stream("stuck" + i, new InputStream() {
+                private boolean given;
+                @Override public int read() { return -1; }
+                @Override public int read(byte[] to, int at, int length) throws IOException {
+                    if (!given) { given = true; return 100; }
+                    stuck.countDown();
+                    try { over.await(); } catch (InterruptedException e) { throw new IOException(e); }
+                    throw new IOException("closed");
+                }
+                @Override public void close() { over.countDown(); }
+            }))));
+        }
+        check("all wait", stuck.await(LONG, TimeUnit.SECONDS));
+        same("eight halves", 8, INBOX.list().length);
+        ScionShared.patienceMs = 0;
+        check("a place", ScionShared.receive(app, share("after the stuck one")));
+        ScionShared.patienceMs = 60_000;
+        same("it arrives", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+        rest(7);
+        for (CountDownLatch over : overs) over.countDown();
+        rest();
+        empty();
+
+        // All eight are silent, and one more comes. The first of them has been so for the longest, and it is the one that goes.
+        LinkedBlockingQueue<Integer> gone = new LinkedBlockingQueue<>();
+        CountDownLatch go = new CountDownLatch(1);
+        for (int i = 0; i < 8; i++) {
+            int which = i;
+            check("begun", ScionShared.receive(app, share(null, stream("turn" + i, new InputStream() {
+                @Override public int read() throws IOException {
+                    try { go.await(); } catch (InterruptedException e) { throw new IOException(e); }
+                    return -1;
+                }
+                @Override public void close() { gone.add(which); }
+            }))));
+            while (INBOX.list().length <= i) Thread.sleep(2);
+            Thread.sleep(5);
+        }
+        Thread.sleep(50);
+        ScionShared.patienceMs = 0;
+        check("a place", ScionShared.receive(app, share("the ninth")));
+        ScionShared.patienceMs = 60_000;
+        same("the one that was silent for the longest time", 0, gone.poll(LONG, TimeUnit.SECONDS));
+        go.countDown();
+        rest();
+        empty();
+
+        // Apps that do not even come back from opening. Each loses its place to the next, and keeps its thread: there is an end to them.
+        CountDownLatch never2 = new CountDownLatch(1);
+        ContentResolver.opening = never2;
+        ScionShared.patienceMs = 0;
+        int begun = 0;
+        for (int i = 0; i < 40; i++) if (ScionShared.receive(app, share(null, foreign("x")))) begun++;
+        same("so many threads and no more", 32, begun);
+        same("and all of them are still there", 32, ScionShared.onTheirWay());
+        ContentResolver.opening = null;
+        ScionShared.patienceMs = 60_000;
+        never2.countDown();
+        rest();
+        empty();
+
+        // One that brings enough all the time keeps what it has, however long it takes: here three times as long as a silent one may.
+        ScionShared.mostBytes = 1_500_000;
+        ScionShared.patienceMs = 400;
+        CountDownLatch moves = new CountDownLatch(10);
+        check("begun", ScionShared.receive(app, share("the steady one", stream("steady", new InputStream() {
+            private int turn;
+            @Override public int read() { return -1; }
+            @Override public int read(byte[] to, int at, int length) throws IOException {
+                if (turn == 20 * 8) return -1;
+                if (turn++ % 8 == 0) { moves.countDown(); try { Thread.sleep(60); } catch (InterruptedException e) { throw new IOException(e); } }
+                return length;
+            }
+        }))));
+        check("it is on its way for a while", moves.await(LONG, TimeUnit.SECONDS));
+        check("begun", ScionShared.receive(app, share("too large beside it", foreign("z".repeat(1_400_000)))));
+        same("one arrives", "received", HEARD.poll(LONG, TimeUnit.SECONDS));
+        rest();
+        check("and it is the steady one", HEARD.isEmpty() && new String(Files.readAllBytes(new File(INBOX.listFiles()[0], "item.json").toPath()), "UTF-8").contains("the steady one"));
+        ScionShared.patienceMs = 60_000;
+        empty();
+
+        // Forty-nine wait, and two come at once: both saw that there was a place, and there is one.
+        for (int i = 0; i < ScionShared.MOST_KEPT - 1; i++) { check("begun", ScionShared.receive(app, share("t" + i))); rest(); }
+        HEARD.clear();
+        CountDownLatch both = new CountDownLatch(1);
+        for (int i = 0; i < 2; i++) check("begun", ScionShared.receive(app, share(null, silent("both" + i, both))));
+        while (INBOX.list().length < ScionShared.MOST_KEPT + 1) Thread.sleep(5);
+        both.countDown();
+        rest();
+        same("fifty and not one more", ScionShared.MOST_KEPT, INBOX.list().length);
+        same("one of the two", 1, HEARD.size());
+        empty();
+
         // A process that ended in the middle left half a film. It takes no room from anybody.
         ScionShared.mostBytes = 100_000;
         File dead = new File(INBOX, ".dead");

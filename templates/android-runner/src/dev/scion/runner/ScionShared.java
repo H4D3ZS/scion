@@ -43,17 +43,28 @@ final class ScionShared {
     private static final int MOST_AT_ONCE = 8;
     /** And how many threads may be held up by apps that give nothing and do not let go either. */
     private static final int MOST_THREADS = 32;
-    /** After this time without a byte, one loses its place to another that needs it. */
+    /**
+     * Who brings less than {@link #PACE} in this time loses place and room to another that needs them. One byte now and then is
+     * no progress: an app could hold both with it for ever.
+     */
     static long patienceMs = 60_000;
+    private static final int PACE = 64 * 1024;
 
     /** One that is on its way into the inbox. All of it belongs to the lock of this class. */
     private static final class Coming {
         /** Of its folder, and with a dot before it until it is whole: the app may look at any moment. */
         final String name = UUID.randomUUID().toString();
         long bytes;
+        /** When it last had brought as much as it has to, and what it has brought since. */
         long moved = System.nanoTime();
+        long since;
         boolean isGivenUp;
         InputStream from;
+        File fresh;
+
+        boolean isSilent() {
+            return System.nanoTime() - moved >= patienceMs * 1_000_000L;
+        }
     }
 
     /** Each has a thread, also one that was given up: the other app may still hold it. */
@@ -123,47 +134,69 @@ final class ScionShared {
     /** A place for one more, or {@code null}. */
     private static synchronized Coming place() {
         int open = 0;
-        Coming silent = null;
         for (Coming one : COMING) {
-            if (!one.isGivenUp) {
-                open++;
-                if (silent == null || one.moved < silent.moved) {
-                    silent = one;
-                }
-            }
+            open += one.isGivenUp ? 0 : 1;
         }
         if (COMING.size() >= MOST_THREADS) {
             return null;
         }
         if (open >= MOST_AT_ONCE) {
-            if (System.nanoTime() - silent.moved < patienceMs * 1_000_000L) {
+            Coming silent = slowest(null);
+            if (silent == null || !silent.isSilent()) {
                 return null;
             }
-            silent.isGivenUp = true;
-            Log.e("Scion", "what was shared is lost: the other app gives nothing");
-            InputStream from = silent.from;
-            if (from != null) {
-                // Ends the read that it waits in, and may wait itself.
-                ScionStart.apart("scion-share-stop", () -> {
-                    try {
-                        from.close();
-                    } catch (IOException e) {
-                        Log.w("Scion", "a share: " + e);
-                    }
-                });
-            }
+            giveUp(silent);
         }
         Coming coming = new Coming();
         COMING.add(coming);
         return coming;
     }
 
+    /** The one beside {@code other} that has brought nothing for the longest time. */
+    private static Coming slowest(Coming other) {
+        Coming slowest = null;
+        for (Coming one : COMING) {
+            if (one != other && !one.isGivenUp && (slowest == null || one.moved < slowest.moved)) {
+                slowest = one;
+            }
+        }
+        return slowest;
+    }
+
+    /** Its place and its room are free at once. Its thread ends when the other app lets go of it. */
+    private static void giveUp(Coming silent) {
+        silent.isGivenUp = true;
+        makeRoom(silent);
+        Log.e("Scion", "what was shared is lost: the other app gives nothing");
+        InputStream from = silent.from;
+        if (from != null) {
+            // Ends the read that it waits in, and may wait itself.
+            ScionStart.apart("scion-share-stop", () -> close(from));
+        }
+    }
+
+    /** What it has brought goes in the same moment in which it is no longer counted, or the phone would have less room than is said. */
+    private static void makeRoom(Coming one) {
+        if (one.fresh != null) {
+            delete(one.fresh);
+        }
+        one.bytes = 0;
+    }
+
+    private static void close(InputStream from) {
+        try {
+            from.close();
+        } catch (IOException e) {
+            Log.w("Scion", "a share: " + e);
+        }
+    }
+
     private static synchronized void gone(Coming coming) {
         COMING.remove(coming);
     }
 
-    /** Holds what is there against the limits, and takes away what a process left that ended in the middle. */
-    private static synchronized void measure(File inbox, Coming coming) throws IOException {
+    /** Counts what is there, and takes away what a process left that ended in the middle. */
+    private static int measure(File inbox) {
         int items = 0;
         whole = 0;
         File[] there = inbox.listFiles();
@@ -180,13 +213,25 @@ final class ScionShared {
                 whole += part.length();
             }
         }
-        if (items >= MOST_KEPT) {
-            throw new IOException(items + " things wait for the app, which has taken none away");
-        }
+        most = Math.min(mostBytes, whole + coming() + inbox.getUsableSpace() / 2);
+        return items;
+    }
+
+    private static synchronized void begins(File inbox, Coming coming) throws IOException {
         if (!inbox.isDirectory() && !inbox.mkdirs()) {
             throw new IOException("no room for it");
         }
-        most = Math.min(mostBytes, whole + coming() + inbox.getUsableSpace() / 2);
+        mayBeOneMore(measure(inbox));
+        coming.fresh = new File(inbox, "." + coming.name);
+        if (!coming.fresh.mkdir()) {
+            throw new IOException("no room for it");
+        }
+    }
+
+    private static void mayBeOneMore(int items) throws IOException {
+        if (items >= MOST_KEPT) {
+            throw new IOException(items + " things wait for the app, which has taken none away");
+        }
     }
 
     private static boolean isComing(String name) {
@@ -206,30 +251,48 @@ final class ScionShared {
         return bytes;
     }
 
+    /** Opening took time, and the place may be gone: then nobody else would close it. */
     private static synchronized void opened(Coming coming, InputStream from) throws IOException {
+        if (coming.isGivenUp) {
+            if (from != null) {
+                ScionStart.apart("scion-share-stop", () -> close(from));
+            }
+            throw new IOException("it came too late");
+        }
         coming.from = from;
-        came(coming, 0);
     }
 
-    private static synchronized void came(Coming coming, int bytes) throws IOException {
-        coming.bytes += bytes;
-        coming.moved = System.nanoTime();
+    /** {@code bytes} came, and are counted if there is room. One that is silent has to make some; if that is not enough, this one ends. */
+    private static synchronized void came(File inbox, Coming coming, int bytes) throws IOException {
+        coming.since += bytes;
+        if (coming.since >= PACE) {
+            coming.since = 0;
+            coming.moved = System.nanoTime();
+        }
+        if (!coming.isGivenUp && whole + coming() + bytes > most) {
+            measure(inbox);
+            for (Coming other; whole + coming() + bytes > most && (other = slowest(coming)) != null && other.isSilent(); ) {
+                giveUp(other);
+            }
+            if (whole + coming() + bytes > most) {
+                // At once, and not when its thread ends: another may need it in the same moment.
+                makeRoom(coming);
+                throw new IOException("more than there is room for");
+            }
+        }
         if (coming.isGivenUp) {
             throw new IOException("it came too late");
         }
-        if (whole + coming() > most) {
-            throw new IOException("more than there is room for");
-        }
+        coming.bytes += bytes;
     }
 
-    /** The app can see it from here on. The limit again: others became whole since it was measured. */
-    private static synchronized void isWhole(File inbox, Coming coming, File fresh) throws IOException {
-        came(coming, 0);
-        String[] there = inbox.list((folder, name) -> !name.startsWith("."));
-        if (there != null && there.length >= MOST_KEPT) {
-            throw new IOException(there.length + " things wait for the app, which has taken none away");
+    /** The app can see it from here on. The number again: others became whole since it began. */
+    private static synchronized void isWhole(File inbox, Coming coming) throws IOException {
+        if (coming.isGivenUp) {
+            throw new IOException("it came too late");
         }
-        if (!fresh.renameTo(new File(inbox, coming.name))) {
+        mayBeOneMore(measure(inbox));
+        if (!coming.fresh.renameTo(new File(inbox, coming.name))) {
             throw new IOException("no room for it");
         }
         whole += coming.bytes;
@@ -262,11 +325,8 @@ final class ScionShared {
     /** Copies it. The other app decides how long that takes, so nobody waits for it: the lock is only held to count. */
     private static void keep(Context context, Coming coming, String text, List<Uri> files) throws IOException, JSONException {
         File inbox = new File(folder(context), "received");
-        measure(inbox, coming);
-        File fresh = new File(inbox, "." + coming.name);
-        if (!fresh.mkdir()) {
-            throw new IOException("no room for it");
-        }
+        begins(inbox, coming);
+        File fresh = coming.fresh;
         boolean isWhole = false;
         try {
             JSONArray names = new JSONArray();
@@ -274,7 +334,7 @@ final class ScionShared {
                 String copy = i + "-" + nameOf(context, files.get(i));
                 InputStream from = context.getContentResolver().openInputStream(files.get(i));
                 opened(coming, from);
-                ScionPicks.copy(from == null ? null : counted(coming, from), new File(fresh, copy));
+                ScionPicks.copy(from == null ? null : counted(inbox, coming, from), new File(fresh, copy));
                 names.put(copy);
             }
             boolean isAddress = text.trim().matches("https?://\\S+");
@@ -286,7 +346,7 @@ final class ScionShared {
                 out.write(item.toString().getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
-            isWhole(inbox, coming, fresh);
+            isWhole(inbox, coming);
             isWhole = true;
         } finally {
             if (!isWhole) {
@@ -295,12 +355,12 @@ final class ScionShared {
         }
     }
 
-    private static InputStream counted(Coming coming, InputStream from) {
+    private static InputStream counted(File inbox, Coming coming, InputStream from) {
         return new FilterInputStream(from) {
             @Override
             public int read(byte[] buffer, int at, int length) throws IOException {
                 int read = super.read(buffer, at, length);
-                came(coming, Math.max(0, read));
+                came(inbox, coming, Math.max(0, read));
                 return read;
             }
         };
