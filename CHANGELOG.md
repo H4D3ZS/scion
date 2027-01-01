@@ -58,9 +58,10 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - A field that masks its text, or asks for a password or a code, is left out, though not yet in every case (the note in `docs/STATE.md`);
   `.private()` marks another one. The boxes for a passcode
   no longer show their digits in DevTools and `scion mcp`.
-- What somebody typed is no longer lost at the switch to dark because of a component beside it: a code block whose "Copy" was tapped, a
-  section of a diff that was closed, a figure that had rolled, or a page with a large title that was scrolled. It happened when there was one
-  more or one fewer of them than before, as in a chat with a new answer.
+- What somebody typed is no longer lost because of a component beside it when the app is built again: for a larger text size, in the dark, on
+  a new day or in another region. The component was a code block whose "Copy" was tapped, a section of a diff that was closed, a figure that
+  had rolled, or a page with a large title that was scrolled. It happened when there was one more or one fewer of them than before, as in a
+  chat with a new answer. A calendar, a time picker or a rule for numbers is enough for an app to be built again at midnight.
 - An app no longer ends when it is built again over a value that nobody had changed and its builder, or an effect in it, calls `update()` on
   that value. It was a panic with a message about `with()`, which had nothing to do with it. It needs a value that is restored or bound to a
   control. `scion-finance`, open at midnight with nothing changed since it was opened, did it. `set()` was never affected.

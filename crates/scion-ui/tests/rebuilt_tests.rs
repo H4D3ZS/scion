@@ -1,9 +1,10 @@
-//! The app is built again in the same process, for the dark or another text size, and by then a component makes another number
+//! The app is built again in the same process, for the dark, another text size, a new day or another region, and by then a component makes another number
 //! of signals than before: a list has other rows in its window after the phone was turned, or there is one component more. What
 //! a component keeps for itself is no reason to take away what somebody typed beside it.
 
 use std::collections::BTreeSet;
 
+use scion_core::region::{CalendarDate, Region, region, set_region, set_today};
 use scion_core::{EventKind, EventPayload, WidgetKind};
 use scion_ui::gestures::ReorderableList;
 use scion_ui::prelude::*;
@@ -15,6 +16,30 @@ const ITEMS: usize = 900;
 fn dark(rt: &mut Runtime) -> Runtime {
     rt.set_viewport(Viewport { dark_mode: !rt.viewport().dark_mode, ..rt.viewport() });
     assert!(rt.needs_restyle());
+    rt.successor()
+}
+
+/// What has the app built again with nobody asking for it in the app.
+#[derive(Clone, Copy, Debug)]
+enum Door { Dark, TextSize, Midnight, Region }
+
+const EVENING: CalendarDate = CalendarDate { year: 2026, month: 12, day: 31 };
+
+/// Before the app is built: it is the evening, in a neutral region, and the app shows a date or an amount somewhere.
+fn in_the_evening() {
+    set_today(Some(EVENING));
+    set_region(Region::default());
+    _ = region();
+}
+
+fn through(door: Door, rt: &mut Runtime) -> Runtime {
+    match door {
+        Door::Dark => return dark(rt),
+        Door::TextSize => rt.set_viewport(Viewport { font_scale: 2.0, ..rt.viewport() }),
+        Door::Midnight => set_today(Some(EVENING.add_days(1))),
+        Door::Region => set_region(Region { decimal: ',', grouping: Some('.'), ..Region::default() }),
+    }
+    assert!(rt.needs_restyle(), "{door:?}");
     rt.successor()
 }
 
@@ -132,7 +157,7 @@ const COMPONENTS: [(&str, Build); 11] = [
     }),
 ];
 
-/// A component is there once. It is used, and then the phone goes dark and there are two of it: the page has loaded more.
+/// A component is there once. It is used, and then the app is built again and there are two of it: the page has loaded more.
 #[test]
 fn one_component_more_leaves_what_was_typed() {
     let app = |rt: &mut Runtime, build: Build, times: usize| {
@@ -152,7 +177,8 @@ fn one_component_more_leaves_what_was_typed() {
     };
     let mut lost = Vec::new();
     for (name, build) in COMPONENTS {
-        for (before, after) in [(1, 2), (2, 1)] {
+        for (door, before, after) in [Door::Dark, Door::TextSize, Door::Midnight, Door::Region].into_iter().flat_map(|door| [(door, 1, 2), (door, 2, 1)]) {
+            in_the_evening();
             let mut rt = Runtime::new();
             app(&mut rt, build, before).set("dear Ada".into());
             // Everything in it that can be used, is: tapped, and scrolled.
@@ -166,10 +192,10 @@ fn one_component_more_leaves_what_was_typed() {
                 rt.dispatch_event(handler, EventPayload::Scroll { x: 400.0, y: 800.0 });
                 rt.flush_mutations();
             }
-            let mut rt = dark(&mut rt);
+            let mut rt = through(door, &mut rt);
             let note = app(&mut rt, build, after);
             if note.get_untracked() != "dear Ada" {
-                lost.push(format!("{name}, {before} before and {after} after"));
+                lost.push(format!("{name}, {door:?}, {before} before and {after} after"));
             }
             assert!(rt.nodes().any(|(_, node)| node.kind == WidgetKind::TextInput));
         }
