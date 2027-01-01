@@ -67,13 +67,17 @@ impl Route for Screen {
         vec![
             RouteFixture::new(Self::Home),
             RouteFixture::new(Self::Order(42)).deep_link("notifications://orders/42"),
-            RouteFixture::new(Self::SignIn),
+            RouteFixture::new(Self::SignIn).signed_out(),
         ]
     }
 }
 
+/// Nobody, until somebody has signed in. And nobody when it cannot be read: an error is not a yes.
 fn signed_in() -> bool {
-    kv().get(SIGNED_IN).ok().flatten().unwrap_or(true)
+    kv().get(SIGNED_IN).unwrap_or_else(|why| {
+        println!("[notifications] whether somebody is signed in cannot be read: {why}");
+        None
+    }) == Some(true)
 }
 
 /// The one place where somebody is signed in, by the name that the server has for them and writes into its pushes. The
@@ -83,11 +87,18 @@ fn enter(name: &str) {
         // Their sign-in had run out, and somebody else has the phone now.
         leave();
     }
-    let _ = kv().set(SIGNED_IN, &true);
     match push::signed_in(name) {
         Ok(None) => {}
-        Ok(Some(left)) => heard::note(format!("a sign-out was forgotten: {left:?}")),
-        Err(why) => heard::note(format!("signed in: {}", why.message())),
+        Ok(Some(before)) => {
+            for left in before.left {
+                heard::note(format!("still there: {}: {}", left.what, left.why.message()));
+            }
+        }
+        // Somebody else's pushes would come, so nobody is let in.
+        Err(why) => return heard::note(format!("not signed in: {}", why.message())),
+    }
+    if let Err(why) = kv().set(SIGNED_IN, &true) {
+        heard::note(format!("not signed in: {why}"));
     }
 }
 
@@ -104,7 +115,9 @@ fn whose() -> String {
 fn leave() {
     // First what is the app's own.
     heard::clear();
-    let _ = kv().set(SIGNED_IN, &false);
+    if let Err(why) = kv().set(SIGNED_IN, &false) {
+        heard::note(format!("still there: who is signed in: {why}"));
+    }
     for left in signed_out().left {
         heard::note(format!("still there: {}: {}", left.what, left.why.message()));
     }
@@ -146,8 +159,10 @@ pub fn on_launch() {
         heard::note(format!("declared: {}", why.message()));
     }
     // Every start counts, whatever the system started the app for. The app's files can be read here; the vault cannot yet.
-    let starts: u32 = kv().get(STARTS).ok().flatten().unwrap_or(0);
-    let _ = kv().set(STARTS, &(starts + 1));
+    match kv().get::<u32>(STARTS).and_then(|starts| kv().set(STARTS, &(starts.unwrap_or(0) + 1))) {
+        Ok(()) => {}
+        Err(why) => println!("[notifications] this start is not counted: {why}"),
+    }
     // Here the app would tell its server that this phone is no longer theirs.
     push::on_misdirected(|name| heard::note(format!("dropped a push for {name}")));
     forgets("Live Activities", end_activities);

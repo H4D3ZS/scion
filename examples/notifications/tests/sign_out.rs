@@ -175,14 +175,7 @@ fn mia_leaves_and_ben_comes(folder: &Path) {
     settle(&mut rt);
 
     // Nobody is named before somebody has signed in.
-    assert_eq!(push::person(), None);
-    tap(&mut rt, "sign_out");
-    assert!(take_rebuild_request());
-    let mut fresh = rt.successor();
-    build_app(&mut fresh);
-    drop(rt);
-    let mut rt = fresh;
-    settle(&mut rt);
+    assert_eq!((push::person(), screen(&rt)), (None, Screen::SignIn));
     tap(&mut rt, "mia");
     assert_eq!((push::person().as_deref(), screen(&rt)), (Some("mia"), Screen::Home));
 

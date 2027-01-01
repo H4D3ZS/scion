@@ -31,7 +31,11 @@ pub fn note(line: impl Into<String>) {
     println!("[notifications] {line}");
     {
         let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut lines = all();
+        // What cannot be read may still be there, and a list with this line alone would take its place.
+        let mut lines = match read() {
+            Ok(lines) => lines,
+            Err(e) => return println!("[notifications] the last line was not kept: {e}"),
+        };
         lines.push(line);
         let extra = lines.len().saturating_sub(KEPT);
         lines.drain(..extra);
@@ -42,10 +46,14 @@ pub fn note(line: impl Into<String>) {
     tell();
 }
 
-/// Every line, the oldest first.
+fn read() -> Result<Vec<String>, scion::storage::StorageError> {
+    Ok(kv().get(KEY)?.unwrap_or_default())
+}
+
+/// Every line, the oldest first. What cannot be read is said, and is not the same as nothing.
 #[must_use]
 pub fn all() -> Vec<String> {
-    kv().get(KEY).ok().flatten().unwrap_or_default()
+    read().unwrap_or_else(|e| vec![format!("what was heard cannot be read: {e}")])
 }
 
 /// Forgets them.
