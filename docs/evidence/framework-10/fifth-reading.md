@@ -133,3 +133,93 @@ Shown by reading.
 
 Provenance: every finding above is from the code alone, or from the code and a probe of it. `check/launch.rs` has comments that name what
 earlier readers of that rule found; no finding here is about it.
+
+## Phase 2: the claims
+
+Begun at 23:37:35, after phase 1 was committed. Only what this range adds to `CHANGELOG.md`, `AGENTS.md` and the pages of
+`docs/evidence/framework-10/` was taken.
+
+### Claims that the code does not keep
+
+| Claim | Where | What is so |
+|---|---|---|
+| "What did not run is 'not executed' in its answer and never 'passed'" | `intelligence.md`, part 2 | **failed**, by reading: a degraded check is `passed` (finding 3) |
+| `--gate` "runs the tests, `scion check` and `scion verify`", and is one command for three | `intelligence.md`, `CHANGELOG.md`, the guide | The guide's own command is `scion check --strict`, and the default one runs (finding 3). So the 40 saved commands are counted against a check that does less |
+| "An answer from an older build says that it is stale"; "After an edit it builds again" | `intelligence.md`, `AGENTS.md` | **failed**, by reading, for an edit outside `--root` (finding 4) |
+| "A `POST` is sent once, a transfer has an end" | `CHANGELOG.md` | Not twice: passed on a JVM. But one that never left can end unsent, as "may have arrived" (finding 2) |
+| Transfers are corrected, "passed, JVM"; "Two must not write one file" | `push-background-extensions.md`, points 5 and 6; the comment in the code | **failed** on a JVM for a run that outlives the wait (finding 1). The record has neither 1 nor 2 |
+| F2, a share that stalled kept its room: "corrected; passed, JVM" | `push-background-extensions.md` | The count is corrected. The room on the disk is not free while the reader hangs (finding 6) |
+| The requests of the app reach "this computer and no other" | `CHANGELOG.md`, `AGENTS.md`, `intelligence.md` | Connections: **passed** on this Mac. Names are still asked for outside (finding 9). That `native_picture` and `scion verify` are not held is said in the changelog and the guide. `AGENTS.md` and the server's own `network` text leave it out |
+| "An app is packaged as itself" | the heading in `CHANGELOG.md` | True of the commands it lists. The default `scion dev` is not among them, and the changelog does not say so. `intelligence.md` does: "Open, the same cause". So finding 5 was known, and is one in the changelog alone |
+| "Each module of the system finds the others in an app that was started without a screen" | `CHANGELOG.md` | True of the modules. Not of plugins on Android (finding 8) |
+
+### Claims that were checked and hold
+
+| Claim | How | State |
+|---|---|---|
+| The runner is rebuilt over the Java that landed with it, and the same sources give the same digests in another folder | built again in a copy, compared byte for byte | passed |
+| 46 listed members, and Cargo sees 63 | `Cargo.toml`, `cargo metadata` | passed |
+| The table of the twenty tasks: 257,256 → 247,320 bytes, 81 → 80, 135 → 94, 2 → 0 | the rows add up to the totals | passed, as arithmetic; the counting itself was not repeated |
+| Twelve held-out tasks | `heldout.json` | passed |
+| "Nothing" is made only of `-25300` | `crates/scion-ios/src/secure_storage.rs:15` and its use | passed, by reading |
+| At most 64 notifications wait, on both systems | `ScionNotifications.java`, `notification.rs:570` | passed, by reading |
+| No bare thread in the runner | all three `new Thread(` have a guard | passed, by reading |
+| A sign-out stops what `carry_on` runs, and names it until its thread has ended | its test was run | passed, headless |
+| `signed_in` in `on_launch` never takes the place of the name that is kept, and nothing of the next person is lost | `whose_phone_tests`, over real process starts, and the unit tests of `scion-platform` were run | passed, headless |
+| `secure-storage` is not called missing | `declare_tests` was run | passed, headless |
+| A share that hangs holds up nobody; a download that is nearly there is not given up; an upload whose file is gone ends at once | the repository's two JVM harnesses were run | passed, JVM |
+| `loadNativeLibrary` takes a context, and every caller and guide here says so | searched | passed |
+| `scion ship` and `scion build --release` refuse an app that is described elsewhere, and say what to give | reading | passed, by reading; not run |
+| `mcp_drives_a_scaffolded_app_to_a_verified_change` exists and does what is said of it | reading | It is `#[ignore]`, so no ordinary run has it. The page does not say that |
+
+### Claims that could not be checked
+
+| Claim | State | Why, and what would settle it |
+|---|---|---|
+| 86 checks on an emulator, 0 failed | not executed here | No emulator. **By the page's own rule it does not count for `f322c6c7`**: it is for its runner "and with these Rust sources, and for no other". The Java is the same as at `44c9c091`; `crates/scion-ui` and `crates/scion-plugin`, which are in the package, are not. `44c9c091` is also not in this line, so a reader of the published branch cannot look at it. One run on the head settles it |
+| Times of the deep sleep, of the freeze, and the given-again answer | not executed | the same |
+| The section `storage` of `scripts/android-plugins.sh` | not executed | the page says so too |
+| 504, 189, 501, 175 and 778 tests passed; the faults that were put back | not executed | They need the toolchain built. The machine had one job on the lock and 17 GiB free |
+| Going dark takes about 162 ms, 10 % slower than the commit measured | not executed | needs the same hardware and an idle machine. The entry says that its cause is being looked for |
+| One look of eleven of the example with Live Activities | not executed | needs a build for the Mac |
+| What the Keychain answers without an entitlement | not executed | the same |
+
+## What was not covered, and why
+
+- **The notifications package up to `a3fe301b`** was read before by somebody else. It was spot-checked and not read again: the Java, the transfers
+  and the sign-in by name in full, the rest of `push` in part. Findings 1, 2 and 6 are in that part. What came after `a3fe301b` was read.
+- `scripts/android-notifications.sh`: the first 200 lines and the part `transfers`. `check/launch.rs` was read and not tried with cases of our own.
+- `task_context.rs`, the benchmark's counter and its tasks: looked at, not judged. `migrate` pages, `llms.txt` and `ai/SKILL.md`: only where they
+  touch a finding. The two labs: nothing of theirs is in this range.
+- No whole suite, no lint, no build for a phone, no device of any kind.
+
+## Sources, with times
+
+All on 1 January 2027, local time.
+
+- **Before the first line of code:** an index of working notes, one line for each, was shown with the task at its start. It names earlier
+  milestones and says that purchases were "not ready to sell, three defects". It has no finding about this range. No note was opened.
+- 23:26: the brief, and the subjects of the 57 commits. Some of those name a reading ("the corrections of the fourth reading").
+- From 23:27: the code and its tests. `check/launch.rs`, `whom.rs` and `docs/NOTIFICATIONS.md` carry sentences about what earlier readers found.
+  No finding is about those.
+- About 23:33, before phase 1 was written: a search of the whole tree for two words printed **two lines of `CHANGELOG.md`** (17 and 19, on what is
+  held and what is not) and one more at 23:34 (90, on `loadNativeLibrary`). The first two kept a remark about `native_picture` out of phase 1, where it would have been a finding.
+- 23:35: `~/.scion-gate/logs/disk.tsv`, for finding 7.
+- 23:37:30: phase 1 committed.
+- 23:37:35: `CHANGELOG.md`, `register.md`, `native-adapters.md`, `catalogue-plan.md`, `intelligence.md` and `push-background-extensions.md`, the part that
+  this range changes. After that a search of the folder printed single lines of `native-adapters-review.md` and `native-adapters-review-3.md`.
+- Nothing else outside the repository was opened.
+
+## Void and failed runs
+
+- The first rebuild of the runner ended with exit 1: the copy lacked the list of digests of the SDK. **Void.** A comparison printed beside it said "same",
+  because it compared the copies with what they were copied from. The second run, with the old `classes.dex` deleted first, is the one that counts.
+- The first count over `disk.tsv` ended in an error, at a torn row. That is how finding 7 was seen.
+- No job went through the build lock, so there is no `read5-` log. What ran directly was the Java, the rebuild of the runner and the tests of
+  single crates.
+
+The probes are beside this page: `fifth-reading/run_probe.py` puts the runner's Java and the stand-ins together and starts a harness. From the
+root of the repository, with `JH` as the home of a JDK 21:
+`python3 <here>/run_probe.py transfers.txt <here>/transfers-probe.java.txt <empty folder, as a full path> ScionTransfers,ScionStart`, and
+`python3 <here>/run_probe.py shared.txt <here>/share-probe.java.txt <empty folder, as a full path> ScionShared,ScionFiles,ScionPicks,ScionStart`.
+`BASE=529b88a5` takes the Java of that commit, which has no `ScionStart`.
