@@ -24,7 +24,16 @@ if [ -n "$roots" ] && [ "$(dirname "$own")" = "$roots" ]; then  # The fork's sto
     old=$(find "$build" -mindepth 2 -maxdepth 2 -type d -mmin +"$min" | wc -l); units=$((units + old))
     find "$build" -mindepth 2 -maxdepth 2 -type d -mmin +"$min" -exec rm -rf {} +
   done
+  # Named, not just counted: whatever is deleted outside this unit is printed, so that a later build which has to
+  # compile again has a traceable reason. Without the names the line read as though other workstreams' units were
+  # being taken, which is what it was taken for on 1 January; they are not, and now the log shows it.
   find "$roots" -mindepth 1 -maxdepth 1 -type d ! -path "$own" ! -name shared-deps -mmin +"$min" \
-    \( -name 'scion-verify-harness-*' -o -name 'scion_*' -o -name 'plugin-fixture*' -o -name 'verified-app-*' -o -name 'alone-*' \) -exec rm -rf {} +
+    \( -name 'scion-verify-harness-*' -o -name 'scion_*' -o -name 'plugin-fixture*' -o -name 'verified-app-*' -o -name 'alone-*' \) \
+    -print -exec rm -rf {} +
 fi
-echo "reclaimed the incremental caches and $units build units untouched for $min min; free $before -> $(free) GiB"
+# Say whose, and do not say "its own". Counted on 1 January from the newest 120 logs: all 42 jobs that name a build
+# folder used the same one, and every worktree of the repository maps to it. So the folder is shared by every
+# workstream, and a unit deleted here may be one another workstream built and still needs. No result is at risk — a
+# unit is compiled again — but with a long queue 60 minutes can be shorter than the wait for your own next turn, and
+# then it is the waiting jobs that pay for the room.
+echo "reclaimed the incremental caches and $units build units of ${own##*/}, the folder every workstream builds in, untouched for $min min; free $before -> $(free) GiB"
