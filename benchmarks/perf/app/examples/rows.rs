@@ -1,9 +1,11 @@
 //! What a screen with many rows costs when it is built, when the app leaves the screen, and when the phone goes dark: the three
 //! moments at which every row is looked at. The time is the CPU time of the thread, and belongs to the machine it ran on.
 //!
-//!     cargo run --release --example rows [keyed|plain|shared|words|virtual] [rows...]
+//!     cargo run --release --example rows [keyed|typed|plain|shared|words|virtual] [rows...]
 //!
-//! `keyed` is one child of `cx.keyed` for each row, with a text field and its signal. `plain` has the same rows in a plain column,
+//! `keyed` is one child of `cx.keyed` for each row, with a text field and its signal. `typed` is
+//! the same with something typed into every row and not into the first 1,000, so that from about 2,000 rows there is more to save than
+//! the 200 KiB that are kept. `plain` has the same rows in a plain column,
 //! so what only `keyed` costs is the difference. `shared` is `plain` with one signal for all the fields, so what a signal for each
 //! row costs is the difference. `words` has no field and no signal, only a text for each row: what fields cost is the difference to
 //! `shared`. `virtual` is the list the guide asks for when there are many rows.
@@ -28,7 +30,7 @@ fn main() {
     if sizes.is_empty() {
         sizes = vec![500, 1_000, 2_000, 4_000, 8_000];
     }
-    let shapes = ["keyed", "plain", "shared", "words", "virtual"];
+    let shapes = ["keyed", "typed", "plain", "shared", "words", "virtual"];
     let is_any = !named.iter().any(|word| shapes.contains(&word.as_str()));
     let kind = if cfg!(debug_assertions) { "debug" } else { "release" };
     println!("{:<8} {:<8} {:>6} {:>10} {:>10} {:>10} {:>10} {:>10}  ms, median of {}", kind, "shape", "rows", "build", "mount", "leave", "dark", "show", host::TIMES);
@@ -74,7 +76,7 @@ mod host {
         let made = Rc::new(RefCell::new(Vec::new()));
         let out = Rc::clone(&made);
         rt.build(|cx| match shape {
-            "keyed" => {
+            "keyed" | "typed" => {
                 cx.scroll_view(ScrollAxis::Vertical, |cx| {
                     cx.keyed(ContainerKind::VStack, move || (0..rows).collect(), move |cx, _: &u32| {
                         let note = cx.use_state(String::new());
@@ -141,6 +143,7 @@ mod host {
     pub fn measure(kind: &str, shape: &str, rows: u32) {
         let (mut built, mut mounted, mut left, mut dark, mut shown) = (vec![], vec![], vec![], vec![], vec![]);
         let (mut bytes, mut typed, mut kept) = (0, 0, 0);
+        let most = if shape == "typed" { usize::MAX } else { 1_000 };
         for _ in 0..TIMES {
             let light = Viewport { width: 402.0, height: HEIGHT, scale_factor: 3.0, ..Viewport::default() };
             let mut rt = Runtime::with_viewport(light);
@@ -152,7 +155,7 @@ mod host {
             };
             let notes = timed(&mut built, || build(&mut rt, shape, rows));
             timed(&mut mounted, || host.frame(&mut rt));
-            for (row, note) in notes.iter().enumerate().take(1_000) {
+            for (row, note) in notes.iter().enumerate().take(most) {
                 note.set(format!("typed {row}"));
             }
             host.frame(&mut rt);
@@ -168,7 +171,7 @@ mod host {
                 host.frame(&mut next);
             });
             // A switch that lost what was typed would be quick for the wrong reason.
-            typed = notes.len().min(1_000);
+            typed = notes.len().min(most);
             kept = notes_after.iter().enumerate().filter(|(row, note)| note.get_untracked() == format!("typed {row}")).count();
         }
         println!(
