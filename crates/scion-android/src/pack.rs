@@ -1741,10 +1741,8 @@ impl FrameResolver {
             && let Some(list) = self.children_of.get_mut(&old_parent) {
                 list.retain(|&c| c != child);
             }
-        let list = self.children_of.entry(parent).or_default();
-        if !list.contains(&child) {
-            list.push(child);
-        }
+        // It is in no list now: every list has the children that say so in `parent_of`. To look for it would be to walk over all of them.
+        self.children_of.entry(parent).or_default().push(child);
         self.local_frame(child)
     }
 

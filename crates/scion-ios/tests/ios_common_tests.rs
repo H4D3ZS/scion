@@ -1,6 +1,7 @@
 use scion_core::{
     A11yRole, A11yState, A11yTree, ControlStyle, Dimension, EventKind, EventPayload, Frame, Insets,
     MutationOp, NodeId, Runtime, SpringConfig, Viewport, WidgetKind,
+    node_id_from_u64,
 };
 use scion_ios::common::{FlipTracker, IosA11yContainer, IosA11yNode, Pose, SpokenState, nudged};
 use scion_ios::{
@@ -456,4 +457,37 @@ fn bold_text_makes_every_weight_heavier() {
     for weight in (100..=900).step_by(50) {
         assert!((weight..=900).contains(&bolder(weight)) && bolder(weight) <= bolder(weight + 50));
     }
+}
+
+/// A view that is attached, moved and attached again is once among the children of its parent, whatever came before.
+#[test]
+fn a_child_is_once_among_the_children_of_its_parent() {
+    let [one, two, child, other] = [1, 2, 3, 4].map(|index| node_id_from_u64(1 << 32 | index));
+    let mut resolver = FrameResolver::new();
+    let at = |x: f32| Frame { x, y: 0.0, width: 10.0, height: 10.0 };
+    for view in [child, other] {
+        resolver.set_abs_frame(view, at(5.0));
+    }
+    let moves = |resolver: &mut FrameResolver, parent| -> Vec<NodeId> {
+        resolver.set_abs_frame(parent, at(1.0)).1.into_iter().map(|(view, _)| view).collect()
+    };
+    resolver.attach(one, child);
+    resolver.attach(one, other);
+    resolver.attach(one, child);
+    assert_eq!(moves(&mut resolver, one), [other, child], "attached twice");
+    resolver.attach(two, child);
+    assert_eq!((moves(&mut resolver, one), moves(&mut resolver, two)), (vec![other], vec![child]), "moved");
+    // The one it was in says late that it is gone.
+    resolver.detach(one, child);
+    resolver.attach(two, child);
+    assert_eq!(moves(&mut resolver, two), [child]);
+    // A parent goes, and its child is put elsewhere, and back into one of the same name.
+    resolver.remove(two);
+    resolver.attach(one, child);
+    resolver.attach(two, child);
+    assert_eq!((moves(&mut resolver, one), moves(&mut resolver, two)), (vec![other], vec![child]));
+    resolver.remove(child);
+    resolver.attach(two, child);
+    resolver.set_abs_frame(child, at(5.0));
+    assert_eq!(moves(&mut resolver, two), [child], "destroyed and made again");
 }

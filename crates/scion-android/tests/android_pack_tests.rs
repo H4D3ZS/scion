@@ -1,11 +1,12 @@
 use scion_android::{
-    AndroidFramePacker, EventQueue, PackError, PackedBatch, android_argb_to_rgba,
+    AndroidFramePacker, EventQueue, FrameResolver, PackError, PackedBatch, android_argb_to_rgba,
     flush_frame_batch, handler_id_from_i32_pair, handler_id_to_i32_pair, normalize_viewport,
     pack_raw, rgba_to_android_argb, unpack_batch,
 };
 use scion_core::{
-    A11yRole, ContentMode, Dimension, EventKind, EventPayload, ImageSource, Insets, MutationOp,
+    A11yRole, ContentMode, Dimension, EventKind, EventPayload, Frame, ImageSource, Insets, MutationOp,
     NodeId, Runtime, TransitionSpec, Viewport, WidgetKind,
+    node_id_from_u64,
 };
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 
@@ -530,4 +531,37 @@ fn a_root_that_is_not_a_screen_is_attached_to_the_activity() {
     assert!(unpack_batch(&first).expect("decodes").contains(&attach));
     let second = flush_frame_batch(&mut rt, &mut layout, &mut measurer, &mut events, &mut packer);
     assert!(!unpack_batch(&second).expect("decodes").contains(&attach), "only when it is new");
+}
+
+/// A view that is attached, moved and attached again is once among the children of its parent, whatever came before.
+#[test]
+fn a_child_is_once_among_the_children_of_its_parent() {
+    let [one, two, child, other] = [1, 2, 3, 4].map(|index| node_id_from_u64(1 << 32 | index));
+    let mut resolver = FrameResolver::new();
+    let at = |x: f32| Frame { x, y: 0.0, width: 10.0, height: 10.0 };
+    for view in [child, other] {
+        resolver.set_abs_frame(view, at(5.0));
+    }
+    let moves = |resolver: &mut FrameResolver, parent| -> Vec<NodeId> {
+        resolver.set_abs_frame(parent, at(1.0)).1.into_iter().map(|(view, _)| view).collect()
+    };
+    resolver.attach(one, child);
+    resolver.attach(one, other);
+    resolver.attach(one, child);
+    assert_eq!(moves(&mut resolver, one), [other, child], "attached twice");
+    resolver.attach(two, child);
+    assert_eq!((moves(&mut resolver, one), moves(&mut resolver, two)), (vec![other], vec![child]), "moved");
+    // The one it was in says late that it is gone.
+    resolver.detach(one, child);
+    resolver.attach(two, child);
+    assert_eq!(moves(&mut resolver, two), [child]);
+    // A parent goes, and its child is put elsewhere, and back into one of the same name.
+    resolver.remove(two);
+    resolver.attach(one, child);
+    resolver.attach(two, child);
+    assert_eq!((moves(&mut resolver, one), moves(&mut resolver, two)), (vec![other], vec![child]));
+    resolver.remove(child);
+    resolver.attach(two, child);
+    resolver.set_abs_frame(child, at(5.0));
+    assert_eq!(moves(&mut resolver, two), [child], "destroyed and made again");
 }
