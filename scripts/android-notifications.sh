@@ -314,12 +314,15 @@ owed() {
   end_process; mark; opened_with --es link notifications://orders/8; sees "Order 8"; notes | grep -q '"last_order":8'; check "the order she looked at is kept" $?
   message; answer "Reply" SignMeOut; heard "still there: the screens"; check "she is signed out with no screen, and the app hears what is left" $?
   notes | grep -q '"last_order":8' && file_of scion-sign-out-owed; check "what a screen named is still there, and it is noted" $?
-  open_app; sees "I am Ben"; r=$?; shot owed; check "the next start has nobody signed in" $r
+  # The shade is still open, and would be over the app.
+  go_home; sleep 1; open_app; sees "I am Ben"; r=$?; shot owed; check "the next start has nobody signed in" $r
   [ -z "$(notes | grep -o '"last_order":')" ]; check "and what the screen named is gone" $?
   ! file_of scion-sign-out-owed && ! file_of scion-sign-out-tried; check "no note is left" $?
   tap "I am Ben"; sees "Pushes are for ben"; check "Ben signs in" $?
-  end_process; mark; opened_with --es link notifications://orders/9; sees "Order 9"; end_process; open_app
-  notes | grep -q '"last_order":9'; r=$?; sees "Pushes are for ben" || r=1; check "the starts after that take nothing of his" $r
+  end_process; mark; opened_with --es link notifications://orders/9; sees "Order 9"; check "a start with an order, for Ben" $?
+  end_process; open_app; notes | grep -q '"last_order":9'; check "the starts after that take nothing of his" $?
+  # The system gives the app the screen back that it was left on.
+  home_screen; sees "Pushes are for ben"; r=$?; shot owed-ben; check "and he is still signed in" $r
 }
 
 # Another app knows every name, and not the secret of the install.
