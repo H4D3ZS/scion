@@ -1,8 +1,7 @@
 # How your project works: records a tool can check
 
-> **To try, not to rely on.** On 1 January 2027 an independent reader proved eight ways to make something look approved or tested here that is not, and its author
-> found a ninth on the same day. They are being corrected.
-> **Until then, do not let an approval here decide about anything real.** Where this page says *today*, it says what does not hold yet.
+> **To try, not to rely on.** On 1 January 2027 an independent reader proved eight ways to make something look approved or tested here that is not, and its author found a
+> ninth. Each is closed and has a test. **Until a third reader has said so, do not let an approval here decide about anything real.**
 
 An app needs none of this. Without `[sdlc]` in `scion.toml` there is no file, no rule and no line in the output.
 
@@ -77,14 +76,15 @@ A criterion has an `id`, a `text` and one line that shows it:
 - **`blocked = "no phone here"`** or **`unsupported = "Android has no such thing"`**. Neither is a pass, and a release does not go out with one: take the criterion out of
   the story and say why in `text`.
 
-`scion check` counts what came out in six states: passed, failed, unsupported, not executed, blocked, inconclusive. A pass is of the criterion in these words, of a
-test, and of the source as it is: the files of the project, committed or not. Change one and it is *not executed* again. On
-another computer it is *not executed* until somebody runs it there. A test that passed and failed on one source is *inconclusive*, and running it again
-does not settle that.
+`scion check` counts what came out in six states: passed, failed, unsupported, not executed, blocked, inconclusive. A pass is of the criterion in these words, of the
+one test you named, and of the source as it is: every file of the repository, with the repositories inside it and those that a manifest leads to, committed or not. Change one and it is *not
+executed* again. In a repository with several apps that is so for all of them. On another computer it is *not executed* until somebody runs it there. A test that passed and failed on one source is
+*inconclusive*, and neither running it again nor other words for the criterion settle that.
 
-*Today* a pass says less than that. Another test of the same file can count for the one you named. A package that a workspace names (`workspace = true`), a change in a submodule that is not
-committed, and text in `docs/sdlc/` that the program includes are not part of the source. Other words for a criterion make an inconclusive test pass again. `seen` beside `test` hides what
-the test did, so do not write both.
+A test name that can mean two tests is refused, and the message says how to write which: `src/cart.rs::on_paper::works`. A criterion has a `test` or a `seen`, never both. It is about the app as it is
+built, so its tests run without `--features` and without `--cfg`.
+
+Records are not a part of the source, so that writing one changes nothing. Anything else in `docs/sdlc/` is, and so are the records when the program itself speaks of them.
 
 ## Approvals
 
@@ -106,27 +106,43 @@ approving a release approves the text of each story in it and the requirement of
 - **Take it back, or a signature by mistake:** sign the opposite, `--reject --because "..."`, or approve what is right now. The last word counts. Nothing is ever deleted.
 - **Somebody comes or goes:** `approvers --add` or `--remove`, signed by somebody in the list. What they approved before stays approved.
 - **Two people sign on two branches:** nothing to do. The next entry names both. If they said different things about one text, it is *open*, and the line says who has to sign again.
-- **With two or more people** nobody's approval counts for a record that names them as `owner`, in the spelling the list has. Nothing asks for an `owner`, so this is a reminder and no lock.
-- **"Git had this signature and it is gone"** or **"this comes after ..., which is not here":** somebody deleted an entry, or a merge lost it. Bring the file back from Git,
-  `git log --full-history -- docs/sdlc/approvals` shows where it was.
+- **With two or more people** nobody's approval counts for a record that names them as `owner`. Nothing asks for an `owner`, so this is a reminder and no lock.
+- **"Git had this entry with its signature and it is gone"** or **"this comes after ..., which is not here":** somebody deleted an entry, or a merge lost it. Bring both files back from Git:
+  the message has the command that shows where they were.
 
 ## A build for a store
 
-Where releases are signed, `scion ship` builds for a store only what somebody approved: this version, this source, every story in `scope` done and every criterion passed here,
-*today* with the exceptions named under "Criteria", and also with a pass that was made with `--features`, or a flag of the compiler, that the app is not built with. A build that is not for a store says what is missing and goes on. The ordinary way is a build server that has the repository, with its whole history, and nothing else:
+Where releases are signed, `scion ship` builds for a store only what somebody approved: this version, this source, every story in `scope` done and every criterion passed here.
+A build that is not for a store says what is missing and goes on. The ordinary way is a build server that has the repository, with its whole history, and nothing else:
 
 ```sh
 # you, on a clean commit
 scion knowledge approval REL-0001        # and sign, commit, push
 # the server
+git fetch --all --tags                   # a rejection on any branch stops the release, if the server has it
 scion knowledge receipt REL-0001         # runs every test of every story in the release
 scion ship --platform ios --upload
 ```
 
 "The computer that ran the tests" and the one that ships are then the same. Writing and signing records does not change the source.
 
-*Today* look at what you sign: `scion check` can name an entry that somebody else prepared, for a source that is not the one in front of you, or one that rejects. Write the entry yourself with
-`scion knowledge approval`, on your own clean checkout, and sign that one.
+`scion check` names an entry to sign only if it approves, for the source in front of you, after all that is here. An entry that somebody else prepared for another source is not named. Look at what
+you sign all the same: nobody can make a person read it.
+
+### When a release is rejected
+
+A rejection holds against the release, whatever you change in it, until somebody approves it again. An approval holds for one text and one source. The same work under another number is another
+release: it needs its own approval, and that approval has to name the rejection. `scion knowledge approval` writes it into the text that is signed. An approval without it does not count, whoever wrote
+the entry: the rule is in the check and not in the command.
+
+A rejection stops a build only where the computer that builds has it. A clone that has not fetched the rejection ships the release. `scion ship` looks at every branch and tag that the clone has, and never
+fetches by itself. So the build server fetches all branches with their whole history first. A rejection on a branch that nobody has merged stops the release too.
+
+It does not know everything:
+
+- A rejection on a branch that the approver did not have cannot be in what they signed. If it is of this release, `scion ship` still stops. If the same
+  work was rejected there under another number, nothing names that rejection, not even as information, and it makes no difference whether this computer has fetched the branch.
+- Work is the same when it has the same source or a story in common. Put into other stories, with another source, it is not recognised.
 
 ## Who goes on with the work
 
@@ -139,10 +155,9 @@ scion ship --platform ios --upload
   where an upload needs a second person.
 - Whoever can push can block: a list of approvers from somebody who is in none, or who was taken off, lets nobody approve until its commit is taken out of the
   history. Let `scion check` run before a branch is merged.
-- *Today* whoever can push can also do more than block. When the `.sig` of a rejection is only given another file name, the rejection no longer counts and nothing is reported. In a directory whose name has other letters than English ones, behind a link or another spelling of `docs/sdlc/approvals`, after a move of the
-  project, and in a partial clone without its server, an entry that was deleted is not missed: a rejection can vanish, and a list of approvers can be replaced.
-- The last word counts on the commit that has it. An older commit of the same source has the approval and not the rejection that came after: let the build server build the main branch.
 - The very first list of approvers is believed, because nothing comes before it. Look at who is in it: `scion check` names them. A copy of the project in
-  another directory begins with a list of its own. Make the first list once, on the main branch: two first lists exclude each other.
+  another directory has to have the whole chain, or begins with a list of its own. Make the first list once, on the main branch: two first lists exclude each other.
 - It is switched off by an edit of `scion.toml`, as a build script is by an edit of the script. That is a line in a diff that somebody has to read.
-- "The source as it is" is what Git has or would take, and *today* only those packages beside it that a `path` in a `Cargo.toml` of the project itself names. A file that Git ignores is not seen.
+- "The source as it is" is what Git has or would take, what lies in the repositories beside it that a manifest or `.cargo/config.toml` leads to. A file that Git ignores is
+  not seen, nor what a program reads from elsewhere by itself, nor the settings of Cargo in your home directory.
+- A clone with only the newest commits, as many build servers make it, verifies no approval. It says so, and nothing is held up in `scion check`. Let it fetch the whole history.

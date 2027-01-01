@@ -60,15 +60,17 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
     A release has no `state`, `candidate` and `gates`. `supersedes`, `body`, `observe`, `control`, `tier` and `of` are gone, and each is refused by name.
 - A project can keep requirements, stories, sprints or phases and releases as short text files in `docs/sdlc/`, in one of six ways of working. `scion check` says where one claims
   more than there is behind it (SCION032, SCION033), and what to do next. Without `[sdlc]` there is no file, no rule and no line. The guide is `docs/PROCESS.md`.
-  **To try, not to rely on:** a second independent reading has proved eight ways to make something look approved or tested that is not, and its author found a ninth; they are being corrected, and until then nothing in it may be
-  relied on for a real approval.
+  **To try, not to rely on:** a second independent reading proved eight ways to make something look approved or tested that was not, and its author found a ninth. Each is closed and has a test. Until a
+  third reading has confirmed it, nothing in it may be relied on for a real approval.
 - `scion new --methodology <agile|scrum|kanban|hybrid|waterfall|devops>` starts an app with one story that can be finished. `scion handoff` and `scion docs --task` name the stories in progress,
   and `scion docs --write` lists all of them in `docs/sdlc/STATUS.md`.
-- Where a project has its releases signed, `scion ship` asks before a build for a store whether somebody approved that version and that source, and whether its tests passed on the computer that builds. What does not hold yet is in the guide.
+- Where a project has its releases signed, `scion ship` asks before a build for a store whether somebody approved that version and that source, and whether its tests passed on the computer that builds. A rejection on any branch the clone has stops it.
 - **Breaking**: SCION026 looks behind the packages of `app`, `state` and `ui` crates too, in a project with `infra` crates, and knows a database or a client by the category it gives itself. A
   package with a category that is wrong is let through by a line in the manifest, `[package.metadata.scion.plain]`, with the reason, and the receipt names it. Each finding of SCION026 and SCION027 ends with what to do instead.
 - A new app declares its tabs, so `scion verify` opens every one and not the first alone. The `commerce`, `social` and `dashboard` templates have no router yet: only their first tab is looked at.
-- `scion knowledge receipt` no longer takes the pass of a test for that of one with the same name in another file. In the same file it still can.
+- `scion knowledge receipt` no longer takes the pass of a test for that of another one with the same name. It asks for one test by its whole name, and a name that can mean two is refused.
+- **Breaking** for approvals made with an earlier build of 1 January 2027: the approval of a release whose work had been rejected under another number before no longer counts unless it names that
+  rejection. Signing it again needs the key of the approver. A pass is of the whole repository now, so each has to be run once more.
 
 ### What the user left is there again (`scion-core`, `scion-router`, `scion-platform`, `scion-ios`, `scion-android`)
 - After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices, open sheets and scroll

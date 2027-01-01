@@ -33,6 +33,32 @@ repository, where it counted as not lost. Both have a test.
 **Fewer lines: not met on the plain count.** It's 1,879 lines against 1,712, or 1,489 against 1,408 without comments and blank lines. It does more now: the approval command, `scion new`, the
 status page, the next step and the release gate.
 
+### The second reading, and what it changed
+
+1 January 2027, at `f8ba88b5`: not ready. 8 critical faults, 6 major and 7 minor, all proved with runs. None had a test, and of sixteen guards the reader took out ten were not missed by a test. Going through
+the same code again, the author found a ninth critical one: a rejection whose `.sig` got another file name no longer counted. One of the eight the author had seen while building and had thought
+unimportant, and had not said so.
+
+| Was | Is |
+|---|---|
+| Whether an entry is gone was asked by the texts of signatures, in the places where one would be | Every signed entry that Git ever had has to be read and to count, by its text. Below any name, after any move, in a clone that has it all |
+| The source was what looked as if it belonged to the project | The whole repository, what is inside it, and what its manifests lead to |
+| The harness was asked for a word, and its answers were searched | It is asked for one test by its whole name |
+| A prepared entry was named to the approver by its record | Only if it approves, for this source, after all that is here |
+
+Of the 55 tests, 21 failed on the code before, which is the proof that they can. All attack scripts of the reader were run again on the new program, and no critical one gets through.
+
+**Faults the author found in this round, by reading the output of the attacks and not its exit codes:** three of the new tests were wrong about their own subject. And in the new code: a program that
+speaks of `docs/sdlc` could never have a release approved, because the approval changed its source; the command to bring a lost entry back had its name in small letters; a title of two lines was refused
+and still wrote a line of its own into `STATUS.md`; the verdict on a release did not mention that the records do not hold.
+
+The run on the rebased tree found one more: a person who began two projects in one repository made the same first entry twice, and the check took the two chains for one and asked each for the
+entries of the other. The first entry has a random word in it now.
+
+**A rejected release** could go out from the commit before the rejection, and under another number without anybody being told. Both were asked by the coordinator and run before they were answered. The answer "a
+rejection is of one source", which both had taken for true, was wrong: it holds against the release. Now a rejection counts from every branch the clone has, and an approval of the same work under another
+number counts only if its signed text names the rejection.
+
 ### Going through it as a developer
 
 A script made an app for each of the six ways of working and did only what the sentence after `Next:` says, from the first `scion check` to the last, with a throwaway key. It got stuck in
@@ -108,8 +134,7 @@ Each finding of SCION026 and SCION027 now ends with what to do instead.
 
 | State | What |
 |---|---|
-| **failed** | The second independent reading, 1 January, at `f8ba88b5`: 8 critical faults, 6 major, 7 minor, all proved. None had a test, and of sixteen other guards the reader took out, ten were not missed by a test. Looking at the same code again, its author found a ninth critical one: a rejection whose `.sig` is given another file name no longer counts. Being corrected; the guide says what does not hold today |
-| not executed | A third reading, after that |
+| not executed | A third independent reading. Until it has been, the guide says not to rely on an approval |
 | not executed | `scion verify` on nine tabs of the starter templates: Search, Bag and Account of `commerce`, Explore, Inbox and Profile of `social`, Activity, Accounts and Settings of `dashboard`. A signal chooses the tab there and no router, so only the first tab of each can be opened. A router is the next change, and what the nine show then is reported here |
 | not executed | Signing on Windows and Linux, and with a hardware key. OpenSSH 10.0 on macOS with a key in a file only |
 | for the owner | Which key approves. Until there is one, everything that waits for a signature is *open* and holds nothing up |
