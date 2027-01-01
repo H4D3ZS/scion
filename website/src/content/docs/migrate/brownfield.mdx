@@ -48,6 +48,7 @@ pub fn register() {
 
 ### Android (Fragment / Jetpack Compose)
 
+- Load the library once with `ScionHost.loadNativeLibrary(context, "my_app")`, and not with `System.loadLibrary`: it says first where the app keeps its files, which `on_launch` may read.
 - Instantiate `ScionFragment.newInstance("checkout", propsJson)`.
 - Attach `setEventListener` for screen events and `ScionHost.setCrashListener` for structured `CrashReport` callbacks.
 - Host inside an `AndroidViewBinding` / `FragmentContainerView` if your host app uses Jetpack Compose.

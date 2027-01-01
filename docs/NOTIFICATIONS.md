@@ -1,8 +1,12 @@
 # Notifications, work in the background, widgets
 
-> **For development only, 31 December 2026.** An independent reading found that on Android another app on the phone can press the buttons
-> of your notifications, that a button ends a repeating reminder for good, and that a typed answer or a push can be lost. On both phones
-> what waits for one account reaches the next one after a sign-out. It is being corrected, and this note goes when a second reader has said yes.
+> **Android is for development only, 1 January 2027.** A second reading found that Ben's phone could become Mia's again after a start by the
+> icon, that an order could be sent twice, that an upload could go on for ever, and that other apps could fill the phone. All of it is
+> corrected and runs on a computer; **no emulator and no phone has seen it**. This note goes when they have.
+>
+> **iOS** was seen in the Simulator: taps, buttons, typed answers, local notifications, the widget, the share sheet, a Live Activity. *Not
+> executed*: a phone, delivery by Apple, transfers in the background, silent pushes from Apple, the long task of iOS 26, Siri by voice, and
+> everything that was corrected since.
 
 What an app does with notifications is `scion::sdk::push`, on both phones. `examples/notifications` is an app that uses
 all of it. What was seen to work, and where, is in [the record](evidence/framework-10/push-background-extensions.md).
@@ -40,6 +44,9 @@ fn on_launch() {
 scion::android_entry!(build_app, launch = on_launch);   // and call it first in main.rs
 ```
 
+- **`on_launch` runs before anything of the system is asked.** It may read and write files and `kv()`. The vault, notifications and
+  transfers are not there yet: use them in the handlers. `scion check` warns when `main.rs` does not call it, and when a screen registers a
+  handler (SCION035).
 - **Categories and channels are the whole set each time.** Two categories, or two buttons, never have one name.
 - A handler runs on a thread of its own and is done when it returns. The system waits 25 seconds for it on iOS and 8 on Android (17
   for a silent push). One that is later goes on, and the system may end the process at any moment.
@@ -54,7 +61,7 @@ scion::android_entry!(build_app, launch = on_launch);   // and call it first in 
 |---|---|---|
 | A button or a typed answer | The app ends, and is started for the next event as usual. The answer is given again at the next start | The same, and after a minute the system starts the app to give it again |
 | A silent push | It is over, and iOS counts it: an app that does this is started less often. Fetch what is new at the next start | It is over. Firebase does not bring it again |
-| `transfers::on_event` | The event is over. The file of a download is in its place | |
+| `transfers::on_event` | The event is over: it was written down before the handler ran. The file of a download is in its place | The same |
 
   In a debug build the panic is caught and written to the log, and the system is told that it failed.
 - On Android the user decides about a channel once it is there. Choose its importance well: it cannot be changed later.
@@ -81,7 +88,7 @@ cx.spawn(async move {
   time zone. One that came due while the phone was off, or that a set clock went past, is shown at once.
 - A button takes away what is shown. A reminder that repeats comes again.
 - The small picture in the status bar of Android is made from the app's icon: what stands out in it, in one colour.
-- iOS keeps 64 that wait. The 65th is a failure here, where iOS would drop it without a word.
+- 64 can wait, on both phones: iOS keeps no more, and Android ends an app that has 500 alarms. The 65th is a failure here.
 
 ## A tap opens the right screen
 
@@ -114,13 +121,17 @@ every user.
 A phone changes hands, and a push for the last person can still be on its way. The server names the person, and the app says who is there:
 
 ```rust
-push::signed_in("user-7")?;                       // after a sign-in, and in `on_launch` while somebody is signed in
+push::signed_in("user-7")?;                              // once, after a sign-in: the name is kept
 Push::alert(id, environment, alert).only_for("user-7")   // on the server; `fcm::Message` has it, too. Without this crate: "scion_for"
 ```
 
 - A push that names somebody else opens nothing, is not shown while the app is open, and reaches no handler. `push::on_misdirected` hears the
   name, and nothing else of it: tell the server that this phone is no longer theirs.
-- `signed_out()` forgets the name. `signed_in` with another name is refused before that.
+- `signed_out()` forgets the name, and nobody is signed in then: a push that names anybody is dropped. `push::person()` says who it is.
+- **Never in `on_launch`.** What is said there never takes the place of the name that is kept. If it is another one, what the kept one left
+  is cleared, and nobody is signed in until the app says it while it runs.
+- `signed_in` with another name while somebody is still signed in does the sign-out that was forgotten, and answers what it could not clear.
+- A number counts as its text. A name that cannot be read (empty, `null`, a list) is somebody else's.
 - The name is in the payload, where Apple and Google can read it: an id, and no address.
 - **A push without a name is for whoever has the phone**, and so is every push of an app that never calls `signed_in`.
 - **While the app is closed the system shows it before the app can look**, on both phones. So nothing private belongs into the text. The tap
@@ -144,6 +155,12 @@ It keeps its delegates, and passes on what is Scion's: `scion_embed_forwards_tok
 | Work the user started | `carry_on`, with `progress` | iOS 26 shows it and lets it run; before, half a minute | while the process lives |
 | Files | `transfers::start` | carried on, also after the app has ended | a job whenever there is a network, some minutes at a time |
 
+- **What may only happen once is sent once.** A `POST` whose answer did not come ends as `Failure::Inconclusive`: ask your server. A
+  download and a `PUT` are tried again.
+- A transfer has an end: after seven days, or on Android after five beginnings that led nowhere. An upload that needs longer than the ten
+  minutes or so of a job is one of those: send it in parts.
+- A sign-out stops what `carry_on` runs. Its thread ends when the work next asks `is_expired`, so ask often.
+
 iOS wants every identifier in `[sdk.usage] BGTaskSchedulerPermittedIdentifiers`, and for `carry_on` with `.*` at its end.
 
 ## What other apps share with yours
@@ -158,7 +175,7 @@ share = ["text/plain", "image/*"]                        # Android: the app is i
 ```
 
 `app_group::on_received(|| ...)` in `on_launch` says that there is something, and `app_group::received()` is what: a text, an address, or
-copies of files. **It is from outside**: show it and ask, and never act on it. It stays until `remove()`. On iOS the app hears of it when
+copies of files. **It is from outside**: show it and ask, and never act on it. It stays until `remove()`, and on Android 50 of them wait at most, 2 GB together. On iOS the app hears of it when
 it comes to the front.
 
 ## Widgets, Live Activities, the share sheet, Siri

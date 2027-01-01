@@ -85,7 +85,13 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - `scion-push-server`: payloads, keys and answers of Apple's service and Firebase, for a server.
 - `scion ship` refuses a provisioning profile without push before it compiles, for an app that asks for it.
 - An iOS app without `push` no longer has the methods of a push app in its delegate.
-- `push::signed_in` and `only_for` on the server: a push for somebody who has signed out opens nothing and reaches no handler.
+- `push::signed_in` and `only_for` on the server: a push for somebody who has signed out opens nothing and reaches no handler. The name is
+  kept, and what is said before the app is up never takes its place. `push::person()` says who it is.
+- **Breaking**: `ScionHost.loadNativeLibrary` takes a context. On Android, an app's files are known before anything of it runs, `on_launch`
+  included. A `POST` is sent once, a transfer has an end, 64
+  notifications wait at most, and an exception on a thread of the runner no longer ends the app.
+- Each module of the system finds the others in an app that was started without a screen. A sign-out stops what `carry_on` runs.
+- `scion check` warns when a handler is registered while a screen is built, or `main.rs` does not call `on_launch` (SCION035).
 - `background_push`, `background_tasks::carry_on` (iOS 26 shows it), `transfers` and `app_group`.
 - **Breaking**: the module `push` is two. `notifications` is what the phone shows by itself and needs no entitlement and no profile;
   `push` is what comes from a server, and brings the other along. Both are `sdk::push` in Rust, and the first half is
