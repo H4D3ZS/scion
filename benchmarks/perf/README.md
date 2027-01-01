@@ -131,6 +131,13 @@ both add work, and iPhone Mirroring locks the phone. Discard a round in which `t
 let it cool. On iOS, also record **Instruments → Animation Hitches** over one round: it is the only one of these
 that sees the render server, where blur and glass are drawn.
 
+## More work than before?
+
+`python3 benchmarks/perf/count_rows.py <commit before> [<commit after>]` counts the processor instructions of 1,000 and 8,000 rows in a build as an
+app ships it, and ends with 1 when a step takes over 1 % more (leaving the app: 2 %), and with 2 when there is no result. It takes about
+half a minute after the builds. Hold a branch to one fixed commit and not only each commit to the one before: two that are each below the
+limit can be above it together. macOS only. It says nothing about time, and nothing about native views.
+
 ## Workloads
 
 | Workload | What it stands for |

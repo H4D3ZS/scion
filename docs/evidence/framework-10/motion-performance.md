@@ -203,6 +203,17 @@ So the square of building and going dark was in the signals: with one signal it 
 
 The first measurement, with the same program less two shapes, is in `host-m1-rows-63af52ea.txt`. An earlier attempt at the second one stood still for ten minutes: it called `reclaim.sh`, which waits for the lock that the job itself held. The guard ended it and named the cause: "ENDED: it did nothing for 600 s and held the build lock. Waiting: /usr/bin/lockf".
 
+**Counted again, in processor instructions.** `benchmarks/perf/count_rows.py` holds two commits to each other in a build as an app ships it. The first version of it raised an alarm about a commit held to itself: one process was taken for each, and two processes of one program are up to 2.8 % apart. Now eight are, and the lowest counts. Held to itself `ccb67b6f` is at most 0.7 % apart, and the walks that `c510c19b` takes out are found when the two are turned round. Headless, 2 January 2027, all figures in `benchmarks/perf/results/host-m1-count-ccb67b6f.txt`.
+
+| From → to | Building | First frame | Going dark | Leaving |
+|---|---|---|---|---|
+| `ccb67b6f` → `c510c19b`, 1,000 rows | −15 and −23 % | −6 % | −10 and −16 % | no change |
+| the same, 8,000 rows | −63 and −73 % | −34 % | −54 and −68 % | no change |
+| `ccb67b6f` → this branch without the layering, 1,000 rows | +0.6 and +1.1 % | +0.8 and +0.7 % | +0.5 and +0.7 % | +0.4 and +3 % |
+| the layering `7b4c0be3`, 1,000 rows | no change | +0.7 % | no change | no change |
+
+The first figure is for `cx.keyed`, the second for plain rows. The 3 % are 0.08 million instructions. So this branch takes some more work at 1,000 rows, half of it in the first frame from the layering and half from what was there before. What in the earlier commits it comes from is not known. At 8,000 rows it is less than before in building and in the first frame.
+
 ## 9. A second independent reading
 
 It was done at `f84b2016` and said *not ready*: one critical fault, seven major and four minor. All twelve are corrected. The reader's two programs are tests now, `hands_syncs_and_rebuilds.rs` and `layout_follows_from_the_tree.rs`, with the same sequences and the same random numbers; where they printed, they assert. "Before" is what the reader measured, "after" the same program at `a6ea55d5`.

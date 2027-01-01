@@ -1,0 +1,27 @@
+[package]
+name = "scion-perf-ships"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Many rows, built as an app ships it, for ../count_rows.py."
+
+# No `devtools` anywhere, and that is what this package is for: `../app` cannot do without it. A loop of the developer tools once
+# made up seven tenths of what was measured there.
+[dependencies]
+scion-core = { path = "../../../crates/scion-core" }
+scion-layout = { path = "../../../crates/scion-layout" }
+scion-ui = { path = "../../../crates/scion-ui" }
+# The host runner packs frames for Android's wire, which is plain Rust.
+scion-android = { path = "../../../crates/scion-android" }
+
+# Standalone: not a member of the Scion workspace.
+[workspace]
+
+# The workspace's own release profile. Cargo takes a profile from the root being built, so without
+# this the framework would be measured with settings no app ships.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

@@ -6,7 +6,8 @@ kept walked over every signal of the app so far. bcba94a1, 3b1a39dd, 82199bb7 an
 with an early return in front of it. They are no commits of this branch.
 
 The counter is `ri_instructions` of `proc_pid_rusage` (RUSAGE_INFO_V4) around each step. It was in a copy of `examples/rows.rs`, because
-that call is unsafe code. It needs no quiet machine: the five runs of a commit are some hundredths of a per cent apart. Headless, no native
+that call is unsafe code. It needs no quiet machine. Each figure is from one process. The five runs in it are
+some hundredths of a per cent apart, and two processes of one program up to 2.8 % (leaving: 4.2 %), as 21 of them showed afterwards. Headless, no native
 view. Something is typed into the first 1,000 rows at every size, so at 1,000 rows each has text and at 8,000 one in eight.
 
 01:25:10 building bb646836, with devtools

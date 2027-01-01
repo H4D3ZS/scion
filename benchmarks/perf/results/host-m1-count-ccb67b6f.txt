@@ -1,0 +1,145 @@
+Instructions inside each step, as an app ships it: `benchmarks/perf/count_rows.py`, run 2 January 2027 on an Apple M1, 8 GB, macOS 26.2.
+
+Each program ran in eight processes, in turn with the other, and the lowest count of a step is given. Headless, no native view, and no time.
+public = ccb67b6f. state = c510c19b, with the three walks taken out. before = 10824dfc, this branch without the layering of overlays.
+layering = 7b4c0be3. cheaper = a trial of it with fewer lookups, which is no commit of this branch.
+
+built public ccb67b6f
+built state c510c19b
+built before 10824dfc
+built layering 7b4c0be3
+built cheaper t3/motion-layering-cheaper
+=== public -> public
+millions of instructions              before     after             limit
+keyed   1000 rows, building            18.91     18.90    -0.03 %   1.0 %
+keyed   1000 rows, first frame         56.60     56.60    +0.01 %   1.0 %
+keyed   1000 rows, leaving            112.34    112.34    -0.00 %   2.0 %
+keyed   1000 rows, going dark          27.82     27.83    +0.02 %   1.0 %
+keyed   8000 rows, building           349.19    349.17    -0.01 %   1.0 %
+keyed   8000 rows, first frame        661.13    661.86    +0.11 %   1.0 %
+keyed   8000 rows, leaving            176.59    176.58    -0.01 %   2.0 %
+keyed   8000 rows, going dark         403.14    403.10    -0.01 %   1.0 %
+plain   1000 rows, building            12.51     12.51    +0.00 %   1.0 %
+plain   1000 rows, first frame         56.61     56.61    -0.00 %   1.0 %
+plain   1000 rows, leaving              2.64      2.66    +0.69 %   2.0 %
+plain   1000 rows, going dark          17.63     17.62    -0.09 %   1.0 %
+plain   8000 rows, building           298.30    298.27    -0.01 %   1.0 %
+plain   8000 rows, first frame        661.51    661.30    -0.03 %   1.0 %
+plain   8000 rows, leaving             12.57     12.57    -0.00 %   2.0 %
+plain   8000 rows, going dark         322.18    322.13    -0.02 %   1.0 %
+no step is over its limit
+=== public -> state
+millions of instructions              before     after             limit
+keyed   1000 rows, building            18.87     15.95   -15.48 %   1.0 %
+keyed   1000 rows, first frame         56.60     53.09    -6.21 %   1.0 %
+keyed   1000 rows, leaving            112.34    112.67    +0.29 %   2.0 %
+keyed   1000 rows, going dark          27.79     24.95   -10.24 %   1.0 %
+keyed   8000 rows, building           349.20    130.61   -62.60 %   1.0 %
+keyed   8000 rows, first frame        661.89    438.13   -33.81 %   1.0 %
+keyed   8000 rows, leaving            176.59    177.65    +0.60 %   2.0 %
+keyed   8000 rows, going dark         403.12    185.24   -54.05 %   1.0 %
+plain   1000 rows, building            12.51      9.58   -23.37 %   1.0 %
+plain   1000 rows, first frame         56.61     53.10    -6.20 %   1.0 %
+plain   1000 rows, leaving              2.64      2.64    +0.08 %   2.0 %
+plain   1000 rows, going dark          17.58     14.78   -15.91 %   1.0 %
+plain   8000 rows, building           298.32     79.66   -73.30 %   1.0 %
+plain   8000 rows, first frame        661.60    437.44   -33.88 %   1.0 %
+plain   8000 rows, leaving             12.57     12.58    +0.09 %   2.0 %
+plain   8000 rows, going dark         322.20    104.39   -67.60 %   1.0 %
+no step is over its limit
+=== state -> public
+millions of instructions              before     after             limit
+keyed   1000 rows, building            15.89     18.85   +18.64 %   1.0 %  OVER
+keyed   1000 rows, first frame         53.09     56.61    +6.63 %   1.0 %  OVER
+keyed   1000 rows, leaving            112.69    112.33    -0.32 %   2.0 %
+keyed   1000 rows, going dark          24.94     27.72   +11.13 %   1.0 %  OVER
+keyed   8000 rows, building           130.58    349.25  +167.46 %   1.0 %  OVER
+keyed   8000 rows, first frame        437.10    661.51   +51.34 %   1.0 %  OVER
+keyed   8000 rows, leaving            176.85    176.60    -0.14 %   2.0 %
+keyed   8000 rows, going dark         185.21    403.22  +117.71 %   1.0 %  OVER
+plain   1000 rows, building             9.58     12.50   +30.42 %   1.0 %  OVER
+plain   1000 rows, first frame         53.11     56.62    +6.61 %   1.0 %  OVER
+plain   1000 rows, leaving              2.65      2.64    -0.38 %   2.0 %
+plain   1000 rows, going dark          14.72     17.58   +19.46 %   1.0 %  OVER
+plain   8000 rows, building            79.64    298.16  +274.38 %   1.0 %  OVER
+plain   8000 rows, first frame        437.36    660.98   +51.13 %   1.0 %  OVER
+plain   8000 rows, leaving             12.59     12.57    -0.11 %   2.0 %
+plain   8000 rows, going dark         104.37    322.17  +208.69 %   1.0 %  OVER
+more work: keyed, 1000 rows, building; keyed, 1000 rows, first frame; keyed, 1000 rows, going dark; keyed, 8000 rows, building; keyed, 8000 rows, first frame; keyed, 8000 rows, going dark; plain, 1000 rows, building; plain, 1000 rows, first frame; plain, 1000 rows, going dark; plain, 8000 rows, building; plain, 8000 rows, first frame; plain, 8000 rows, going dark
+=== public -> before
+millions of instructions              before     after             limit
+keyed   1000 rows, building            18.90     19.01    +0.57 %   1.0 %
+keyed   1000 rows, first frame         56.60     57.06    +0.80 %   1.0 %
+keyed   1000 rows, leaving            112.34    112.75    +0.36 %   2.0 %
+keyed   1000 rows, going dark          27.81     27.95    +0.47 %   1.0 %
+keyed   8000 rows, building           349.16    347.66    -0.43 %   1.0 %
+keyed   8000 rows, first frame        661.42    655.73    -0.86 %   1.0 %
+keyed   8000 rows, leaving            176.58    176.98    +0.23 %   2.0 %
+keyed   8000 rows, going dark         403.07    402.99    -0.02 %   1.0 %
+plain   1000 rows, building            12.51     12.65    +1.14 %   1.0 %
+plain   1000 rows, first frame         56.62     57.01    +0.70 %   1.0 %
+plain   1000 rows, leaving              2.66      2.74    +3.07 %   2.0 %
+plain   1000 rows, going dark          17.62     17.74    +0.66 %   1.0 %
+plain   8000 rows, building           298.28    296.77    -0.51 %   1.0 %
+plain   8000 rows, first frame        661.29    655.44    -0.88 %   1.0 %
+plain   8000 rows, leaving             12.57     12.66    +0.72 %   2.0 %
+plain   8000 rows, going dark         322.19    321.80    -0.12 %   1.0 %
+no step is over its limit
+=== before -> layering
+millions of instructions              before     after             limit
+keyed   1000 rows, building            19.01     19.00    -0.08 %   1.0 %
+keyed   1000 rows, first frame         57.06     57.47    +0.73 %   1.0 %
+keyed   1000 rows, leaving            112.75    112.87    +0.11 %   2.0 %
+keyed   1000 rows, going dark          27.95     27.92    -0.09 %   1.0 %
+keyed   8000 rows, building           347.67    347.51    -0.04 %   1.0 %
+keyed   8000 rows, first frame        655.75    658.88    +0.48 %   1.0 %
+keyed   8000 rows, leaving            177.01    177.02    +0.01 %   2.0 %
+keyed   8000 rows, going dark         403.01    402.89    -0.03 %   1.0 %
+plain   1000 rows, building            12.65     12.64    -0.07 %   1.0 %
+plain   1000 rows, first frame         57.01     57.43    +0.73 %   1.0 %
+plain   1000 rows, leaving              2.72      2.73    +0.33 %   2.0 %
+plain   1000 rows, going dark          17.74     17.73    -0.07 %   1.0 %
+plain   8000 rows, building           296.77    296.69    -0.03 %   1.0 %
+plain   8000 rows, first frame        655.49    658.62    +0.48 %   1.0 %
+plain   8000 rows, leaving             12.66     12.66    +0.02 %   2.0 %
+plain   8000 rows, going dark         321.81    321.71    -0.03 %   1.0 %
+no step is over its limit
+=== before -> cheaper
+millions of instructions              before     after             limit
+keyed   1000 rows, building            19.01     19.01    -0.03 %   1.0 %
+keyed   1000 rows, first frame         57.06     57.30    +0.43 %   1.0 %
+keyed   1000 rows, leaving            112.75    113.87    +1.00 %   2.0 %
+keyed   1000 rows, going dark          27.95     27.95    -0.01 %   1.0 %
+keyed   8000 rows, building           347.66    347.57    -0.03 %   1.0 %
+keyed   8000 rows, first frame        655.67    657.52    +0.28 %   1.0 %
+keyed   8000 rows, leaving            176.92    177.13    +0.12 %   2.0 %
+keyed   8000 rows, going dark         402.97    402.83    -0.04 %   1.0 %
+plain   1000 rows, building            12.65     12.64    -0.07 %   1.0 %
+plain   1000 rows, first frame         57.01     57.26    +0.43 %   1.0 %
+plain   1000 rows, leaving              2.74      2.74    +0.01 %   2.0 %
+plain   1000 rows, going dark          17.74     17.73    -0.02 %   1.0 %
+plain   8000 rows, building           296.77    296.56    -0.07 %   1.0 %
+plain   8000 rows, first frame        655.40    657.17    +0.27 %   1.0 %
+plain   8000 rows, leaving             12.66     12.66    -0.00 %   2.0 %
+plain   8000 rows, going dark         321.80    321.71    -0.03 %   1.0 %
+no step is over its limit
+=== layering -> cheaper
+millions of instructions              before     after             limit
+keyed   1000 rows, building            19.00     19.01    +0.06 %   1.0 %
+keyed   1000 rows, first frame         57.47     57.30    -0.28 %   1.0 %
+keyed   1000 rows, leaving            112.92    113.87    +0.85 %   2.0 %
+keyed   1000 rows, going dark          27.93     27.93    +0.01 %   1.0 %
+keyed   8000 rows, building           347.51    347.59    +0.02 %   1.0 %
+keyed   8000 rows, first frame        659.07    657.58    -0.23 %   1.0 %
+keyed   8000 rows, leaving            177.12    177.11    -0.01 %   2.0 %
+keyed   8000 rows, going dark         402.89    402.92    +0.01 %   1.0 %
+plain   1000 rows, building            12.64     12.64    +0.02 %   1.0 %
+plain   1000 rows, first frame         57.43     57.25    -0.31 %   1.0 %
+plain   1000 rows, leaving              2.74      2.73    -0.26 %   2.0 %
+plain   1000 rows, going dark          17.73     17.73    +0.01 %   1.0 %
+plain   8000 rows, building           296.69    296.74    +0.02 %   1.0 %
+plain   8000 rows, first frame        658.63    657.30    -0.20 %   1.0 %
+plain   8000 rows, leaving             12.66     12.66    +0.01 %   2.0 %
+plain   8000 rows, going dark         321.71    321.73    +0.00 %   1.0 %
+no step is over its limit
+RESULT public>public=0 public>state=0 state>public=1 public>before=0 before>layering=0 before>cheaper=0 layering>cheaper=0 clippy=0
