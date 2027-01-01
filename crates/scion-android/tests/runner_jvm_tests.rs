@@ -726,3 +726,236 @@ public class Harness {{
         assert!(mounter.contains(&line), "{line}");
     }
 }
+
+/// What of Android's views a drag touches. A view is laid out when the test says so.
+const VIEW_STUBS: [(&str, &str); 14] = [
+    ("android/content/Context.java", "package android.content; public class Context {}"),
+    ("android/graphics/drawable/Drawable.java", "package android.graphics.drawable; public class Drawable { public int getIntrinsicWidth() { return 0; } public int getIntrinsicHeight() { return 0; } }"),
+    ("android/graphics/Rect.java", r#"
+package android.graphics;
+public class Rect {
+    public int left, top, right, bottom;
+    public Rect(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
+    public int width() { return right - left; }
+    public int height() { return bottom - top; }
+}"#),
+    ("android/graphics/Outline.java", r#"
+package android.graphics;
+public class Outline {
+    public int left, top, right, bottom;
+    public void setRoundRect(int l, int t, int r, int b, float radius) { left = l; top = t; right = r; bottom = b; }
+}"#),
+    ("android/graphics/Matrix.java", r#"
+package android.graphics;
+public class Matrix {
+    public float scale, x, y;
+    public Matrix(float scale, float x, float y) { this.scale = scale; this.x = x; this.y = y; }
+    public void mapPoints(float[] at) { at[0] = at[0] * scale + x; at[1] = at[1] * scale + y; }
+}"#),
+    ("android/os/SystemClock.java", "package android.os; public class SystemClock { public static long now; public static long uptimeMillis() { return now; } }"),
+    ("android/view/ViewParent.java", "package android.view; public interface ViewParent { ViewParent getParent(); void requestDisallowInterceptTouchEvent(boolean keep); }"),
+    ("android/view/ViewOutlineProvider.java", "package android.view; public abstract class ViewOutlineProvider { public abstract void getOutline(View view, android.graphics.Outline outline); }"),
+    ("android/view/ViewTreeObserver.java", r#"
+package android.view;
+public class ViewTreeObserver {
+    public interface OnPreDrawListener { boolean onPreDraw(); }
+    private final java.util.List<OnPreDrawListener> all = new java.util.ArrayList<>();
+    public void addOnPreDrawListener(OnPreDrawListener one) { all.add(one); }
+    public void removeOnPreDrawListener(OnPreDrawListener one) { all.remove(one); }
+    public void draws() { for (OnPreDrawListener one : new java.util.ArrayList<>(all)) one.onPreDraw(); }
+    public int waiting() { return all.size(); }
+}"#),
+    ("android/view/View.java", r#"
+package android.view;
+public class View {
+    public interface OnTouchListener { boolean onTouch(View v, MotionEvent e); }
+    public static final ViewTreeObserver TREE = new ViewTreeObserver();
+    public ViewGroup parent;
+    public int left, top, width, height, clicks;
+    public boolean laidOut;
+    public float scale = 1f, x, y, alpha = 1f;
+    public boolean clips;
+    public ViewOutlineProvider outline;
+    /** As a layout pass of Android does, some time after the frame was applied. */
+    public void layout(int l, int t, int w, int h) { left = l; top = t; width = w; height = h; laidOut = true; }
+    public android.content.Context getContext() { return null; }
+    public ViewParent getParent() { return parent; }
+    public ViewTreeObserver getViewTreeObserver() { return TREE; }
+    public boolean isLaidOut() { return laidOut; }
+    public boolean isLayoutRequested() { return !laidOut; }
+    public boolean isShown() { return true; }
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+    public int getLeft() { return left; }
+    public int getTop() { return top; }
+    public float getScaleX() { return scale; }
+    public void setScaleX(float to) { scale = to; }
+    public void setScaleY(float to) {}
+    public void setTranslationX(float to) { x = to; }
+    public void setTranslationY(float to) { y = to; }
+    public float getAlpha() { return alpha; }
+    public void setAlpha(float to) { alpha = to; }
+    public boolean getClipToOutline() { return clips; }
+    public void setClipToOutline(boolean to) { clips = to; }
+    public ViewOutlineProvider getOutlineProvider() { return outline; }
+    public void setOutlineProvider(ViewOutlineProvider to) { outline = to; }
+    public void invalidateOutline() {}
+    public void getLocationInWindow(int[] at) { at[0] = left; at[1] = top; }
+    /** Drawn larger or smaller around its middle. */
+    public android.graphics.Matrix getMatrix() {
+        return new android.graphics.Matrix(scale, width / 2f * (1f - scale) + x, height / 2f * (1f - scale) + y);
+    }
+    public boolean hasOnClickListeners() { return true; }
+    public boolean performClick() { clicks++; return true; }
+    public boolean performLongClick() { return true; }
+}"#),
+    ("android/view/ViewGroup.java", r#"
+package android.view;
+public class ViewGroup extends View implements ViewParent {
+    public void requestDisallowInterceptTouchEvent(boolean keep) {}
+    public void offsetDescendantRectToMyCoords(View view, android.graphics.Rect rect) {
+        for (View at = view; at != this; at = at.parent) {
+            rect.left += at.left; rect.right += at.left; rect.top += at.top; rect.bottom += at.top;
+        }
+    }
+}"#),
+    ("android/view/MotionEvent.java", r#"
+package android.view;
+public class MotionEvent {
+    public static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3, ACTION_POINTER_DOWN = 5, ACTION_POINTER_UP = 6;
+    public int action; public long time; public float[] at;
+    public MotionEvent(int action, long time, float x, float y) { this.action = action; this.time = time; at = new float[] {x, y}; }
+    public static MotionEvent obtain(MotionEvent e) { return new MotionEvent(e.action, e.time, e.at[0], e.at[1]); }
+    public void transform(android.graphics.Matrix by) { by.mapPoints(at); }
+    public void recycle() {}
+    public int getActionMasked() { return action; }
+    public int getActionIndex() { return 0; }
+    public int getPointerCount() { return 1; }
+    public long getEventTime() { return time; }
+    public float getX() { return at[0]; }
+    public float getY() { return at[1]; }
+    public float getX(int i) { return at[0]; }
+    public float getY(int i) { return at[1]; }
+}"#),
+    ("android/view/ViewConfiguration.java", "package android.view; public class ViewConfiguration { public static ViewConfiguration get(android.content.Context c) { return new ViewConfiguration(); } public int getScaledTouchSlop() { return 24; } }"),
+    ("android/widget/ImageView.java", r#"
+package android.widget;
+public class ImageView extends android.view.View {
+    public enum ScaleType { FIT_CENTER }
+    public ScaleType getScaleType() { return null; }
+    public android.graphics.drawable.Drawable getDrawable() { return null; }
+}"#),
+];
+
+/// A card that goes with the finger hardly moves in its own space, and there a flick at 1,500 pixels a second was told as 14. And
+/// when the first of two fingers lifted, the drag jumped to the other one.
+#[test]
+fn a_drag_has_the_speed_of_its_finger_and_ends_with_it() {
+    let mounter = runner("ScionViewMounter");
+    let (_, tracker) = mounter.split_once("    private final class MotionPanTracker ").expect("the tracker");
+    let tracker = tracker.split_once("\n    }\n").expect("its end").0;
+    let around = format!(
+        r#"
+package dev.scion.runner;
+import android.view.*;
+class Tracking {{
+    static class Host {{
+        void dispatchPanMotion(long id, int phase, float x, float y, float vx, float vy) {{ Harness.told.add(new float[] {{phase, x, y, vx, vy}}); if (phase == 1) Harness.card.y = y; }}
+    }}
+    final Host activity = new Host();
+    final float density = 1f;
+    void pace(View v, long ms) {{}}
+    void raise(View v) {{}}
+    final class MotionPanTracker {tracker}
+    }}
+}}"#
+    )
+    .replace("ViewConfiguration.get(activity)", "ViewConfiguration.get(null)");
+    let velocity = runner("ScionVelocity");
+    let mut files: Vec<(&str, &str)> = VIEW_STUBS.iter().copied().filter(|(path, _)| !path.ends_with("/MotionEvent.java") && !path.ends_with("/View.java")).collect();
+    let view = VIEW_STUBS.iter().find(|(path, _)| path.ends_with("/View.java")).unwrap().1.replace(
+        "public boolean performLongClick()",
+        "public boolean onTouchEvent(MotionEvent e) { return true; }\n    public void postDelayed(Runnable r, long ms) {}\n    public void removeCallbacks(Runnable r) {}\n    public boolean performHapticFeedback(int kind) { return true; }\n    public boolean performLongClick()",
+    );
+    files.extend([
+        ("android/view/View.java", view.as_str()),
+        ("android/os/Build.java", "package android.os; public class Build { public static class VERSION { public static int SDK_INT = 30; } }"),
+        ("android/view/HapticFeedbackConstants.java", "package android.view; public class HapticFeedbackConstants { public static final int LONG_PRESS = 0; }"),
+        ("android/view/ViewConfiguration.java", "package android.view; public class ViewConfiguration { public static ViewConfiguration get(android.content.Context c) { return new ViewConfiguration(); } public int getScaledTouchSlop() { return 24; } public static int getLongPressTimeout() { return 400; } }"),
+        ("android/view/MotionEvent.java", r#"
+package android.view;
+/** Fingers at places of the screen, over a view that is somewhere on it. As Android's, the raw place is that of the first one. */
+public class MotionEvent {
+    public static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3, ACTION_POINTER_DOWN = 5, ACTION_POINTER_UP = 6;
+    final int action, lifted; final long time; final int[] ids; final float[] ys; final float view;
+    public MotionEvent(int action, int lifted, long time, float view, int[] ids, float[] ys) { this.action = action; this.lifted = lifted; this.time = time; this.view = view; this.ids = ids; this.ys = ys; }
+    public static MotionEvent obtain(long a, long b, int action, float x, float y, int meta) { return new MotionEvent(action, 0, a, 0, new int[] {0}, new float[] {0}); }
+    public void recycle() {}
+    public int getActionMasked() { return action; }
+    public int getActionIndex() { return lifted; }
+    public int getPointerId(int index) { return ids[index]; }
+    public int findPointerIndex(int id) { for (int i = 0; i < ids.length; i++) if (ids[i] == id) return i; return -1; }
+    public int getHistorySize() { return 0; }
+    public float getHistoricalX(int f, int i) { return 0; }
+    public float getHistoricalY(int f, int i) { return 0; }
+    public long getHistoricalEventTime(int i) { return 0; }
+    public long getHistoricalEventTimeNanos(int i) { return 0; }
+    public long getEventTime() { return time; }
+    public long getEventTimeNanos() { return time * 1000000; }
+    public float getRawX() { return 0; }
+    public float getRawY() { return ys[0]; }
+    public float getX() { return 0; }
+    public float getY() { return ys[0] - view; }
+    public float getX(int i) { return 0; }
+    public float getY(int i) { return ys[i] - view; }
+}"#),
+        ("dev/scion/runner/ScionVelocity.java", &velocity),
+        ("dev/scion/runner/Tracking.java", &around),
+        ("dev/scion/runner/Harness.java", r#"
+package dev.scion.runner;
+import android.view.MotionEvent;
+import android.view.View;
+public class Harness {
+    static final java.util.List<float[]> told = new java.util.ArrayList<>();
+    static View card = new View(); static long now;
+    static void check(boolean is, String what) { if (!is) throw new AssertionError(what); }
+    static void send(View.OnTouchListener to, int action, int lifted, int[] ids, float... ys) { to.onTouch(card, new MotionEvent(action, lifted, now, card.y, ids, ys)); now += 8; }
+    static float[] last() { return told.get(told.size() - 1); }
+    public static void main(String[] args) {
+        Tracking all = new Tracking();
+        int[] one = {0}, two = {0, 1}, other = {1};
+        // 1,500 pixels a second: 12 every 8 ms.
+        View.OnTouchListener drag = all.new MotionPanTracker(1, 1, false);
+        send(drag, MotionEvent.ACTION_DOWN, 0, one, 500);
+        for (int i = 1; i <= 20; i++) send(drag, MotionEvent.ACTION_MOVE, 0, one, 500 + 12 * i);
+        now -= 8;
+        send(drag, MotionEvent.ACTION_UP, 0, one, 740);
+        check(last()[0] == 2 && Math.abs(last()[4] - 1500f) < 60f, "a flick of 1500 was told as " + last()[4]);
+
+        // A second finger comes, 300 pixels further down, and the first one lifts.
+        card.y = 0; told.clear();
+        send(drag, MotionEvent.ACTION_DOWN, 0, one, 500);
+        for (int i = 1; i <= 5; i++) send(drag, MotionEvent.ACTION_MOVE, 0, one, 500 + 12 * i);
+        send(drag, MotionEvent.ACTION_POINTER_DOWN, 1, two, 560, 860);
+        send(drag, MotionEvent.ACTION_MOVE, 0, two, 572, 860);
+        send(drag, MotionEvent.ACTION_POINTER_UP, 0, two, 572, 860);
+        check(last()[0] == 2 && Math.abs(last()[2] - 72f) < 0.5f, "it is let go of where it was: " + last()[0] + ", " + last()[2]);
+        int heard = told.size();
+        for (int i = 1; i <= 5; i++) send(drag, MotionEvent.ACTION_MOVE, 0, other, 860 + 20 * i);
+        send(drag, MotionEvent.ACTION_UP, 0, other, 960);
+        check(told.size() == heard, "the other finger moved it by " + last()[2]);
+
+        // The other way round the drag goes on.
+        card.y = 0; told.clear();
+        send(drag, MotionEvent.ACTION_DOWN, 0, one, 500);
+        for (int i = 1; i <= 5; i++) send(drag, MotionEvent.ACTION_MOVE, 0, one, 500 + 12 * i);
+        send(drag, MotionEvent.ACTION_POINTER_DOWN, 1, two, 560, 860);
+        send(drag, MotionEvent.ACTION_POINTER_UP, 1, two, 560, 860);
+        send(drag, MotionEvent.ACTION_MOVE, 0, one, 590);
+        check(last()[0] == 1 && Math.abs(last()[2] - 90f) < 0.5f, "the first finger still has it: " + last()[2]);
+        System.out.println("OK");
+    }
+}"#),
+    ]);
+    run_harness("pan-finger", &files);
+}

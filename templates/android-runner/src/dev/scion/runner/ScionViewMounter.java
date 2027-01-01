@@ -3240,6 +3240,8 @@ public final class ScionViewMounter {
      * the view handles the touch too, so a tap or a long press still reaches its listeners.
      */
     private final class MotionPanTracker implements View.OnTouchListener {
+        /** It lifted while another one stayed: nothing drags until the next touch. */
+        private static final int GONE = -1;
         private final long id;
         private final int axis;
         private final int slop;
@@ -3250,6 +3252,10 @@ public final class ScionViewMounter {
         private float downX;
         private float downY;
         private boolean dragging;
+        /** The finger that came down first. Another one does not move the view. */
+        private int finger = GONE;
+        private float x;
+        private float y;
 
         MotionPanTracker(long id, int axis, boolean lifted) {
             this.id = id;
@@ -3261,6 +3267,22 @@ public final class ScionViewMounter {
         private void report(int phase, float dxPx, float dyPx, float vxPx, float vyPx) {
             activity.dispatchPanMotion(
                     id, phase, dxPx / density, dyPx / density, vxPx / density, vyPx / density);
+        }
+
+        /** Notes where the finger is on the screen: the view goes with it, and in its space it would hardly move. */
+        private void follow(MotionEvent e) {
+            int index = e.findPointerIndex(finger);
+            if (index < 0) {
+                return;
+            }
+            x = e.getX(index) + e.getRawX() - e.getX();
+            y = e.getY(index) + e.getRawY() - e.getY();
+            velocity.addMovement(e, true, index);
+        }
+
+        /** Whether the finger that drags is the one that lifts here. */
+        private boolean lifts(MotionEvent e) {
+            return e.getPointerId(e.getActionIndex()) == finger;
         }
 
         /** Neither a tap nor the page's any more. */
@@ -3287,10 +3309,21 @@ public final class ScionViewMounter {
                     watch(v, e);
                     return false;
                 case MotionEvent.ACTION_MOVE:
-                    if (!dragging && Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > slop) {
+                    follow(e);
+                    if (finger != GONE && !dragging && Math.hypot(x - downX, y - downY) > slop) {
                         dropLift(v);
                     }
                     return dragging;
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (!lifts(e)) {
+                        return dragging;
+                    }
+                    if (!dragging) {
+                        dropLift(v);
+                        finger = GONE;
+                        return false;
+                    }
+                    // Falls through: the finger that held it is gone.
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     if (dragging) {
@@ -3307,8 +3340,11 @@ public final class ScionViewMounter {
 
         /** Notes where a finger came down, and lifts the view if it rests there. */
         private void watch(View v, MotionEvent e) {
-            downX = e.getRawX();
-            downY = e.getRawY();
+            finger = e.getPointerId(0);
+            velocity.reset();
+            follow(e);
+            downX = x;
+            downY = y;
             dropLift(v);
             if (lifted) {
                 lift = () -> {
@@ -3320,8 +3356,6 @@ public final class ScionViewMounter {
                 v.postDelayed(lift, ViewConfiguration.getLongPressTimeout());
             }
             dragging = false;
-            velocity.reset();
-            velocity.addMovement(e, false);
         }
 
         private void dropLift(View v) {
@@ -3341,9 +3375,12 @@ public final class ScionViewMounter {
                     v.onTouchEvent(e);
                     return true;
                 case MotionEvent.ACTION_MOVE: {
-                    velocity.addMovement(e, false);
-                    float dx = e.getRawX() - downX;
-                    float dy = e.getRawY() - downY;
+                    if (finger == GONE) {
+                        return true;
+                    }
+                    follow(e);
+                    float dx = x - downX;
+                    float dy = y - downY;
                     if (!dragging) {
                         if (lifted) {
                             if (Math.hypot(dx, dy) > slop) {
@@ -3368,25 +3405,36 @@ public final class ScionViewMounter {
                     report(1, dx, dy, 0f, 0f);
                     return true;
                 }
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (!lifts(e)) {
+                        return true;
+                    }
+                    if (!dragging) {
+                        dropLift(v);
+                        finger = GONE;
+                        return true;
+                    }
+                    // Falls through: what it held is let go of, and does not jump to the other finger.
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     boolean cancelled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
                     dropLift(v);
                     if (!cancelled) {
-                        velocity.addMovement(e, false);
+                        follow(e);
                     }
                     if (dragging) {
                         float[] vel = cancelled ? new float[] {0f, 0f} : velocity.velocity();
                         report(
                                 cancelled ? 3 : 2,
-                                e.getRawX() - downX,
-                                e.getRawY() - downY,
+                                x - downX,
+                                y - downY,
                                 vel[0],
                                 vel[1]);
                     } else {
                         v.onTouchEvent(e);
                     }
                     dragging = false;
+                    finger = GONE;
                     return true;
                 }
                 default:

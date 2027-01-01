@@ -427,7 +427,7 @@ fn java_velocity_and_pacing_match_rust() {
     assert_eq!(java_constant(&velocity, "HORIZON_S").parse::<f64>().unwrap(), VELOCITY_HORIZON_S);
     assert_eq!(java_constant(&velocity, "STOP_GAP_S").parse::<f64>().unwrap(), VELOCITY_STOP_GAP_S);
     assert_eq!(java_constant(&velocity, "MAX_SAMPLES").parse::<usize>().unwrap(), VELOCITY_MAX_SAMPLES);
-    assert!(velocity.contains("getHistoricalX(i)") && velocity.contains("getHistoricalEventTimeNanos(i)"));
+    assert!(velocity.contains("getHistoricalX(index, i)") && velocity.contains("getHistoricalEventTimeNanos(i)"));
     let mounter = java("ScionViewMounter");
     let ambient = java_constant(&mounter, "LOW_POWER_AMBIENT_HZ").trim_end_matches('f').parse::<f32>().unwrap();
     assert_eq!(ambient, scion_core::display::LOW_POWER_AMBIENT_HZ);

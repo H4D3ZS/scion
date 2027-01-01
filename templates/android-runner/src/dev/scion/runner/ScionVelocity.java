@@ -70,16 +70,22 @@ final class ScionVelocity {
      * are in screen coordinates (stable while the touched view itself moves).
      */
     void addMovement(MotionEvent e, boolean raw) {
+        addMovement(e, raw, 0);
+    }
+
+    /** The same for the finger at {@code index}. */
+    void addMovement(MotionEvent e, boolean raw, int index) {
+        // The screen and the view are as far from each other for every finger.
         float dx = raw ? e.getRawX() - e.getX() : 0f;
         float dy = raw ? e.getRawY() - e.getY() : 0f;
         for (int i = 0; i < e.getHistorySize(); i++) {
             double t = Build.VERSION.SDK_INT >= 34
                     ? e.getHistoricalEventTimeNanos(i) / 1e9
                     : e.getHistoricalEventTime(i) / 1e3;
-            add(t, e.getHistoricalX(i) + dx, e.getHistoricalY(i) + dy);
+            add(t, e.getHistoricalX(index, i) + dx, e.getHistoricalY(index, i) + dy);
         }
         double now = Build.VERSION.SDK_INT >= 34 ? e.getEventTimeNanos() / 1e9 : e.getEventTime() / 1e3;
-        add(now, e.getX() + dx, e.getY() + dy);
+        add(now, e.getX(index) + dx, e.getY(index) + dy);
     }
 
     /** {@code [vx, vy]} in pixels per second; zero with fewer than two samples. */
