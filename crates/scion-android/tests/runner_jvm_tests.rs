@@ -1166,11 +1166,16 @@ public class MediaPlayer {
     public void setLooping(boolean on) { looping = on; }
     public boolean isLooping() { return looping; }
     public void setVolume(float left, float right) { volume = left; }
-    public void prepare() throws java.io.IOException { if (path.equals("broken")) throw new java.io.IOException(path); }
+    public static Runnable meanwhile;
+    public void prepare() throws java.io.IOException {
+        if (path.equals("broken")) throw new java.io.IOException(path);
+        if (meanwhile != null) { Runnable now = meanwhile; meanwhile = null; now.run(); }
+    }
     public void start() { playing = true; if (path.equals("short")) over(); }
     public void pause() { playing = false; }
     public void stop() { playing = false; }
-    public void release() { playing = false; released = true; }
+    public boolean stuck;
+    public void release() { if (stuck) throw new RuntimeException("stuck"); playing = false; released = true; }
     public void setOnCompletionListener(OnCompletionListener to) { listener = to; }
     public void over() { listener.onCompletion(this); }
 }
@@ -1222,6 +1227,25 @@ public final class Harness {
         once.looping = false;
         once.over();
         that(once.released, "so is one that ends later");
+
+        // A sign-out, with nobody's host at hand.
+        MediaPlayer one = play(next, 7), two = play(beside, 8), kept = play(first, 9);
+        first.release(true);
+        one.stuck = true;
+        that(!ScionSounds.endAll(), "one that cannot be ended is told");
+        that(two.released && kept.released, "and keeps none of the others");
+        one.stuck = false;
+        that(ScionSounds.endAll() && one.released, "it can be tried again");
+        that(ScionSounds.endAll(), "with no sound there is nothing left");
+        boolean[] ended = new boolean[1];
+        MediaPlayer.meanwhile = () -> {
+            Thread signOut = new Thread(() -> ended[0] = ScionSounds.endAll());
+            signOut.start();
+            try { signOut.join(5000); } catch (InterruptedException e) { throw new AssertionError(e); }
+        };
+        that(!next.play(10, "song", true, 1f) && MediaPlayer.last.released, "one that was being prepared does not begin after it");
+        that(ended[0], "and the sign-out did not wait for it");
+        that(play(next, 11).playing, "the next person's sound plays");
         System.out.println("OK");
     }
 }

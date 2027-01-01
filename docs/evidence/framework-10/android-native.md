@@ -86,7 +86,7 @@ view around it and Scion's root are all told not to save. Whether that id also b
 private field that is no password is taken out of autofill by name.
 
 **What it costs the runner.** `classes.dex` built in a temporary directory from the sources of `95a265fe` has 342,928 bytes, which is the size
-of the one in the repository. From these sources it has 348,788: **5,860 bytes more**, for every app.
+of the one in the repository. From these sources it has 349,204: **6,276 bytes more**, for every app.
 
 ## 5. Material 3 Expressive
 
@@ -119,7 +119,7 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 | A guest of `scion dev`'s hot reload gets the plain keyboard, as it gets no native component | |
 | A progress bar of unknown length keeps the height of the theme's drawing | |
 | A sign-out does not stop a microphone recording while its activity is open | a rule in `scion-platform`, which calls the recorder's own stop. Not on this branch yet |
-| A sound of an app that plays in the background, at a sign-out while there is no activity: nothing stops it. With one, the app can, by its `SoundId`; no rule does it for the app | a rule in `scion-platform` |
+| A sign-out does not stop a sound yet. The runner can: `ScionSounds.endAll` ends every one, without an activity and from any thread, and a sound that is being prepared meanwhile does not begin | the rule in `scion-platform` that calls it. Decided, not on this branch |
 | **Video recording is not there on Android.** `scionCameraStartRecording` answers false, and iOS has it | nobody yet |
 
 ## 7. To run on the emulator

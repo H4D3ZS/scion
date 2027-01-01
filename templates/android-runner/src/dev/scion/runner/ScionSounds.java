@@ -15,9 +15,16 @@ final class ScionSounds {
     /** By Rust's number for it, which is another one for each sound of the process. */
     private static final ConcurrentHashMap<Integer, MediaPlayer> PLAYING = new ConcurrentHashMap<>();
 
+    /** How often {@link #endAll} ran, so that a sound which was being prepared meanwhile does not begin after it. */
+    private static int endings;
+
     private final Set<Integer> started = ConcurrentHashMap.newKeySet();
 
     boolean play(int id, String path, boolean looping, float volume) {
+        int before;
+        synchronized (PLAYING) {
+            before = endings;
+        }
         MediaPlayer player = new MediaPlayer();
         try {
             player.setDataSource(path);
@@ -32,10 +39,15 @@ final class ScionSounds {
                     end(id);
                 }
             });
-            // Known before it starts: a short one may be over at once.
-            PLAYING.put(id, player);
-            started.add(id);
-            player.start();
+            synchronized (PLAYING) {
+                if (before != endings) {
+                    throw new IllegalStateException("every sound was ended while this one was prepared");
+                }
+                // Known before it starts: a short one may be over at once.
+                PLAYING.put(id, player);
+                started.add(id);
+                player.start();
+            }
             return true;
         } catch (IOException | IllegalStateException | IllegalArgumentException e) {
             started.remove(id);
@@ -92,15 +104,38 @@ final class ScionSounds {
         }
     }
 
-    private static void end(int id) {
-        MediaPlayer player = PLAYING.remove(id);
-        if (player != null) {
+    /**
+     * Ends every sound of the process, for a sign-out: whoever started it, also where the app plays in the background.
+     * From any thread, and without a host. {@code false} when one could not be ended; the others are all the same.
+     */
+    static boolean endAll() {
+        boolean all = true;
+        synchronized (PLAYING) {
+            endings++;
+            for (Integer id : new ArrayList<>(PLAYING.keySet())) {
+                all &= end(id);
+            }
+        }
+        return all;
+    }
+
+    /** One that could not be ended stays known, so that it can be tried again. */
+    private static boolean end(int id) {
+        MediaPlayer player = PLAYING.get(id);
+        if (player == null) {
+            return true;
+        }
+        try {
             try {
                 player.stop();
             } catch (IllegalStateException ignored) {
                 // It is over.
             }
             player.release();
+        } catch (RuntimeException refused) {
+            return false;
         }
+        PLAYING.remove(id, player);
+        return true;
     }
 }
