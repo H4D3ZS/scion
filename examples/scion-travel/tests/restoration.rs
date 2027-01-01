@@ -84,7 +84,7 @@ type Step = (&'static str, fn(&mut Harness, App));
 const PLANNING: &[Step] = &[
     ("discovery", |_, _| {}),
     ("the filters", |h, app| go(h, app, Route::Filters)),
-    ("a season", |h, _| press_named(h, "Spring")),
+    ("a season", |h, _| press_named(h, "March to May")),
     ("three days at least", |h, _| (0..3).for_each(|_| press_named(h, "Increase, At least this many days"))),
     ("what the filter leaves", |h, _| press_named(h, "Show places")),
     ("a place to file, and the sheet that asks where", |h, app| {

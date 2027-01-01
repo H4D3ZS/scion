@@ -12,6 +12,8 @@ use crate::ui::{App, attraction_line, fly_to, flight_key, thumb_row};
 
 /// What a drawn plan is, in the words of the application.
 const PLAN: &str = "A drawn plan. Distances are true, and streets are not on it.";
+/// How high it is on a card, without those words.
+const PLAN_HEIGHT: f32 = 170.0;
 
 /// The view of the system's own map, if this build has one.
 fn system_map() -> Option<impl Into<scion::scion_core::NativeViewSlot>> {
@@ -37,9 +39,12 @@ pub fn map_card(cx: &mut UiContext<'_>, app: App, city: u32, sights: &[Attractio
     let sights = sights.to_vec();
     let name = app.store.city_name(city);
     let count = sights.len();
+    let width = Fit::of(cx.viewport()).room();
+    let words = TextStyle::caption(theme).color(theme.ink);
+    let foot = Fit::of(cx.viewport()).within(width - 2.0 * theme.l).height(PLAN, words, 8) + 2.0 * theme.s;
+    let is_real = system_map().is_some();
     let spoken = if count == 1 { format!("Map, {}", sights[0].name) } else { format!("Map of {name}, {count} places") };
     cx.zstack(move |cx| {
-        let is_real = system_map().is_some();
         if let Some(slot) = system_map() {
             cx.platform_view_with(slot, shows(&format!("card-{city}-{count}"), &sights, (count == 1).then_some(0)))
                 .width(Dimension::Percent(100.0))
@@ -47,17 +52,27 @@ pub fn map_card(cx: &mut UiContext<'_>, app: App, city: u32, sights: &[Attractio
                 .a11y_hidden(true);
         } else {
             let places: Vec<(f64, f64)> = sights.iter().map(|sight| sight.place).collect();
-            let width = Fit::of(cx.viewport()).room();
-            plan(cx, theme, (width, 200.0), &plotted(&places), |_, _| {});
+            // What kind of picture it is stands under the plan and not over it: a place may lie at its southern end.
+            cx.vstack(move |cx| {
+                cx.zstack(move |cx| plan(cx, theme, (width, PLAN_HEIGHT), &plotted(&places), |_, _| {}))
+                    .width(Dimension::Percent(100.0))
+                    .height(Dimension::Px(PLAN_HEIGHT))
+                    .flex_shrink(0.0);
+                cx.text(PLAN)
+                    .text_style(words)
+                    .padding(Theme::inset_vh(theme.s, theme.l))
+                    .width(Dimension::Percent(100.0))
+                    .flex_grow(1.0)
+                    .background(theme.surface_elevated);
+            })
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0));
         }
         // The card opens a map; it is not one. So a touch goes to this and not to the view under it.
         cx.view(|_| {}).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0)).a11y_hidden(true);
-        if !is_real {
-            note(cx, theme);
-        }
     })
     .width(Dimension::Percent(100.0))
-    .height(Dimension::Px(200.0))
+    .height(Dimension::Px(if is_real { 200.0 } else { PLAN_HEIGHT + foot }))
     .corner_radius(theme.radius_card)
     .background(theme.stage)
     .a11y_group()
@@ -65,16 +80,6 @@ pub fn map_card(cx: &mut UiContext<'_>, app: App, city: u32, sights: &[Attractio
     .a11y_role(A11yRole::Button)
     .interactive_press()
     .on_tap(move || app.router.present(Route::Map(city)));
-}
-
-/// What kind of picture the plan is, at its foot.
-fn note(cx: &mut UiContext<'_>, theme: Theme) {
-    cx.text(PLAN)
-        .text_style(TextStyle::caption(theme).color(theme.ink))
-        .align_self(Align::End)
-        .padding(Theme::inset_vh(theme.s, theme.l))
-        .width(Dimension::Percent(100.0))
-        .background(theme.surface_elevated);
 }
 
 /// A plan: rings around the middle for the distance, and `pin(cx, index)` where each place is.

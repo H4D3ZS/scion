@@ -71,7 +71,7 @@ const ROWS: [Row; 72] = [
     ("Ho\u{e0}n Ki\u{1ebf}m Lake", "Viewpoint", "A tower on a turtle's back", "A king gave his sword back to a turtle here. At six in the morning the whole city stretches, dances and walks around the water.", "At weekends the streets around it have no cars.", DAYLIGHT, 0, 45, 21.0288, 105.8525, &[Rest, Nature]),
     // Hoi An
     ("Japanese Bridge", "Landmark", "A bridge with a roof and two monkeys", "Merchants from Japan built it four hundred years ago to reach merchants from China. There is a small temple in the middle.", "Early, before the lanterns and the crowds.", DAY, 5, 30, 15.8771, 108.3260, &[History, Art]),
-    ("Hoi An Market", "Market", "Noodles that exist only here", "The dough for cao l\u{1ea7}u is made with water from one old well, or so everybody says. Herbs, river fish, and tailors on the floor above.", "Go at six for the fish and stay for breakfast.", MORNING, 0, 75, 15.8770, 108.3313, &[Food, Rest]),
+    ("Hoi An Market", "Market", "Noodles that exist only here", "The dough for cao l\u{1ea7}u is made with water from one old well, or so everybody says. Herbs, river fish, and tailors on the floor above.", "Go at seven for the fish and stay for breakfast.", MORNING, 0, 75, 15.8770, 108.3313, &[Food, Rest]),
     ("An Bang Beach", "Viewpoint", "Twenty minutes by bicycle, through rice", "Flat sand, round boats made of bamboo, and islands on the horizon. You borrow a chair by ordering a coconut.", "Ride back at five, when the fields turn green again.", DAYLIGHT, 0, 180, 15.9135, 108.3410, &[Rest, Nature]),
     // Athens
     ("Parthenon", "Landmark", "Not one straight line in it", "The columns lean and the floor swells, so that it looks straight to the eye. It has been a temple, a church, a mosque and a powder store.", "Buy the ticket the day before and enter from the south.", DAY, 20, 150, 37.9715, 23.7267, &[History, Art]),
@@ -110,7 +110,7 @@ const ROWS: [Row; 72] = [
     ("Old Harbour", "Market", "Soup, fog and whales", "Green tin sheds with lobster soup in them. Boats go out for whales in the day and for the northern lights at night.", "Eat first. The sea is not always kind.", LATE, 0, 75, 64.1523, -21.9440, &[Food, Nature]),
     ("Harpa", "Viewpoint", "Glass that copies the sky", "A concert hall with a skin of glass scales. On a grey day it is steel, and at midnight in June it is pink.", "The building is open to all. Go in and look out.", DAY, 0, 45, 64.1503, -21.9326, &[Art, Rest]),
     // Petra
-    ("The Treasury", "Landmark", "The end of a very long crack", "You walk for a mile between walls that nearly touch, and then there is a strip of rose-coloured light with columns in it. It was a tomb, not a treasury.", "Be at the gate at six. By nine it is a town.", DAY, 70, 180, 30.3221, 35.4516, &[History, Art]),
+    ("The Treasury", "Landmark", "The end of a very long crack", "You walk for a mile between walls that nearly touch, and then there is a strip of rose-coloured light with columns in it. It was a tomb, not a treasury.", "Be at the gate when it opens. An hour later it is a town.", DAY, 70, 180, 30.3221, 35.4516, &[History, Art]),
     ("Wadi Musa Kitchens", "Market", "Lamb, rice and dried yoghurt", "The dish is called mansaf, it is eaten with one hand, and it is never made for one person. Somebody will bring you tea first.", "If you are asked to sit, sit.", LATE, 0, 75, 30.3216, 35.4790, &[Food, Rest]),
     ("The Theatre", "Viewpoint", "Four thousand seats out of one rock", "Row upon row was cut into the side of the valley, straight through older tombs. From the top row you see the whole street that the city lived on.", "Climb the far side for the view, in the afternoon.", DAY, 0, 75, 30.3196, 35.4474, &[Adventure, History]),
 ];
@@ -175,10 +175,35 @@ pub fn region(places: &[(f64, f64)]) -> ((f64, f64), f64) {
     (middle, (high.max(wide) * 1.5).max(1_200.0))
 }
 
+/// How far it is from one place to another, in kilometres, as the crow flies.
+#[must_use]
+pub fn way(from: (f64, f64), to: (f64, f64)) -> f32 {
+    let (north, east) = ((to.0 - from.0).to_radians(), (to.1 - from.1).to_radians());
+    let half = (north / 2.0).sin().powi(2) + from.0.to_radians().cos() * to.0.to_radians().cos() * (east / 2.0).sin().powi(2);
+    (2.0 * 6_371.0 * half.sqrt().asin()) as f32
+}
+
+/// How many minutes a way of `km` takes on foot, rounded up to five. Streets are about a third longer than the crow flies. `None`
+/// for what nobody walks between two sights.
+#[must_use]
+pub fn on_foot(km: f32) -> Option<u32> {
+    let minutes = km * 1.3 / 4.8 * 60.0;
+    (minutes <= 75.0).then(|| ((minutes / 5.0).ceil() as u32).max(1) * 5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::data::{Day, generate};
+
+    #[test]
+    fn a_way_is_as_long_as_it_is_on_a_map() {
+        let km = way((38.7139, -9.1394), (41.1496, -8.6110));
+        assert!((km - 274.0).abs() < 3.0, "Lisbon to Porto is 274 km, and not {km}");
+        assert_eq!(on_foot(km), None);
+        assert_eq!((on_foot(0.0), on_foot(1.0), on_foot(4.0)), (Some(5), Some(20), Some(65)));
+        assert!(way((10.0, 20.0), (10.0, 20.0)).abs() < 1e-6);
+    }
 
     #[test]
     fn every_sight_has_its_own_words_and_a_place_near_its_city() {

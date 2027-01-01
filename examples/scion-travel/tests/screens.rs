@@ -413,3 +413,24 @@ fn a_map_has_its_pins_where_they_are_in_either_direction_of_reading() {
     let (left, right) = (pins(LayoutDirection::Ltr), pins(LayoutDirection::Rtl));
     assert!(left.len() > 1 && left == right, "{left:?} {right:?}");
 }
+
+/// Text that is put together for a sentence loses its capitals easily, and with them the name of a month: "Next feb 1". It depends on
+/// how the phone writes a day, so both ways are tried. "may" is a word as well and is not looked for.
+#[test]
+fn no_screen_writes_a_month_in_lower_case() {
+    use scion::scion_core::region::{DateOrder, Region, set_region};
+    const MONTHS: [&str; 22] = [
+        "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "jan", "feb", "mar",
+        "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let mut wrong = Vec::new();
+    for date_order in [DateOrder::DayMonthYear, DateOrder::MonthDayYear] {
+        set_region(Region { date_order, ..Region::default() });
+        for route in every_screen() {
+            let says = screen(&route, viewport(375.0, false)).texts();
+            wrong.extend(says.into_iter().filter(|text| text.split(|c: char| !c.is_alphabetic()).any(|word| MONTHS.contains(&word))));
+        }
+    }
+    set_region(Region::default());
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

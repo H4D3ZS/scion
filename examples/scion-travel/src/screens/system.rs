@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use scion::prelude::*;
 
-use crate::data::{Appearance, Pace, PlaceKind, PlaceRef, Units};
+use crate::data::{Appearance, Day, Document, Pace, PlaceKind, PlaceRef, Region, Units};
 use crate::domain::discovery::Filter;
 use crate::domain::traveller::{Badge, Tally, Validity};
 use crate::domain::trip::days_planned;
@@ -20,21 +20,64 @@ type Run = Box<dyn Fn()>;
 
 /// 23 — passports, visas and bookings, soonest to expire first.
 pub fn documents(cx: &mut UiContext<'_>, app: App) {
-    super::pushed(cx, app, "Documents", move |cx| {
-        live(cx, app, move |cx| document_list(cx, app));
+    let adding = cx.create_signal(false);
+    super::pushed_with(cx, app, "Documents", vec![action("plus", "Add a document", move || adding.set(true))], move |cx| {
+        super::reading(cx, app.theme, move |cx| {
+            live(cx, app, move |cx| document_list(cx, app, adding));
+        });
+    });
+    new_document(cx, app, adding);
+}
+
+/// The sheet that writes a document down.
+fn new_document(cx: &mut UiContext<'_>, app: App, adding: Signal<bool>) {
+    let (theme, store) = (app.theme, app.store);
+    let title = Field::new(cx, "", vec![Rule::required("What is it?"), Rule::max_len(40, "That is a long name for a paper")]);
+    let reference = Field::private(cx, vec![Rule::max_len(40, "That will not fit")]);
+    let form = Form::new(cx, vec![title, reference]);
+    let kind = cx.create_signal(0usize);
+    let calendar = |day: Day| CalendarDate::new(day.year, day.month as u8, day.day as u8);
+    let usual = store.today.plus_days(365);
+    let until = cx.create_signal(calendar(usual));
+    cx.restores_over(until);
+    let (first, last) = (calendar(store.today), calendar(store.today.plus_days(20 * 365)));
+    BottomSheet::new(theme).title("Add a document").detents(vec![0.65, 0.92]).mount_native(cx, adding, move |cx| {
+        title.mount(cx, "What it is", "Passport", theme);
+        native_select_picker(cx, "Kind", &Document::KINDS, kind, theme);
+        native_date_picker(cx, "Good until, or leaves on", until, first..=last, theme);
+        reference.mount(cx, "Reference, if you like", "The last four are enough", theme);
+        cx.text("It is written to this phone and shown on this page.").text_style(TextStyle::label(theme).color(theme.ink_secondary));
+        button(cx, "Add it", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
+            if !form.submit() {
+                return;
+            }
+            let day = until.get();
+            store.add_document(Document {
+                id: 0,
+                title: title.value.get().trim().to_string(),
+                kind: Document::KINDS[kind.get().min(Document::KINDS.len() - 1)].to_string(),
+                reference: reference.value.get().trim().to_string(),
+                expires: Day::new(day.year, u32::from(day.month), u32::from(day.day)),
+            });
+            title.reset("");
+            reference.reset("");
+            adding.set(false);
+            app.confirm(StatusKind::Success, "Document added");
+        });
     });
 }
 
-fn document_list(cx: &mut UiContext<'_>, app: App) {
+fn document_list(cx: &mut UiContext<'_>, app: App, adding: Signal<bool>) {
     let (theme, store) = (app.theme, app.store);
     let all = store.documents();
         prose(
             cx,
-            "What you would be stuck without, with the date it stops being any use. Reference numbers here are made up.",
+            "What you would be stuck without, with the day it stops being any use.",
             theme,
         );
         if all.is_empty() {
-            nothing_here(cx, "doc.text", "No documents", "Nothing is recorded yet.", theme, None);
+            let add: Run = Box::new(move || adding.set(true));
+            nothing_here(cx, "doc.text", "No documents", "A passport, a visa, a ticket: this page says when each runs out.", theme, Some(("Add a document", add)));
             return;
         }
         for document in all {
@@ -42,8 +85,23 @@ fn document_list(cx: &mut UiContext<'_>, app: App) {
             let (title, kind, reference) =
                 (document.title.clone(), document.kind.clone(), document.reference.clone());
             let symbol = symbol_for(&kind);
-            let expires = long_date(document.expires);
-            let spoken = format!("{title}, {kind}, expires {expires}");
+            let (id, day) = (document.id, long_date(document.expires));
+            // A ticket is for a day, and is not good until it.
+            let until = match (document.is_booking(), left < 0) {
+                (true, false) => format!("Leaves on {day}"),
+                (true, true) => format!("Left on {day}"),
+                (false, false) => format!("Good until {day}"),
+                (false, true) => format!("Expired on {day}"),
+            };
+            let spoken = format!("{title}, {kind}, {until}");
+            let line = if reference.is_empty() { kind } else { format!("{kind} \u{b7} {reference}") };
+            let tone = match Validity::with_days_left(left) {
+                _ if document.is_booking() => Tone::Neutral,
+                Validity::Expired => Tone::Danger,
+                Validity::RenewSoon => Tone::Warning,
+                Validity::Good => Tone::Neutral,
+            };
+            let named = title.clone();
             cx.vstack(move |cx| {
                 cx.hstack(move |cx| {
                     cx.zstack(move |cx| {
@@ -57,8 +115,9 @@ fn document_list(cx: &mut UiContext<'_>, app: App) {
                     .corner_radius(theme.radius_card)
                     .background(theme.accent_soft);
                     cx.vstack(move |cx| {
-                        cx.text(title).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-                        cx.text(format!("{kind} \u{b7} {reference}"))
+                        let style = crate::ui::fills(Fit::of(cx.viewport()).in_card(theme), TextStyle::body(theme).weight(700), &title);
+                        cx.text(title).text_style(style).max_lines(3);
+                        cx.text(line)
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                     })
                     .gap(2.0)
@@ -67,19 +126,20 @@ fn document_list(cx: &mut UiContext<'_>, app: App) {
                     status_pill(
                         cx,
                         countdown(left),
-                        match Validity::with_days_left(left) {
-                            Validity::Expired => Tone::Danger,
-                            Validity::RenewSoon => Tone::Warning,
-                            Validity::Good => Tone::Neutral,
-                        },
+                        tone,
                         theme,
                     );
+                    icon_button(cx, "trash", format!("Take {named} off"), theme.ink_secondary, theme).on_tap(move || {
+                        if let Some(gone) = store.remove_document(id) {
+                            app.can_undo(format!("{} taken off", gone.title), move || store.add_document(gone.clone()));
+                        }
+                    });
                 })
                 .flex_wrap(true)
                 .gap(theme.m)
                 .align_items(Align::Center)
                 .width(Dimension::Percent(100.0));
-                cx.text(format!("Valid until {expires}"))
+                cx.text(until)
                     .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
             })
             .gap(theme.s)
@@ -87,7 +147,6 @@ fn document_list(cx: &mut UiContext<'_>, app: App) {
             .width(Dimension::Percent(100.0))
             .corner_radius(theme.radius_card)
             .background(theme.surface_elevated)
-            .a11y_group()
             .a11y_label(spoken);
         }
 }
@@ -102,7 +161,7 @@ fn symbol_for(kind: &str) -> &'static str {
     }
 }
 
-/// 24 — price alerts, document reminders and countdowns; read, unread, and swipe to dismiss.
+/// 24 — what is true of the journeys and documents today; read, unread, and swipe to dismiss.
 pub fn notifications(cx: &mut UiContext<'_>, app: App) {
     super::pushed(cx, app, "Alerts", move |cx| {
         live(cx, app, move |cx| alert_list(cx, app));
@@ -277,7 +336,19 @@ pub fn traveller(cx: &mut UiContext<'_>, app: App) {
     let picker = InterestPicker::new(cx, &me.interests);
     let form = Form::new(cx, vec![picker.answered]);
     let pace = cx.create_signal(Pace::ALL.iter().position(|p| *p == me.pace).unwrap_or(1));
-    let actions = vec![action("gearshape", "Settings", move || router.push(Route::Settings))];
+    let naming = cx.create_signal(false);
+    let name = Field::new(cx, me.name.clone(), vec![Rule::required("We need something to call you"), Rule::min_len(2, "That is too short to be a name")]);
+    let name_form = Form::new(cx, vec![name]);
+    let home = cx.create_signal(Region::ALL.iter().position(|region| *region == me.home).unwrap_or(0));
+    let actions = vec![
+        action("pencil", "Edit name and home", move || {
+            let me = store.traveller();
+            name.reset(me.name);
+            home.set(Region::ALL.iter().position(|region| *region == me.home).unwrap_or(0));
+            naming.set(true);
+        }),
+        action("gearshape", "Settings", move || router.push(Route::Settings)),
+    ];
     super::root(cx, app, "You", actions, move |cx| {
         two_columns(
             cx,
@@ -332,6 +403,23 @@ pub fn traveller(cx: &mut UiContext<'_>, app: App) {
                 me.pace = p;
             });
             editing.set(false);
+            app.confirm(StatusKind::Success, "Saved");
+        });
+    });
+    BottomSheet::new(theme).title("You").detents(vec![0.45, 0.8]).mount_native(cx, naming, move |cx| {
+        name.mount(cx, "Name", "Alex Rivera", theme);
+        let regions: Vec<&str> = Region::ALL.iter().map(|region| region.label()).collect();
+        native_select_picker(cx, "Where you start from", &regions, home, theme);
+        button(cx, "Save", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
+            if !name_form.submit() {
+                return;
+            }
+            let (called, from) = (name.value.get().trim().to_string(), Region::ALL[home.get().min(Region::ALL.len() - 1)]);
+            store.update_traveller(move |me| {
+                me.name = called;
+                me.home = from;
+            });
+            naming.set(false);
             app.confirm(StatusKind::Success, "Saved");
         });
     });

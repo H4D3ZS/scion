@@ -176,13 +176,19 @@ pub fn temperature(celsius: i32, units: Units) -> String {
     }
 }
 
-/// `4 km` or `2 mi`, from a distance in kilometres.
+/// `4 km` or `2 mi`, and `1.2 km` where that is a difference to somebody on foot.
 #[must_use]
 pub fn distance(km: f32, units: Units) -> String {
     match units {
-        Units::Metric => format!("{} km", km.round() as i32),
-        Units::Imperial => format!("{} mi", (km * 0.621_371).round() as i32),
+        Units::Metric => format!("{} km", few(km)),
+        Units::Imperial => format!("{} mi", few(km * 0.621_371)),
     }
+}
+
+/// A figure with one decimal below ten, unless that is nought.
+fn few(amount: f32) -> String {
+    let tenths = (amount * 10.0).round() as i64;
+    if tenths >= 100 || tenths % 10 == 0 { (amount.round() as i64).to_string() } else { region().plain_amount(tenths, 1) }
 }
 
 /// `4 days`, with the singular when it is one.
@@ -294,8 +300,8 @@ mod tests {
     fn units_follow_the_traveller() {
         assert_eq!(temperature(24, Units::Metric), "24\u{b0}C");
         assert_eq!(temperature(24, Units::Imperial), "75\u{b0}F");
-        assert_eq!(distance(4.0, Units::Metric), "4 km");
-        assert_eq!(distance(4.0, Units::Imperial), "2 mi");
+        assert_eq!((distance(4.0, Units::Metric).as_str(), distance(1.24, Units::Metric).as_str(), distance(23.6, Units::Metric).as_str()), ("4 km", "1.2 km", "24 km"));
+        assert_eq!(distance(4.0, Units::Imperial), "2.5 mi");
         assert_eq!(days(1), "1 day");
         assert_eq!(days(4), "4 days");
         assert_eq!(percent(1.4), "100%");

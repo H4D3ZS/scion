@@ -7,7 +7,7 @@ use crate::format::{days, duration, entry_price, money, temperature};
 use crate::media::{gallery as pictures_of, of_place};
 use crate::routes::Route;
 use crate::ui::{
-    App, ON_MEDIA, city_short, fact, in_units, interest_row, live, poster, poster_size, prose, section_heading, sight_row, toggle_saved,
+    App, ON_MEDIA, card, city_short, fact, in_units, interest_row, live, poster, poster_size, prose, section_heading, sight_row, toggle_saved,
 };
 
 use super::map::map_card;
@@ -47,10 +47,24 @@ pub fn country(cx: &mut UiContext<'_>, app: App, id: u32) {
             facts(cx, theme, [
                 ("text.bubble", "Language", country.language.clone()),
                 ("banknote", "Currency", country.currency.clone()),
-                (country.season.symbol(), "Best in", country.season.label().to_string()),
+                ("calendar", "Best in", country.season.label().to_string()),
                 ("wallet.pass", "A day", money(country.budget.per_day(), &unit)),
             ]);
             StatusBanner::info(country.visa.clone(), theme).title("Getting in").mount(cx);
+            let been = cx.create_signal(store.traveller().visited.contains(&id));
+            // The atlas has it.
+            cx.never_restores(been);
+            cx.use_effect(move || {
+                let has_been = been.get();
+                if store.traveller().visited.contains(&id) != has_been {
+                    store.set_visited(id, has_been);
+                    app.warn_if_unsaved();
+                }
+            });
+            card(cx, theme, move |cx| {
+                toggle_switch(cx, "I have been here", been, theme);
+            })
+            .padding(Theme::inset_vh(theme.xs, theme.l));
             section_heading(cx, "Where to go", theme, None);
             let fit = Fit::of(cx.viewport());
             let size = poster_size(cx.viewport(), theme, (260.0, 330.0), cities.iter().map(|city| city.name.as_str()));

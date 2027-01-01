@@ -17,7 +17,7 @@ use crate::data::{
 };
 use crate::domain::hours::{A_DAY, Hours, Shut};
 use crate::domain::trip::{Plan, Taken, When};
-use crate::domain::{discovery, saved as places, trip};
+use crate::domain::{alerts, discovery, saved as places, trip};
 
 mod saved;
 
@@ -72,11 +72,12 @@ impl Opened {
 
     fn read_at(today: Day, root: impl Into<PathBuf>) -> Self {
         let file = SaveFile::new(root, ATLAS_KEY, ATLAS_VERSION, VERSION);
-        let (document, fault, is_new) = match file.load::<SavedAtlas>() {
+        let (mut document, fault, is_new) = match file.load::<SavedAtlas>() {
             Loaded::Found(saved) => (saved.open(today), None, false),
             Loaded::Missing => (generate(today), None, true),
             Loaded::Unusable(fault) => (saved::blank(today, &fault), Some(fault), true),
         };
+        alerts::refresh(&mut document, today);
         Self { document, today, file: Some(file), fault, is_new }
     }
 
@@ -119,7 +120,17 @@ impl Store {
         if is_new {
             store.save();
         }
-        store
+        store.come_to_today()
+    }
+
+    /// The atlas of an application that goes on is the one it had, and what it tells may be yesterday's.
+    fn come_to_today(self) -> Self {
+        let mut now = (*self.atlas.get_untracked()).clone();
+        alerts::refresh(&mut now, self.today);
+        if self.atlas.with_untracked(|atlas| **atlas != now) {
+            self.update(|_| {});
+        }
+        self
     }
 
     /// Screens are keyed on the revision, and what a screen kept while the app was away is found under its key.
@@ -186,6 +197,7 @@ impl Store {
     pub fn update(self, change: impl FnOnce(&mut Atlas)) {
         let mut next = (*self.atlas.get()).clone();
         change(&mut next);
+        alerts::refresh(&mut next, self.today);
         self.atlas.set(Rc::new(next));
         self.revision.update(|n| *n = n.wrapping_add(1));
         self.save();
@@ -196,6 +208,7 @@ impl Store {
     pub(crate) fn pretend(self, change: impl FnOnce(&mut Atlas), fault: Option<StorageFault>) {
         let mut next = (*self.atlas.get_untracked()).clone();
         change(&mut next);
+        alerts::refresh(&mut next, self.today);
         self.atlas.set(Rc::new(next));
         self.revision.update(|n| *n = n.wrapping_add(1));
         self.fault.set(fault);
@@ -694,6 +707,31 @@ impl Store {
         out
     }
 
+    /// Writes a document down, under an id of its own.
+    pub fn add_document(self, mut document: Document) {
+        self.update(|a| {
+            document.id = a.documents.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+            a.documents.push(document);
+        });
+    }
+
+    /// Takes a document off, and hands it back.
+    pub fn remove_document(self, id: u32) -> Option<Document> {
+        let mut gone = None;
+        self.update(|a| gone = a.documents.iter().position(|d| d.id == id).map(|index| a.documents.remove(index)));
+        gone
+    }
+
+    /// Says whether the traveller has been to a country.
+    pub fn set_visited(self, country: u32, has_been: bool) {
+        self.update_traveller(|me| {
+            me.visited.retain(|id| *id != country);
+            if has_been {
+                me.visited.push(country);
+            }
+        });
+    }
+
     /// How many days until a document expires; negative once it has.
     #[must_use]
     pub fn days_left(self, document: &Document) -> i32 {
@@ -726,7 +764,7 @@ impl Store {
 
     /// Dismisses an alert.
     pub fn dismiss_alert(self, id: u32) {
-        self.update(|a| a.alerts.retain(|x| x.id != id));
+        self.update(|a| alerts::dismiss(a, id));
     }
 
     /// Marks every alert read.

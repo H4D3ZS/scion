@@ -10,6 +10,7 @@
 mod common;
 
 use common::{Harness, viewport};
+use scion::scion_core::Frame;
 use scion_travel::data::{Day, PlaceKind, PlaceRef};
 use scion_travel::routes::Route;
 use scion_travel::store::Store;
@@ -955,4 +956,56 @@ fn a_day_can_be_somewhere_else_and_can_go() {
     assert_eq!((after.days.len(), after.end()), (before.days.len() - 1, before.end().plus_days(-1)));
     assert!(h.tap_text("Undo"), "{:?}", h.texts());
     assert_eq!(store.journey(1), Some(before));
+}
+
+#[test]
+fn a_document_is_written_down_and_taken_off() {
+    let (mut h, store) = prepared(Route::Documents, phone(), |s| s.update(|a| a.documents.clear()));
+    assert!(h.shows("No documents") && h.tap_text("Add a document"), "{:?}", h.texts());
+    assert!(h.tap_text("Add it") && h.shows("What is it?"));
+    assert!(h.enter("What it is", "Passport") && h.tap_text("Add it"));
+    let held = store.documents();
+    assert_eq!((held.len(), held[0].title.as_str(), held[0].expires), (1, "Passport", TODAY.plus_days(365)));
+    assert!(h.tap("Take Passport off", A11yRole::Button), "{:?}", h.texts());
+    assert!(store.documents().is_empty());
+    // A ticket is for a day.
+    let (h, _) = driven(Route::Documents, phone());
+    assert!(h.shows("Leaves on 4 January 2027") && h.shows("Good until 18 April 2028"), "{:?}", h.texts());
+}
+
+#[test]
+fn everything_that_was_said_at_first_can_be_changed_later() {
+    let (mut h, store) = driven(Route::Traveller, phone());
+    assert!(h.tap("Edit name and home", A11yRole::Button));
+    assert!(h.enter("Name", "Grace Hopper"));
+    assert!(h.tap("Where you start from", A11yRole::Button) && h.tap("Europe", A11yRole::Button), "{:?}", h.texts());
+    assert!(tap_on_top(&mut h, "Save"));
+    let me = store.traveller();
+    assert_eq!((me.name.as_str(), me.home), ("Grace Hopper", scion_travel::data::Region::Europe));
+
+    let (mut h, store) = driven(Route::Country(3), phone());
+    assert!(!store.traveller().visited.contains(&3));
+    assert!(h.tap("I have been here", A11yRole::Switch), "{:?}", h.texts());
+    assert!(store.traveller().visited.contains(&3));
+}
+
+#[test]
+fn a_day_says_how_far_its_stops_are_from_each_other_and_shows_them_on_a_map() {
+    let (h, _) = driven(Route::Day(1, 0), phone());
+    assert!(h.texts().iter().any(|t| t.contains("km on")), "{:?}", h.texts());
+    assert!(h.rt.nodes().any(|(_, n)| n.a11y_label.as_deref() == Some("Map of Lisbon, 3 places")));
+}
+
+/// On Android and in a browser the plan is drawn, and its words once lay over its southern end.
+#[test]
+fn no_place_on_a_drawn_plan_is_hidden_by_its_words() {
+    for city in 1..=24 {
+        let (h, _) = driven(Route::City(city), phone());
+        let words = h.rt.nodes().find(|(_, n)| n.text.as_deref().is_some_and(|text| text.starts_with("A drawn plan"))).expect("a plan").0;
+        let words = h.layout.frame(words).expect("its words");
+        let is_pin = |frame: &Frame| (frame.width, frame.height) == (18.0, 18.0) && frame.y < words.y + words.height;
+        let pins: Vec<Frame> = h.rt.nodes().filter_map(|(id, _)| h.layout.frame(id)).filter(is_pin).collect();
+        assert!(pins.len() >= 2, "city {city}: {} pins", pins.len());
+        assert!(pins.iter().all(|pin| pin.y + pin.height <= words.y), "city {city}: {pins:?} and the words at {words:?}");
+    }
 }

@@ -254,8 +254,8 @@ mod tests {
         Atlas {
             traveller: crate::data::Traveller::default(),
             countries: vec![
-                country(1, "Norland", Region::Europe, Season::Winter, Budget::Lavish),
-                country(2, "Sudland", Region::Africa, Season::Spring, Budget::Modest),
+                country(1, "Norland", Region::Europe, Season::DecemberToFebruary, Budget::Lavish),
+                country(2, "Sudland", Region::Africa, Season::MarchToMay, Budget::Modest),
             ],
             cities: vec![
                 city(10, 1, "Frost", 2, &[Interest::Nature]),
@@ -274,6 +274,7 @@ mod tests {
             journeys: Vec::new(),
             documents: Vec::new(),
             alerts: Vec::new(),
+            dismissed: Vec::new(),
             recent_searches: Vec::new(),
         }
     }
@@ -291,7 +292,7 @@ mod tests {
         assert_eq!(cities(Filter::default()), ["Frost", "Harbour", "Dune"]);
         assert_eq!(cities(Filter { regions: vec![Region::Africa], ..Filter::default() }), ["Dune"]);
         assert_eq!(
-            cities(Filter { seasons: vec![Season::Winter], ..Filter::default() }),
+            cities(Filter { seasons: vec![Season::DecemberToFebruary], ..Filter::default() }),
             ["Frost", "Harbour"]
         );
         assert_eq!(cities(Filter { budgets: vec![Budget::Modest], ..Filter::default() }), ["Dune"]);

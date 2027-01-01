@@ -2,7 +2,7 @@
 //!
 //! Everything here is written down, not fetched: twelve countries, twenty-four cities and seventy-two sights
 //! ([`crate::sights`]). The places are real. What a day or a ticket costs, and when a door opens, are round figures for a
-//! demonstration. The journeys, lists, documents and alerts of the traveller are made up.
+//! demonstration. The journeys, lists and documents of the traveller are made up.
 
 use serde::{Deserialize, Serialize};
 
@@ -132,53 +132,31 @@ impl Region {
     }
 }
 
-/// The time of year a place is at its best.
+/// The time of year a place is at its best, by its months: June is winter in Peru and summer in Greece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Season {
-    /// Spring.
-    Spring,
-    /// Summer.
-    Summer,
-    /// Autumn.
-    Autumn,
-    /// Winter.
-    Winter,
+    /// March to May.
+    MarchToMay,
+    /// June to August.
+    JuneToAugust,
+    /// September to November.
+    SeptemberToNovember,
+    /// December to February.
+    DecemberToFebruary,
 }
 
 impl Season {
-    /// Every season.
-    pub const ALL: [Self; 4] = [Self::Spring, Self::Summer, Self::Autumn, Self::Winter];
+    /// Every season, from the beginning of the year that a guide has.
+    pub const ALL: [Self; 4] = [Self::MarchToMay, Self::JuneToAugust, Self::SeptemberToNovember, Self::DecemberToFebruary];
 
-    /// Its name.
+    /// Its months, written the way a guide writes them.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Spring => "Spring",
-            Self::Summer => "Summer",
-            Self::Autumn => "Autumn",
-            Self::Winter => "Winter",
-        }
-    }
-
-    /// The months it covers, written the way a guide writes them.
-    #[must_use]
-    pub const fn months(self) -> &'static str {
-        match self {
-            Self::Spring => "March to May",
-            Self::Summer => "June to August",
-            Self::Autumn => "September to November",
-            Self::Winter => "December to February",
-        }
-    }
-
-    /// A system symbol for it.
-    #[must_use]
-    pub const fn symbol(self) -> &'static str {
-        match self {
-            Self::Spring => "leaf",
-            Self::Summer => "sun.max",
-            Self::Autumn => "wind",
-            Self::Winter => "snowflake",
+            Self::MarchToMay => "March to May",
+            Self::JuneToAugust => "June to August",
+            Self::SeptemberToNovember => "September to November",
+            Self::DecemberToFebruary => "December to February",
         }
     }
 }
@@ -521,8 +499,19 @@ pub struct Document {
     pub kind: String,
     /// Its reference number, synthetic.
     pub reference: String,
-    /// When it stops being valid.
+    /// When it stops being valid, or the day it is for where it is a booking.
     pub expires: Day,
+}
+
+impl Document {
+    /// What a document can be.
+    pub const KINDS: [&str; 4] = ["Identity", "Visa", "Cover", "Booking"];
+
+    /// Whether its day is the one it is for, and not the one it is good until.
+    #[must_use]
+    pub fn is_booking(&self) -> bool {
+        self.kind == "Booking"
+    }
 }
 
 /// Something the application wants to tell the traveller.
@@ -689,6 +678,8 @@ pub struct Atlas {
     pub documents: Vec<Document>,
     /// What the application wants to tell them.
     pub alerts: Vec<Alert>,
+    /// The alerts that were wiped away, for as long as what they say is true.
+    pub dismissed: Vec<u32>,
     /// What has been searched for before, newest first.
     pub recent_searches: Vec<String>,
 }
@@ -704,25 +695,25 @@ pub fn generate(today: Day) -> Atlas {
             id: 1,
             title: "Coastal escapes".into(),
             blurb: "Salt air, slow mornings and somewhere to swim before breakfast.".into(),
-            cities: vec![3, 7, 11, 19, 23],
+            cities: vec![3, 11, 14, 16, 20],
         },
         Collection {
             id: 2,
             title: "Old stones".into(),
             blurb: "Cities that have been cities for a very long time.".into(),
-            cities: vec![1, 5, 9, 13, 21],
+            cities: vec![4, 9, 12, 15, 24],
         },
         Collection {
             id: 3,
             title: "Where the food is".into(),
             blurb: "Go hungry. Stay hungry. Come back heavier.".into(),
-            cities: vec![2, 6, 10, 14, 18],
+            cities: vec![2, 6, 10, 13, 19],
         },
         Collection {
             id: 4,
             title: "High and quiet".into(),
-            blurb: "Thin air, long views, and nobody on the path.".into(),
-            cities: vec![4, 8, 12, 16, 24],
+            blurb: "A mountain at the end of every street, and a path that goes up.".into(),
+            cities: vec![8, 9, 17, 21],
         },
     ];
 
@@ -784,38 +775,7 @@ pub fn generate(today: Day) -> Atlas {
         },
     ];
 
-    let alerts = vec![
-        Alert {
-            id: 1,
-            group: "Prices".into(),
-            title: "Lisbon in April is cheaper than it was".into(),
-            detail: "Flights for your saved dates have come down by about a fifth.".into(),
-            read: false,
-        },
-        Alert {
-            id: 2,
-            group: "Documents".into(),
-            title: "Your travel insurance runs out soon".into(),
-            detail: "It covers the trip to Lisbon, and nothing after it.".into(),
-            read: false,
-        },
-        Alert {
-            id: 3,
-            group: "Journeys".into(),
-            title: "Coastal Portugal is the next one".into(),
-            detail: "The packing list and the first day are ready for another look.".into(),
-            read: true,
-        },
-        Alert {
-            id: 4,
-            group: "Prices".into(),
-            title: "A room in Kyoto for the cherry blossom".into(),
-            detail: "Your saved dates are nearly full. Rooms are going.".into(),
-            read: true,
-        },
-    ];
-
-    Atlas {
+    let mut atlas = Atlas {
         traveller: Traveller {
             name: "Alex Rivera".into(),
             interests: vec![Interest::Food, Interest::History, Interest::Nature],
@@ -835,9 +795,12 @@ pub fn generate(today: Day) -> Atlas {
         lists,
         journeys,
         documents,
-        alerts,
+        alerts: Vec::new(),
+        dismissed: Vec::new(),
         recent_searches: vec!["Kyoto".into(), "coast".into(), "Lisbon".into()],
-    }
+    };
+    crate::alerts::refresh(&mut atlas, today);
+    atlas
 }
 
 /// One row of the country fixture: `(name, region, capital, blurb, when, season, budget,
@@ -905,7 +868,7 @@ fn countries() -> Vec<Country> {
     use Budget::{Comfortable, Modest, Shoestring};
     use Interest::{Adventure, Art, Food, History, Nature, Rest};
     use Region::{Africa, Americas, Asia, Europe, Oceania};
-    use Season::{Autumn, Spring, Summer, Winter};
+    use Season::{DecemberToFebruary, JuneToAugust, MarchToMay, SeptemberToNovember};
     let rows: [CountryRow; 12] = [
         (
             "Portugal",
@@ -913,7 +876,7 @@ fn countries() -> Vec<Country> {
             "Atlantic light and tiled streets",
             "Portuguese",
             "EUR",
-            Spring,
+            MarchToMay,
             Modest,
             &[Food, History, Rest],
             "Visa-free for 90 days in any 180.",
@@ -924,7 +887,7 @@ fn countries() -> Vec<Country> {
             "Precision, and then a forest",
             "Japanese",
             "JPY",
-            Spring,
+            MarchToMay,
             Comfortable,
             &[Food, History, Nature],
             "Visa-free for 90 days for most passports.",
@@ -935,7 +898,7 @@ fn countries() -> Vec<Country> {
             "Mountains behind the market",
             "Arabic",
             "MAD",
-            Autumn,
+            SeptemberToNovember,
             Shoestring,
             &[History, Adventure, Food],
             "Visa-free for 90 days for most passports.",
@@ -946,7 +909,7 @@ fn countries() -> Vec<Country> {
             "Altitude, and what people built up there",
             "Spanish",
             "PEN",
-            Winter,
+            JuneToAugust,
             Shoestring,
             &[History, Adventure, Nature],
             "Visa-free for 183 days for most passports.",
@@ -957,7 +920,7 @@ fn countries() -> Vec<Country> {
             "Too much to see, which is the point",
             "Italian",
             "EUR",
-            Autumn,
+            SeptemberToNovember,
             Comfortable,
             &[Art, Food, History],
             "Visa-free for 90 days in any 180.",
@@ -968,7 +931,7 @@ fn countries() -> Vec<Country> {
             "Breakfast is the best meal",
             "Vietnamese",
             "VND",
-            Spring,
+            MarchToMay,
             Shoestring,
             &[Food, Nature, Adventure],
             "E-visa, 90 days, applied for online.",
@@ -979,7 +942,7 @@ fn countries() -> Vec<Country> {
             "Islands, and the stones between them",
             "Greek",
             "EUR",
-            Summer,
+            JuneToAugust,
             Modest,
             &[History, Rest, Food],
             "Visa-free for 90 days in any 180.",
@@ -990,7 +953,7 @@ fn countries() -> Vec<Country> {
             "The walk is the destination",
             "Nepali",
             "NPR",
-            Autumn,
+            SeptemberToNovember,
             Shoestring,
             &[Adventure, Nature, History],
             "Visa on arrival, 30 days.",
@@ -1001,7 +964,7 @@ fn countries() -> Vec<Country> {
             "Colour, and a very long lunch",
             "Spanish",
             "MXN",
-            Winter,
+            DecemberToFebruary,
             Modest,
             &[Food, History, Art],
             "Visa-free for 180 days for most passports.",
@@ -1012,7 +975,7 @@ fn countries() -> Vec<Country> {
             "Empty roads and wet green hills",
             "English",
             "NZD",
-            Summer,
+            DecemberToFebruary,
             Comfortable,
             &[Nature, Adventure, Rest],
             "NZeTA required, 90 days.",
@@ -1023,7 +986,7 @@ fn countries() -> Vec<Country> {
             "Weather as an attraction",
             "Icelandic",
             "ISK",
-            Summer,
+            JuneToAugust,
             Comfortable,
             &[Nature, Adventure, Rest],
             "Visa-free for 90 days in any 180.",
@@ -1034,7 +997,7 @@ fn countries() -> Vec<Country> {
             "A desert with a door carved into it",
             "Arabic",
             "JOD",
-            Spring,
+            MarchToMay,
             Modest,
             &[History, Adventure, Rest],
             "Jordan Pass includes the visa.",
@@ -1047,7 +1010,7 @@ fn countries() -> Vec<Country> {
             name: (*name).into(),
             region: *region,
             tagline: (*tagline).into(),
-            summary: format!("{} Come in {}, and leave yourself {} days.", ABOUT[i], season.label().to_lowercase(), 7 + i % 5),
+            summary: format!("{} Come in {}, and leave yourself {} days.", ABOUT[i], season.label(), 7 + i % 5),
             language: (*language).into(),
             currency: (*currency).into(),
             season: *season,
@@ -1284,6 +1247,14 @@ mod tests {
                 assert!(atlas.cities.iter().any(|c| c.id == *id), "{} points at city {id}", collection.title);
             }
         }
+        // Its title is a promise. By the names, because an id says nothing to who reads this.
+        let in_it = |n: usize| -> Vec<&str> {
+            atlas.collections[n].cities.iter().map(|id| atlas.cities.iter().find(|c| c.id == *id).map_or("", |c| c.name.as_str())).collect()
+        };
+        assert_eq!(in_it(0), ["Lagos", "Amalfi", "Hoi An", "Santorini", "Tulum"], "at the sea");
+        assert_eq!(in_it(1), ["Kyoto", "Cusco", "Florence", "Athens", "Petra"], "old");
+        assert_eq!(in_it(2), ["Porto", "Osaka", "Lima", "Hanoi", "Oaxaca"], "good to eat in");
+        assert_eq!(in_it(3), ["Chaouen", "Cusco", "Pokhara", "Queenstown"], "in the mountains");
         // Every attraction sits inside its map, with room for the pin itself.
         for a in &atlas.attractions {
             assert!(

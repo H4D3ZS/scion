@@ -613,7 +613,7 @@ fn comparison_side(cx: &mut UiContext<'_>, app: App, which: Signal<usize>, citie
                         true,
                         theme,
                     );
-                    key_value_row(cx, "Best season", season, false, theme);
+                    key_value_row(cx, "At its best", season, false, theme);
                     key_value_row(cx, "Budget band", band, false, theme);
                     key_value_row(cx, "Worth", days(city.ideal_days), false, theme);
                 });

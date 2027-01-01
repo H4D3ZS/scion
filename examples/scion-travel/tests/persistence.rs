@@ -133,7 +133,7 @@ fn an_atlas_from_before_a_field_existed_keeps_everything_else() {
         assert_eq!(store.traveller().name, "Real Person");
         store.with(|a| match field {
             "recent_searches" => assert!(a.recent_searches.is_empty(), "invented searches"),
-            "alerts" => assert!(a.alerts.is_empty(), "invented alerts"),
+            "alerts" => assert_eq!(a.alerts, scion_travel::data::generate(TODAY).alerts, "what is true of it is worked out again"),
             _ => assert!(!a.collections.is_empty(), "the world is the application's own to fill in"),
         });
     }

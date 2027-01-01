@@ -108,7 +108,7 @@ pub fn gallery(city: u32) -> Vec<PlaceRef> {
 mod tests {
     use super::*;
     use crate::data::{Day, generate};
-    use scion::prelude::contrast_ratio;
+    use scion::prelude::{Theme, contrast_ratio};
 
     fn file(picture: &Picture) -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/pictures/{}.jpg", picture.key))
@@ -153,6 +153,18 @@ mod tests {
         for picture in PICTURES {
             let ratio = contrast_ratio(0xFFFF_FFFF, picture.dark);
             assert!(ratio >= 7.0, "{}: {ratio:.1}", picture.key);
+        }
+    }
+
+    /// The veil lets the picture through, and nobody knows what of it lies behind a word: white at the worst. The audit of a screen
+    /// does not see the picture, and the harness of these tests lays the veil over the page.
+    #[test]
+    fn words_are_legible_on_the_veil_of_every_picture_even_where_it_is_white() {
+        for picture in PICTURES {
+            let veil = crate::ui::veil(picture.dark);
+            let ratio = contrast_ratio(crate::ui::ON_MEDIA, Theme::blend_over(veil, 0xFFFF_FFFF));
+            assert!(ratio >= 4.5, "{}: {ratio:.2}", picture.key);
+            assert!(veil & 0xFF < 0xFF, "{}: nothing of the picture is left behind the words", picture.key);
         }
     }
 

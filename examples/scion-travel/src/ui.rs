@@ -205,8 +205,15 @@ pub fn photo<'a>(cx: &'a mut UiContext<'_>, picture: &'static Picture) -> NodeBu
         .height(Dimension::Percent(100.0))
 }
 
-/// A picture with words on it. Its lower part runs out into a dark tone of its own, and the words stand on that, so they are
-/// legible on every picture and nothing looks like a box that was laid over it.
+/// How strongly `dark` has to lie over a picture for words to be legible on it, whatever the picture shows there: on white too.
+pub(crate) fn veil(dark: u32) -> u32 {
+    let over = |alpha: u32| dark & 0xFFFF_FF00 | alpha;
+    let is_legible = |alpha: &u32| contrast_ratio(ON_MEDIA, Theme::blend_over(over(*alpha), 0xFFFF_FFFF)) >= 4.7;
+    over((0x80..=0xFF).find(is_legible).unwrap_or(0xFF))
+}
+
+/// A picture with words on it. Towards its end a dark tone of its own lies over it, as strongly as the words need and no more, so
+/// that they are legible on every picture and the picture goes on behind them.
 ///
 /// `caption` is given the height it needs, and the picture has what is left of `height`.
 pub fn stage<'a>(
@@ -221,21 +228,21 @@ pub fn stage<'a>(
         photo(cx, picture);
         let fade = (height * 0.36).clamp(56.0, 170.0).round();
         cx.zstack(move |cx| {
-            // Three stops and not two: a straight run of alpha looks like a line where it begins. It goes on under the words for a
-            // point, or a height that is no whole pixel leaves a line of the picture between the two.
-            let clear = dark & 0xFFFF_FF00;
+            // Three stops and not two: a straight run of alpha looks like a line where it begins. It ends where the words begin, on
+            // a whole point: two veils over each other would be a line, and so would a gap.
+            let (clear, veil) = (dark & 0xFFFF_FF00, veil(dark));
             cx.view(|_| {})
                 .width(Dimension::Percent(100.0))
-                .height(Dimension::Px(fade + 1.0))
+                .height(Dimension::Px(fade))
                 .align_self(Align::Start)
-                .gradient(Gradient::with_stops(GradientShape::Linear { angle_deg: 90.0 }, [(clear, 0.0), (clear | 0x73, 0.5), (dark, 1.0)]))
+                .gradient(Gradient::with_stops(GradientShape::Linear { angle_deg: 90.0 }, [(clear, 0.0), (clear | ((veil & 0xFF) * 45 / 100), 0.5), (veil, 1.0)]))
                 .a11y_hidden(true);
             cx.vstack(caption)
                 .gap(2.0)
                 .padding(Insets { top: 0.0, bottom: theme.l, left: theme.l, right: theme.l })
                 .margin(Insets { top: fade, ..Insets::ZERO })
                 .width(Dimension::Percent(100.0))
-                .background(dark);
+                .background(veil);
         })
         .width(Dimension::Percent(100.0))
         .align_self(Align::End);
@@ -696,7 +703,7 @@ pub fn country_line(country: &Country) -> String {
     format!(
         "{} \u{b7} best in {} \u{b7} {}",
         country.region.label(),
-        country.season.label().to_lowercase(),
+        country.season.label(),
         country.budget.label().to_lowercase()
     )
 }

@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 
 use scion::prelude::*;
 
-use crate::data::{Day, Journey, PlaceKind, PlaceRef, Stop};
+use crate::data::{Attraction, Day, Journey, PlaceKind, PlaceRef, Stop};
 use crate::domain::discovery::stop_candidates;
+use crate::domain::sights::{on_foot, way};
 use crate::domain::trip::{self, CATEGORIES, Plan, TRAVELLERS, When, can_start_on, days_between, pace_of, reckon};
-use crate::format::{clock, date_range, days, long_date, money, shut, weekday_short, when};
+use crate::format::{clock, date_range, days, distance, long_date, money, shut, weekday_short, when};
 use crate::media::{of_journey, of_place};
 use crate::routes::Route;
 use crate::ui::{
@@ -287,6 +288,7 @@ pub fn day(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize) {
                     return;
                 }
                 let last = today.stops.len() - 1;
+                let places: Vec<Option<(f64, f64)>> = today.stops.iter().map(|stop| sight_of(app, stop).map(|sight| sight.place)).collect();
                 cx.vstack(move |cx| {
                     for (position, stop) in today.stops.into_iter().enumerate() {
                         // A stop that begins before another one is over says so, on the later of the two, and so does one
@@ -308,11 +310,15 @@ pub fn day(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize) {
                                 }
                             }
                         });
+                        if let (Some(here), Some(Some(next))) = (places[position], places.get(position + 1)) {
+                            way_between(cx, app, here, *next);
+                        }
                     }
                 })
                 .margin(Insets { top: theme.s, ..Insets::ZERO })
                 .width(Dimension::Percent(100.0));
             });
+            live(cx, app, move |cx| map_of_the_day(cx, app, journey_id, index));
             about_the_day(cx, app, journey_id, index);
         }));
     });
@@ -348,6 +354,42 @@ fn time_at(minute: u32) -> TimeOfDay {
 /// The minute of the day that the time control shows.
 fn minute_of(time: TimeOfDay) -> u32 {
     u32::from(time.hour) * 60 + u32::from(time.minute)
+}
+
+/// The sight that a stop is at, where it is one.
+fn sight_of(app: App, stop: &Stop) -> Option<Attraction> {
+    (stop.place.kind == PlaceKind::Attraction).then(|| app.store.attraction(stop.place.id)).flatten()
+}
+
+/// How one gets from a stop to the next one.
+fn way_between(cx: &mut UiContext<'_>, app: App, from: (f64, f64), to: (f64, f64)) {
+    let theme = app.theme;
+    let km = way(from, to);
+    let far = distance(km, app.store.units());
+    let line = match on_foot(km) {
+        Some(minutes) if km >= 0.05 => format!("{far} on, about {minutes} minutes on foot"),
+        Some(_) => "Next door".to_string(),
+        None => format!("{far} on, which is no walk"),
+    };
+    cx.hstack(move |cx| {
+        Icon::system("figure.walk", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+        cx.text(line).text_style(TextStyle::label(theme).color(theme.ink_secondary)).flex_grow(1.0).min_width(Dimension::Px(0.0));
+    })
+    .gap(theme.xs)
+    .align_items(Align::Center)
+    .margin(Insets { bottom: theme.m, ..Insets::ZERO })
+    .width(Dimension::Percent(100.0));
+}
+
+/// The sights of a day where they are, once there are two of them to see how they lie.
+fn map_of_the_day(cx: &mut UiContext<'_>, app: App, journey: u32, index: usize) {
+    let Some(day) = app.store.journey_day(journey, index) else { return };
+    let mut sights: Vec<Attraction> = day.stops.iter().filter_map(|stop| sight_of(app, stop)).filter(|sight| sight.city == day.city).collect();
+    sights.dedup_by_key(|sight| sight.id);
+    if sights.len() > 1 {
+        section_heading(cx, "On the map", app.theme, None);
+        super::map::map_card(cx, app, day.city, &sights);
+    }
 }
 
 /// What there is to say about the day as a whole: where it is, and that it can go.
