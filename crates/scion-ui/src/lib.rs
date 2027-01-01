@@ -77,7 +77,7 @@ pub mod prelude {
         text_field, toast, toast_host, toast_host_over, toggle_switch,
     };
     pub use crate::charts::{
-        ChartBar, DonutSegment, LineSeries, bar_chart, donut_chart, line_chart,
+        ChartBar, DonutSegment, LineSeries, bar_chart, donut_chart, line_chart, line_chart_from_zero,
     };
     pub use crate::money::money;
     pub use crate::fit::{Fit, edge_to_edge, fixed_place, in_room, row_or_column, title_that_fits, two_columns};

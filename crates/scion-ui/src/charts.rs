@@ -208,6 +208,29 @@ pub fn line_chart<'a>(
     height: f32,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    line_chart_over(cx, x_labels, series, None, height, theme)
+}
+
+/// A [`line_chart`] whose axis begins at nothing: for amounts that are held against each other, such as what came in and what
+/// went out, where a line near the bottom has to mean next to nothing.
+pub fn line_chart_from_zero<'a>(
+    cx: &'a mut UiContext<'_>,
+    x_labels: &[&str],
+    series: &[LineSeries],
+    height: f32,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    line_chart_over(cx, x_labels, series, Some(0.0), height, theme)
+}
+
+fn line_chart_over<'a>(
+    cx: &'a mut UiContext<'_>,
+    x_labels: &[&str],
+    series: &[LineSeries],
+    ground: Option<f32>,
+    height: f32,
+    theme: Theme,
+) -> NodeBuilder<'a> {
     let x_labels: Vec<String> = x_labels.iter().map(|s| (*s).to_string()).collect();
     let series = series.to_vec();
     let plot_h = (height - 32.0).max(72.0);
@@ -230,7 +253,8 @@ pub fn line_chart<'a>(
         format_axis_value(min_v),
         format_axis_value(max_v)
     );
-    let (min_v, step) = scale(min_v, max_v);
+    let ground = ground.unwrap_or(min_v);
+    let (min_v, step) = scale(min_v.min(ground), max_v.max(ground));
     let (max_v, span) = (min_v + 2.0 * step, 2.0 * step);
     let is_rtl = cx.viewport().direction.is_rtl();
     let palette = [theme.accent, theme.info, theme.success, theme.warning];
