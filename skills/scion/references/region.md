@@ -8,9 +8,11 @@ of day and month into a string yourself, and never work out today from `SystemTi
   and after a flight, the tree is built again over its own state, so what is typed and the open page stay — **except for a value of that
   screen which starts from `today()` or from `region()` itself.** Such a value starts from something else after midnight or in another
   region; the screen then counts as being about something else and is begun afresh, and everything typed on it goes with it. Say
-  `cx.restores_over(date)` for that value (`docs/STATE.md`), and the same for a field filled with `plain_amount(..)` when the region
-  changes. Read as a promise without that exception, this line was wrong; corrected on 2 January 2027, and what a test shows rather than
-  a reading is in `docs/evidence/framework-10/state-offline.md`.
+  `cx.restores_over(date)` for that value (`docs/STATE.md`). **A field filled with `plain_amount(..)` also starts afresh when the region
+  changes. Leave that as it is: the same text can be another number there** — "1.800" is 1.8 where the point is the decimal sign and
+  1,800 where it stands between thousands, and `read_number` would take it without a word. `restores_over` is the wrong remedy for such a
+  field, and its own comment says so: not for a field that shows a stored record. Read as a promise without the exception above, this
+  line was wrong; corrected on 2 January 2027.
 - Read what was typed with the same value: `read_amount("12,50", 2)` is `Some(1250)` in Vienna and `None` in Boston. Keep amounts as whole
   cents. `Rule::number`, `Rule::min`, `Rule::max` and `Field::number` read it that way as well.
 - Fill a field with `plain_amount`, which has no sign between thousands.
