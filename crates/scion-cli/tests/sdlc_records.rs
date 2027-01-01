@@ -569,6 +569,31 @@ fn only_the_test_that_was_named_counts() {
     assert!(!ok && out.contains("the harness left it out"), "{out}");
 }
 
+/// One test is asked for, and only its own name is its answer.
+#[test]
+fn the_answer_of_another_test_is_none() {
+    let home = Home::new("methodology = \"agile\"");
+    let names = |test: &str| home.write(STORY, &format!("title = \"x\"\nstate = \"in-progress\"\n{}", TESTED.replace("lib::adds", test)));
+    // A name that ends like the one that was asked for is not run with it: here it would fail.
+    home.write("src/prices.rs", "#[test]\nfn adds() {}\n");
+    home.write("src/lib.rs", "#[cfg(test)]\nmod prices;\n#[cfg(test)]\nmod shop {\n    mod prices {\n        #[test]\n        fn adds() {\n            panic!();\n        }\n    }\n}\n");
+    names("src/prices.rs::adds");
+    let (ok, out) = home.receipt("STORY-0001");
+    assert!(ok, "{out}");
+    // A project can bring a harness of its own, which need not listen to what it is asked for.
+    home.write("Cargo.toml", &home.read("Cargo.toml").replace("\n[workspace]", "\n[[test]]\nname = \"own\"\nharness = false\n\n[workspace]"));
+    let own = |ran: &str| {
+        let says = format!("running 1 test\\ntest {ran} ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+        home.write("tests/own.rs", &format!("mod shop {{\n    #[test]\n    fn adds() {{}}\n}}\n\nfn main() {{\n    println!(\"{says}\");\n}}\n"));
+        home.receipt("STORY-0001")
+    };
+    names("tests/own.rs::shop::adds");
+    let (ok, out) = own("cart::adds");
+    assert!(!ok && out.contains("not executed"), "{out}");
+    let (ok, out) = own("shop::adds");
+    assert!(ok, "{out}");
+}
+
 /// A word of somebody does not stand in for what a test did.
 #[test]
 fn a_test_is_not_hidden_by_a_word() {
