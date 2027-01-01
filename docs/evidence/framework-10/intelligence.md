@@ -193,3 +193,46 @@ twenty tasks got 5,396 bytes shorter with this rule and the other changes of par
 - Four of the twelve held-out tasks find no name they need, and one lost it. Words such as "time" are ignored by the search.
 - The place of a finding in the source is a search for its words.
 - `settings` is the dearest task now: it reads the recipe for saved lists in full, and the whole shell of the app.
+
+# An app is packaged as itself, and a tap on "Pay" does not pay
+
+Five defects, none of them counted above. Three were found by people who package the two labs, two in the review of part 2.
+
+## The identity of an app came from where the command was typed
+
+`--package <app>` chose what is compiled. The identifier, the name, the assets and the plugin settings came from the directory of the command. From the root of this repository
+`scion-travel` was built as `com.scion.scion_travel` with this repository's pictures, and its own `scion.toml` was not read.
+
+**The wrong default hid a second defect.** Both labs had an identifier with a hyphen, which Android does not take. The fallback made a valid one from the name of the package, so nobody saw it
+until the identity was right. A wrong default gives a wrong answer and hides the question: where two directories disagree, the commands refuse and name both.
+
+- `scion dev --once` uses the directory of the package, or refuses.
+- `scion ship` and `scion build --release` only refuse. They read the check, the dependency audit, the accepted advisories and the release profile from the same directory as the identity. In the
+  app's own they would read less, and a build for a store would be held to less.
+- `scion check` is to name an identifier that Android or iOS does not take (SCION036). Packaging already refused it. The rule is written and waits for SCION035 of another workstream, because the
+  codes have no gap. It is an error where `scion.toml` has a table for the system that refuses it, and a warning otherwise: an id is only wrong for a system that the app is for.
+
+**Open, by design for now:** an app inside a workspace with a `scion.toml` of its own (both labs, `scion-go`, `scion-remote`) cannot be shipped to a store. From the root it is refused, and with `--dir` the
+audit has no `Cargo.lock`, which was so before. The full fix gives `scion ship` two directories, in about thirty places, the fingerprint of the release cache among them. It comes after the
+component contracts, and before them once there are accounts for the stores. Until then every store path is *blocked* anyway.
+
+**Open, the same cause:** `scion dev` with hot reload takes the root of the workspace even when it is started in the app's directory; `scion bench` and `scion open ios` take the directory of the
+command; `scion deploy --ios --package` looks in `apps/<name>` and `<name>`, and then takes the current one without a word. Found by reading, not by a run.
+
+## `scion mcp` could pay
+
+Part 2 had an agent tap the user's real app, and its requests went to the real server. The guide said so in half a sentence, and driving was the default. On a Mac the app runs without the right
+to reach another computer now, whatever library asks, and `scion mcp --allow-network` is the developer's to give. Linux and Windows have nothing that holds it, and the first answer about the app and the
+server's standard error say `OPEN` there. `scion verify` and `native_picture` are not held: they tap nothing, but what a screen requests as it opens goes out.
+
+## A public signature got narrower, and nothing saw it
+
+`run_harness` asked for a `'static` builder after part 2. It has its old signature again, and a test that only has to compile gives it a builder that borrows.
+
+**Open finding: bounds and signatures of public functions have no guard in any crate.** The index of `scion api` leaves out `scion-cli`, and compares the other crates with the source that it was made from,
+never with a release. Nothing published promises a frozen API, so this is a gap to fill and no promise to take back.
+
+## A package without `build_app`
+
+`scion verify` and the tools of `scion mcp` name it in their own words. They gave the compiler's error about a generated file, which reads like an app that does not build. `scion verify --native` still does:
+its compiler writes to the terminal itself, through a function that packaging shares, so that is an item of its own.
