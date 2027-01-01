@@ -5,12 +5,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 ## [Unreleased]
 
 ### An app is packaged as itself (`scion-cli`)
-- **This heading is wider than the code, and a reading of the branch said so.** It holds for the commands named below. **The default
-  `scion dev` is not among them: it still packages an app under the identity of the workspace.** Use `scion dev --once`, `scion ship`
-  or `scion build --release` where the identity matters, until that one is repaired.
 - **If you packaged an app by name from the root of a workspace, look at what you have.** `--package <app>` took the identifier, the name,
   the assets and the plugin settings of the directory it was typed in, and not those in the `scion.toml` of the app.
-- `scion dev --once` now uses the directory of the package. `scion ship` and `scion build --release` refuse, and name the directory to
+- `scion dev` now uses the directory of the package, with hot reload and with `--once`. `scion ship` and `scion build --release` refuse, and name the directory to
   give with `--dir`.
 - `scion verify` names a package that has no `build_app`. It gave the compiler's error about a file that nobody wrote.
 

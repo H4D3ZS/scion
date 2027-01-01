@@ -271,6 +271,8 @@ struct Package {
 #[derive(Clone, Debug)]
 pub struct Project {
     root: PathBuf,
+    /// The directory whose `scion.toml` and assets the app has: that of its package, which is not always that of the workspace.
+    described: PathBuf,
     app: Package,
     /// `path = ...` or `version = ...` for `scion-wasm-abi` in the generated guest.
     abi_source: String,
@@ -332,16 +334,16 @@ impl Project {
             .map(|p| dir_of(p).join("src"))
             .filter(|d| d.is_dir())
             .collect();
-        for extra in ["scion.toml", "shaders", "tokens", "assets"] {
-            let path = root.join(extra);
-            if path.exists() {
-                watch.push(path);
-            }
+        let described = crate::dev::directory_of(package, root)?;
+        for dir in [root, described.as_path()] {
+            let extras = ["scion.toml", "shaders", "tokens", "assets"].map(|extra| dir.join(extra));
+            watch.extend(extras.into_iter().filter(|path| path.exists()));
         }
         watch.sort();
         watch.dedup();
         Ok(Self {
             root: workspace,
+            described,
             app: Package { dir: dir_of(app), deps, has_hot_reload: app["features"].get("hot-reload").is_some() },
             abi_source,
             locks,
@@ -902,14 +904,14 @@ fn build_ios(project: &Project, opts: &HotDevOptions, target: &str, place: &str)
 fn open_on_mac(project: &Project, opts: &mut HotDevOptions, window: mac_host::Window) -> Result<mac_host::Running, String> {
     mac_host::check_target()?;
     let bin = build_ios(project, opts, mac_host::TARGET, "this Mac")?;
-    let bundle = mac_host::stage(&project.root, &opts.package, &bin)?;
+    let bundle = mac_host::stage(&project.described, &opts.package, &bin)?;
     if let Ok(free) = std::net::TcpListener::bind(("127.0.0.1", opts.port)).or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))
         && let Ok(address) = free.local_addr()
     {
         opts.port = address.port();
     }
     let mut environment = vec![("SCION_DEVTOOLS_PORT", opts.port.to_string())];
-    if crate::dev::perf_overlay_requested(&project.root) {
+    if crate::dev::perf_overlay_requested(&project.described) {
         environment.push(("SCION_PERF_OVERLAY", "1".to_string()));
     }
     mac_host::Running::start(&bundle, window, &environment, Some(say))
@@ -918,12 +920,12 @@ fn open_on_mac(project: &Project, opts: &mut HotDevOptions, window: mac_host::Wi
 /// Builds the native app with hot reload for the Simulator, installs and (re)launches it.
 fn install_simulator(project: &Project, opts: &HotDevOptions) -> Result<(), String> {
     let bin = build_ios(project, opts, "aarch64-apple-ios-sim", "the Simulator")?;
-    let bundle = crate::dev::stage_ios_app(&project.root, &opts.package, &bin)?;
+    let bundle = crate::dev::stage_ios_app(&project.described, &opts.package, &bin)?;
     let installed = Command::new("xcrun").args(["simctl", "install", "booted"]).arg(&bundle).status().map_err(|e| e.to_string())?;
     if !installed.success() {
         return Err("`xcrun simctl install booted` failed (is a Simulator booted?)".into());
     }
-    let bundle_id = crate::dev::app_options(ShipPlatform::Ios, &opts.package, &project.root)?.resolved_bundle_id();
+    let bundle_id = crate::dev::app_options(ShipPlatform::Ios, &opts.package, &project.described)?.resolved_bundle_id();
     let launched = Command::new("xcrun")
         .args(["simctl", "launch", "--terminate-running-process", "booted", &bundle_id])
         .stdout(std::process::Stdio::null())
@@ -940,9 +942,9 @@ fn install_android(project: &Project, opts: &HotDevOptions) -> Result<(), String
     let feature = project.hot_feature().ok_or("the app depends on neither `scion` nor `scion-ui`; pass --no-install and build it with hot-reload yourself")?;
     let device = android_package::debug_device()?;
     say(&format!("Building {} for {} ({feature}) ...", opts.package, device.name));
-    let app = crate::dev::app_options(ShipPlatform::Android, &opts.package, &project.root)?;
+    let app = crate::dev::app_options(ShipPlatform::Android, &opts.package, &project.described)?;
     let apk = android_package::build_debug_apk(&app, &android_package::abi_of(Some(&device.id)), Some(&feature))?;
-    let overlay = crate::dev::perf_overlay_requested(&project.root);
+    let overlay = crate::dev::perf_overlay_requested(&project.described);
     android_package::install_and_launch(&device.id, &apk, &app.resolved_bundle_id(), overlay)
 }
 
@@ -1055,6 +1057,22 @@ fn event_loop(session: &mut Session, rx: &Receiver<Input>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plain `scion dev` from the root of this repository gave a lab the identifier and the pictures of the repository.
+    #[test]
+    fn an_app_of_a_workspace_runs_as_itself() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let project = Project::load(&root, "scion-travel").unwrap();
+        let lab = root.join("examples/scion-travel");
+        let own = crate::scion_toml::ScionToml::load(&lab).unwrap().get("app.bundle_id").unwrap();
+        for platform in [ShipPlatform::Ios, ShipPlatform::Android] {
+            let app = crate::dev::app_options(platform, "scion-travel", &project.described).unwrap();
+            assert_eq!(app.resolved_bundle_id(), own);
+        }
+        // Cargo still runs for the workspace, and what describes the app is watched.
+        assert_eq!((&project.root, &project.described), (&root, &lab));
+        assert!(project.watch.contains(&lab.join("scion.toml")) && project.watch.contains(&lab.join("assets")), "{:?}", project.watch);
+    }
 
     #[test]
     fn files_are_routed_by_kind() {
