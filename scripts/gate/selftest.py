@@ -11,7 +11,9 @@
 5. The parts of the gate are the whole of it, and in-parts.sh passes when each of them did, and not when one did not.
 6. reclaim.sh, against folders of different ages: it takes the stale build units and the stale harnesses, spares the fresh
    ones, shared-deps and every other project's folder, and names what it removed and whose folder it is.
-7. space.sh, against a stand-in process tree: one sample names the job that holds the lock and not the one waiting for it,
+7. detached.sh writes the pid of its job before the job runs anything, and says so, so that a job which was killed can be
+   told from one that is still waiting: the pid is there and no end mark is.
+8. space.sh, against a stand-in process tree: one sample names the job that holds the lock and not the one waiting for it,
    and a fall makes it write how far the room fell and the size of each place that could be holding it.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
@@ -124,6 +126,27 @@ def reclaimed():
         names = h / ".scion-gate/logs/reclaimed-units.txt"
         return ({where for where in made if (h / ".cargo/targets" / where).exists()}, done.stdout,
                 names.read_text() if names.exists() else "")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+def detached():
+    """A detached job writes its pid before it runs anything, and says so; and a job that is killed leaves that pid behind with no
+    end mark, which is the one state a waiting job cannot report for itself. A workstream lost a queued job on 2 January when its
+    session ended — no process, no end mark, an empty output file — while every other waiting job survived."""
+    h = home(False)
+    try:
+        said = subprocess.run([str(h / "checkout/scripts/gate/detached.sh"), "slow", "/bin/sleep", "20"], cwd=h, env=env(h),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30).stdout
+        pid = h / ".scion-gate/logs/slow.pid"
+        alive, killed = False, False
+        if pid.is_file() and pid.read_text().strip().isdigit():
+            number = int(pid.read_text())
+            alive = os.path.exists(f"/proc/{number}") or subprocess.run(["kill", "-0", str(number)],
+                                                                       capture_output=True).returncode == 0
+            os.kill(number, 15); time.sleep(0.3)
+            killed = subprocess.run(["kill", "-0", str(number)], capture_output=True).returncode != 0
+        return said, pid.is_file(), alive, killed, (h / ".scion-gate/logs/slow.done").exists()
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -389,6 +412,11 @@ def main():
     judge(len(wrote) == 1 and wrote[0][1] == "scion-test/debug/build/pkg-stale/out" and "T" in wrote[0][0]
           and "pkg-fresh" not in names, "it writes each build unit it took, with the time, to a file a later job can read",
           f"the file of removed units says {names!r}, expected one line for pkg-stale and none for pkg-fresh")
+
+    told, wrote_pid, was_alive, went = detached()[:4]
+    judge(wrote_pid and was_alive and went and "pid " in told,
+          "a detached job writes its pid before it runs, says so, and that pid is a process that can be ended",
+          f"the detached job said {told!r}; pid file {wrote_pid}, alive {was_alive}, ended {went}")
 
     recorded, said = spaced()
     rows = [line for line in recorded.splitlines() if line and not line.startswith(("#", "time\t"))]
