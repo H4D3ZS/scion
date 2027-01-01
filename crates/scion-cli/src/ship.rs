@@ -1334,7 +1334,14 @@ pub(crate) fn run_preflight_for(opts: &ShipOptions, native: NativeBuild) -> Resu
 /// project without `[sdlc]`, and for one that requires neither a release nor an approval.
 fn release_record(opts: &ShipOptions) -> Vec<String> {
     let judged = crate::sdlc::judge(&opts.project_root, &crate::receipts::ReceiptStore::default());
-    let Some(release) = judged.and_then(|judged| judged.release) else { return Vec::new() };
+    let Some(release) = judged.and_then(|judged| judged.release) else {
+        // An app below the directory with the records would go out past them.
+        let root = opts.project_root.canonicalize().unwrap_or_else(|_| opts.project_root.clone());
+        let top = crate::receipts::git(&root, &["rev-parse", "--show-toplevel"]).unwrap_or_default();
+        let mut inside = root.ancestors().skip(1).take_while(|dir| !top.is_empty() && dir.starts_with(top.trim_end()));
+        let kept = inside.find(|dir| crate::sdlc::judge(dir, &crate::receipts::ReceiptStore::default()).is_some());
+        return kept.map(|dir| vec![format!("the records of this app (docs/sdlc) are in {}: run `scion ship` there", dir.display())]).unwrap_or_default();
+    };
     let mut lacks = release.missing;
     if let Some(approved) = release.version.filter(|approved| *approved != opts.version) {
         lacks.push(format!("the release in docs/sdlc is of version {approved}, and this build is {}", opts.version));

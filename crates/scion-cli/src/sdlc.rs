@@ -291,6 +291,9 @@ impl Record {
             if !is_id || self.criteria[..at].iter().any(|other| text(other, "id") == Some(id)) {
                 wrong.push(format!("criterion `{id}`: ids are C1, C2 and so on, and each is there once"));
             }
+            if criterion.contains_key("seen") && criterion.contains_key("test") {
+                wrong.push(format!("criterion {id}: a test shows it or somebody has seen it: make two criteria of it, or the word would hide what the test did"));
+            }
             if ["seen", "blocked", "unsupported"].iter().filter(|key| criterion.contains_key(**key)).count() > 1 {
                 wrong.push(format!("criterion {id}: it was `seen`, or it is `blocked`, or it is `unsupported`"));
             }
@@ -350,11 +353,15 @@ impl Records {
     }
 
     /// The hash of `record` and of every record it refers to. This is what somebody approves: a release with the text of
-    /// each story in it, and a story with the requirement it is for.
+    /// each story in it, and a phase too, and a story with the requirement it is for.
     fn digest(&self, record: &Record) -> String {
-        let refers = list(&record.keys, "scope").into_iter().chain(record.text("requirement"));
-        // A release refers to stories and a story to a requirement, so this ends.
-        let refers: Vec<&Record> = refers.filter_map(|id| self.find(id)).filter(|other| other.kind != record.kind && other.kind < Kind::Release).collect();
+        // A release and a phase have stories in them, and a story is for a requirement, so this ends.
+        let refers: Vec<&Record> = match record.kind {
+            Kind::Release => list(&record.keys, "scope").into_iter().filter_map(|id| self.find(id)).filter(|other| other.kind == Kind::Story).collect(),
+            Kind::Iteration => self.of(Kind::Story).filter(|story| story.text("iteration") == Some(&record.id)).collect(),
+            Kind::Story => record.text("requirement").and_then(|id| self.find(id)).filter(|other| other.kind == Kind::Requirement).into_iter().collect(),
+            Kind::Requirement => Vec::new(),
+        };
         let below: String = refers.into_iter().map(|other| self.digest(other)).collect();
         sha256_hex(format!("{}\n{below}\n{}", record.id, record.source).as_bytes())
     }

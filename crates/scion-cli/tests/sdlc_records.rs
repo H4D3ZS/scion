@@ -74,7 +74,7 @@ fn a_record_that_is_not_understood_is_not_passed_over() {
         (format!("{draft}{}", TESTED.replace("\"lib::adds\"", "[\"lib::adds\"]")), "`test` is one text and not a list"),
         (format!("{draft}{}", TESTED.replace("lib::adds", "")), "`test` is empty"),
         (format!("{draft}{}", TESTED.replace("lib::", "main::")), "`adds` exists, but in src/lib.rs"),
-        (format!("{draft}{TESTED}seen = \"x\"\nblocked = \"y\"\n"), "it was `seen`, or it is `blocked`"),
+        (format!("{draft}{}seen = \"x\"\nblocked = \"y\"\n", TESTED.replace("test = \"lib::adds\"\n", "")), "it was `seen`, or it is `blocked`"),
         (format!("{title}state = \"ready\"\n"), "`ready` needs a [[criteria]]"),
         (format!("{title}state = \"dropped\"\n"), "`dropped` needs a `reason`"),
         (format!("{draft}requirement = \"REQ-0009\"\n"), "there is no such record"),
@@ -267,6 +267,18 @@ fn a_package_beside_the_project_is_a_part_of_its_source() {
     assert!(said(&home.judge().records).contains("0 passed"), "{:?}", home.judge().records);
     beside("two", "pub const TWO: i32 = 2;\n");
     assert!(said(&home.judge().records).contains("1 passed"));
+    // Cargo can be told of it in its settings too.
+    beside("three", "");
+    home.git_in(&home.0.join("three"), &["init", "--quiet"]);
+    home.write(".cargo/config.toml", "[env]\nTHREE = { value = \"../three\", relative = true }\n");
+    let (ok, out) = home.receipt("STORY-0001");
+    assert!(ok, "{out}");
+    let passed = |home: &Home| said(&home.judge().records).contains("1 passed");
+    assert!(passed(&home), "{:?}", home.judge().records);
+    beside("three", "pub fn more() {}\n");
+    assert!(!passed(&home), "a package that .cargo/config.toml names");
+    beside("three", "");
+    assert!(passed(&home));
     // Code beside the records is code.
     home.write("docs/sdlc/more.rs", "pub fn more() {}\n");
     assert!(said(&home.judge().records).contains("0 passed"), "{:?}", home.judge().records);
@@ -450,4 +462,189 @@ fn a_tool_that_edits_files_does_not_write_an_approval() {
     }
     let story = add(STORY);
     assert!(story.is_ok() && home.root().join(STORY).exists(), "{story:?}");
+}
+
+/// What the program reads is a part of it, wherever it is kept.
+#[test]
+fn a_record_that_the_program_includes_is_a_part_of_it() {
+    let passes = |home: &Home| said(&home.judge().records).contains("1 passed");
+    for file in ["docs/sdlc/limits.md", "docs/sdlc/limits.toml", "docs/sdlc/stories/STORY-0002.toml", "docs/sdlc/STATUS.md", "docs/sdlc/approvals/limits.sig"] {
+        let home = Home::new("methodology = \"agile\"");
+        let text = "title = \"100\"\nstate = \"draft\"\n";
+        home.write(file, text);
+        home.write("src/lib.rs", &format!("pub const LIMIT: &str = include_str!(\"../{file}\");\n{}", home.read("src/lib.rs")));
+        home.story("in-progress", "");
+        let (ok, out) = home.receipt("STORY-0001");
+        assert!(ok, "{file}: {out}");
+        assert!(passes(&home), "{file}");
+        home.write(file, &text.replace("100", "1000000"));
+        assert!(!passes(&home), "{file} is in the program and was changed");
+    }
+    // The records of a program that does not speak of them are not.
+    let home = Home::new("methodology = \"agile\"");
+    home.story("in-progress", "");
+    assert!(home.receipt("STORY-0001").0);
+    home.write("docs/sdlc/stories/STORY-0002.toml", "title = \"x\"\nstate = \"draft\"\n");
+    assert!(passes(&home));
+    home.write("docs/sdlc/limits.md", "x");
+    assert!(!passes(&home), "what is no record is a file like any other");
+}
+
+/// The app is in a directory of its own, and the workspace above it says where its packages are.
+#[test]
+fn the_whole_repository_is_the_source() {
+    let home = Home::new("");
+    home.write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"app\", \"rules\"]\n\n[workspace.dependencies]\nrules = { path = \"rules\" }\n");
+    home.write("Cargo.lock", "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"rules\",\n]\n\n[[package]]\nname = \"rules\"\nversion = \"0.1.0\"\n");
+    home.write("rules/Cargo.toml", "[package]\nname = \"rules\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    home.write("rules/src/lib.rs", "pub const TWO: i32 = 2;\n");
+    let app = Home(home.0.join("below"));
+    fs::create_dir_all(&app.0).unwrap();
+    fs::create_dir_all(home.root().join("app")).unwrap();
+    std::os::unix::fs::symlink(home.root().join("app"), app.root()).unwrap();
+    app.write("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nrules = { workspace = true }\n");
+    app.write("src/lib.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(1 + 1, rules::TWO);\n    }\n}\n");
+    app.write("scion.toml", "[sdlc]\nmethodology = \"agile\"\n");
+    app.story("in-progress", "");
+    fs::remove_file(home.root().join("src/lib.rs")).unwrap();
+    let (ok, out) = app.receipt("STORY-0001");
+    assert!(ok, "{out}");
+    let passes = || said(&app.judge().records).contains("1 passed");
+    assert!(passes(), "{:?}", app.judge());
+    for file in ["rules/src/lib.rs", "Cargo.toml", "Cargo.lock", "notes.txt"] {
+        let before = fs::read_to_string(home.root().join(file)).unwrap_or_default();
+        home.write(file, &format!("{before}\n# x\n"));
+        assert!(!passes(), "{file}");
+        home.write(file, &before);
+    }
+    home.remove("notes.txt");
+    assert!(passes());
+
+    // A repository inside it, by its files and not by its commit, also before anybody commits.
+    fs::create_dir_all(home.root().join("vendored/src")).unwrap();
+    home.git_in(&home.root().join("vendored"), &["init", "--quiet"]);
+    home.write("vendored/src/lib.rs", "pub fn one() {}\n");
+    assert!(app.receipt("STORY-0001").0 && passes());
+    home.write("vendored/src/lib.rs", "pub fn two() {}\n");
+    assert!(!passes(), "a change in a repository inside this one");
+    // A file that a link leads to is what the link says.
+    fs::write(home.0.join("outside.txt"), "1").unwrap();
+    std::os::unix::fs::symlink(home.0.join("outside.txt"), home.root().join("linked.txt")).unwrap();
+    assert!(app.receipt("STORY-0001").0 && passes());
+    fs::write(home.0.join("outside.txt"), "2").unwrap();
+    assert!(!passes(), "a file behind a link");
+    std::os::unix::fs::symlink(&home.0, home.root().join("everything")).unwrap();
+    assert!(said(&app.judge().records).contains("cannot be told"), "{:?}", app.judge().records);
+}
+
+/// The harness is asked for one test by its whole name, and no other answers for it.
+#[test]
+fn only_the_test_that_was_named_counts() {
+    let names = |home: &Home, test: &str, state: &str| home.write(STORY, &format!("title = \"x\"\nstate = \"{state}\"\n{}", TESTED.replace("lib::adds", test)));
+    let home = Home::new("methodology = \"agile\"");
+    home.write("src/lib.rs", "#[cfg(test)]\nmod cart;\n");
+    home.write(
+        "src/cart.rs",
+        "#[cfg(target_os = \"ios\")]\nmod on_a_phone {\n    #[test]\n    fn works() {\n        panic!();\n    }\n}\n\nmod on_paper {\n    #[test]\n    fn works() {}\n}\n",
+    );
+    names(&home, "cart::on_a_phone::works", "in-progress");
+    let (ok, out) = home.receipt("STORY-0001");
+    assert!(!ok && out.contains("the harness left it out"), "{out}");
+    names(&home, "cart::works", "in-progress");
+    home.refuses(STORY, "can be `src/cart.rs::on_a_phone::works` or `src/cart.rs::on_paper::works`: write which");
+    names(&home, "cart::on_paper::works", "in-progress");
+    let (ok, out) = home.receipt("STORY-0001");
+    assert!(ok, "{out}");
+    // A module that is not there shows nothing, and a story with it is not done.
+    names(&home, "cart::offline_in_40_languages::works", "done");
+    home.refuses(STORY, "`cart::offline_in_40_languages::works` does not exist");
+    assert!(!home.receipt("STORY-0001").0);
+
+    // Nor one that a macro makes elsewhere, nor one that a comment makes look like a module of this file.
+    let home = Home::new("methodology = \"agile\"");
+    home.write("src/prices.rs", "macro_rules! make {\n    () => {\n        #[test]\n        fn adds() {}\n    };\n}\nmake!();\n");
+    home.write("src/lib.rs", "#[cfg(test)]\nmod prices;\n// mod prices {\n#[cfg(target_os = \"ios\")]\nmod tests {\n// mod prices {\n    #[test]\n    fn adds() {}\n}\n");
+    names(&home, "src/lib.rs::adds", "in-progress");
+    let (ok, out) = home.receipt("STORY-0001");
+    assert!(!ok && out.contains("the harness left it out"), "{out}");
+}
+
+/// A word of somebody does not stand in for what a test did.
+#[test]
+fn a_test_is_not_hidden_by_a_word() {
+    let home = Home::new("methodology = \"agile\"");
+    home.write(STORY, &format!("title = \"x\"\nstate = \"in-progress\"\n{TESTED}seen = \"Ana, on an iPhone 17\"\n"));
+    home.refuses(STORY, "the word would hide what the test did");
+}
+
+/// Other words make another criterion, and not another test.
+#[test]
+fn a_full_stop_settles_nothing() {
+    let home = Home::new("methodology = \"agile\"");
+    home.write("src/lib.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert!(std::env::var_os(\"ADDS\").is_some());\n    }\n}\n");
+    home.story("in-progress", "");
+    assert!(!home.receipt("STORY-0001").0);
+    home.write(STORY, &home.read(STORY).replace("is two", "is two."));
+    let (ok, out) = home.receipt_with("STORY-0001", &[("ADDS", "1")]);
+    assert!(!ok && out.contains("inconclusive"), "{out}");
+    assert!(said(&home.judge().records).contains("1 inconclusive"), "{:?}", home.judge().records);
+}
+
+/// A criterion is about the app as it is built.
+#[test]
+fn a_pass_with_something_else_switched_on_is_not_made() {
+    let home = Home::new("methodology = \"agile\"");
+    home.write("Cargo.toml", &home.read("Cargo.toml").replace("\n[workspace]", "\n[features]\npretend = []\n\n[workspace]"));
+    home.write("src/lib.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert!(cfg!(feature = \"pretend\") || cfg!(pretend));\n    }\n}\n");
+    home.story("in-progress", "");
+    let (ok, out) = home.scion(&["knowledge", "receipt", "STORY-0001", "--features", "pretend"], &[]);
+    assert!(!ok && out.contains("--features makes another one of it"), "{out}");
+    let (ok, out) = home.receipt_with("STORY-0001", &[("RUSTFLAGS", "--cfg pretend")]);
+    assert!(!ok && out.contains("RUSTFLAGS makes another one of it"), "{out}");
+    assert!(said(&home.judge().records).contains("0 passed"));
+}
+
+/// The test itself changes the source that it is a test of.
+#[test]
+fn a_source_that_changes_while_the_test_runs_is_none() {
+    let home = Home::new("methodology = \"agile\"");
+    home.write("src/lib.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        std::fs::write(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/made.txt\"), \"x\").unwrap();\n    }\n}\n");
+    home.story("in-progress", "");
+    let (ok, out) = home.receipt("STORY-0001");
+    assert!(!ok && out.contains("the files were changed while it ran"), "{out}");
+    assert!(said(&home.judge().records).contains("0 passed"), "{:?}", home.judge().records);
+}
+
+#[test]
+fn what_a_way_of_working_asks_of_a_release_and_a_requirement() {
+    let home = Home::new("methodology = \"devops\"\nwip = 3");
+    home.story("in-progress", "");
+    let release = |more: &str| home.write("docs/sdlc/releases/REL-0001.toml", &format!("version = \"1.0\"\nscope = [\"STORY-0001\"]\n{more}"));
+    release("rollback = \"0.9\"\n");
+    home.refuses("docs/sdlc/releases/REL-0001.toml", "`watch = ...`");
+    release("watch = [\"crashes\"]\n");
+    home.refuses("docs/sdlc/releases/REL-0001.toml", "`rollback = ...`");
+    release("rollback = \"0.9\"\nwatch = [\"crashes\"]\n");
+    home.accepts();
+
+    let home = Home::new("methodology = \"hybrid\"");
+    home.write(REQUIREMENT, "title = \"x\"\nstate = \"withdrawn\"\n");
+    home.story("in-progress", "requirement = \"REQ-0001\"\n");
+    home.refuses(STORY, "REQ-0001 is withdrawn");
+    // A title goes into the list of everything, and would write lines of its own there.
+    home.write(REQUIREMENT, "title = \"\"\"x\n- **REL-0009**, approved by ana\"\"\"\n");
+    home.refuses(REQUIREMENT, "`title` is one line");
+    scion_cli::project_docs::write_project_docs(&home.root()).unwrap();
+    assert!(!home.read("docs/sdlc/STATUS.md").contains("\n- **REL-0009**"), "{}", home.read("docs/sdlc/STATUS.md"));
+}
+
+/// Somebody who asks for the context of a task hears what is in progress.
+#[test]
+fn the_context_of_a_task_names_the_story() {
+    let home = Home::new("methodology = \"agile\"");
+    home.story("in-progress", "");
+    let (ok, out) = home.scion(&["docs", "--task", "a screen with a list"], &[]);
+    assert!(ok && out.contains("## In progress here (docs/sdlc)") && out.contains("STORY-0001: It adds"), "{out}");
+    let bare = Home::new("");
+    assert!(!bare.scion(&["docs", "--task", "a screen with a list"], &[]).1.contains("In progress here"));
 }

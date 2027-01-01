@@ -12,7 +12,7 @@ use super::text::{Keys, list, text};
 use super::{Kind, Methodology, Record, Records, SDLC_DIR, Settings, number, source};
 use crate::go::sha256_hex;
 use crate::knowledge::TestIndex;
-use crate::receipts::{Outcome, Receipt, ReceiptStore, git};
+use crate::receipts::{Outcome, Receipt, ReceiptStore, git, named_test};
 
 /// What can come out for a criterion. There is no seventh, and only the first is a pass.
 const STATES: [&str; 6] = ["passed", "failed", "unsupported", "not executed", "blocked", "inconclusive"];
@@ -108,11 +108,15 @@ pub fn judge(root: &Path, store: &ReceiptStore) -> Option<Judgement> {
     findings.extend(std::mem::take(&mut judge.chain.findings));
     findings.sort_by(|a, b| (a.is_approval, &a.file, &a.message).cmp(&(b.is_approval, &b.file, &b.message)));
     let next = if findings.is_empty() { judge.next(&stands) } else { None };
+    let mut release = judge.release(&stands);
+    if let (Some(release), false) = (&mut release, findings.is_empty()) {
+        release.missing.push(format!("the records do not hold, {} thing(s) are wrong: `scion check` names them", findings.len()));
+    }
     Some(Judgement {
         records: judge.records_line(&stands, next.as_deref()),
         approvals: judge.approvals_line(&open),
         working: judge.working(&stands),
-        release: judge.release(&stands),
+        release,
         next,
         findings,
     })
@@ -194,8 +198,9 @@ impl<'a> Judge<'a> {
 
     /// What to do for a signature on `record`: write the entry, or sign the one that is there.
     fn how_to_sign(&self, record: &Record) -> String {
-        let digest = self.records.digest(record);
-        match self.chain.drafts.iter().find(|draft| draft.about == record.id && draft.record == digest) {
+        // An entry for another source than this one is somebody else's.
+        let source = if record.kind == Kind::Release { source(self.root).unwrap_or_default() } else { Vec::new() };
+        match self.chain.draft(&record.id, &self.records.digest(record), &source) {
             Some(draft) => format!("{} signs it with {}", draft.by, super::command::how_to_sign(&draft.file)),
             None => format!("`scion knowledge approval {}` writes what to sign", record.id),
         }
@@ -236,9 +241,10 @@ impl<'a> Judge<'a> {
         }
     }
 
-    fn test(&mut self, test: &str) -> Result<String, String> {
+    /// Whether `test` means one test, and there is one.
+    fn test(&mut self, test: &str) -> Result<(), String> {
         let root = self.root;
-        self.tests.get_or_insert_with(|| TestIndex::scan(root)).resolve(test, root)
+        named_test(root, self.tests.get_or_insert_with(|| TestIndex::scan(root)), test).map(drop)
     }
 
     /// Where each criterion stands, of all stories that were not dropped.
@@ -251,9 +257,12 @@ impl<'a> Judge<'a> {
                 let is_seen = criterion.contains_key("seen") && (!wants_signature || self.is_vouched(story));
                 let hash = criterion_hash(&story.id, criterion);
                 let of_it: Vec<&Receipt> = self.receipts.iter().filter(|receipt| receipt.criterion.as_deref() == Some(&hash)).collect();
-                let here = |receipt: &&&Receipt| receipt.source.is_some() && receipt.source.as_ref() == self.source.as_ref().ok();
-                let came = |outcome: Outcome| of_it.iter().filter(here).any(|receipt| receipt.outcome == outcome);
-                let state = match (came(Outcome::Passed), came(Outcome::Failed)) {
+                let here = |receipt: &&Receipt| receipt.source.is_some() && receipt.source.as_ref() == self.source.as_ref().ok();
+                let passed = of_it.iter().copied().filter(here).any(|receipt| receipt.outcome == Outcome::Passed);
+                // A failure is of the test and the source. Other words for the criterion do not undo it.
+                let ran: BTreeSet<&Option<String>> = of_it.iter().copied().filter(here).map(|receipt| &receipt.ran).collect();
+                let failed = self.receipts.iter().filter(here).filter(|receipt| ran.contains(&receipt.ran)).any(|receipt| receipt.outcome == Outcome::Failed);
+                let state = match (passed, failed) {
                     // Two runs that disagree settle nothing, whichever came last.
                     (true, true) => 5,
                     (false, true) => 1,
@@ -275,7 +284,6 @@ impl<'a> Judge<'a> {
             match self.test(test) {
                 // A story can say which test it wants before somebody writes it.
                 Err(why) if is_done || !why.ends_with("does not exist") => self.add(story, format!("criterion {id}: {}", why.replacen("regression test ", "", 1))),
-                Ok(_) if !test.contains("::") => self.add(story, format!("criterion {id}: `{test}` names a file: write `module::test_name`")),
                 _ => {}
             }
         }

@@ -22,10 +22,11 @@ use serde_json::{Value, json};
 
 use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::build_lock;
+use crate::check::code_only;
 use crate::diagnose::{mask_secrets, names_a_secret};
 use crate::go::sha256_hex;
 use crate::incidents::{now_unix, write_json};
-use crate::knowledge::TestIndex;
+use crate::knowledge::{TestIndex, function_name};
 use crate::paths::scion_home;
 use crate::sdlc;
 
@@ -96,6 +97,8 @@ impl TestRun {
 pub(crate) struct CitedRun {
     /// Repository-relative source file of the test.
     pub(crate) file: String,
+    /// See [`Named::full`].
+    pub(crate) full: String,
     pub(crate) outcome: Outcome,
     pub(crate) run: TestRun,
 }
@@ -136,6 +139,9 @@ pub struct Receipt {
     /// The hash of the criterion it was run for, in the words it had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub criterion: Option<String>,
+    /// The file and the whole name of the test that ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<String>,
     /// The source it ran on, if it was run for a criterion and nothing was changed meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Vec<String>>,
@@ -237,65 +243,124 @@ fn parse_harness(stdout: &str) -> (Vec<(String, TestResult)>, u64) {
     (results, filtered)
 }
 
-/// Finds the test a citation names and runs it.
+/// The one test that a citation means.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Named {
+    /// Repository-relative source file.
+    pub(crate) file: String,
+    /// Its whole name, as the harness has it: `cart::tests::adds`.
+    pub(crate) full: String,
+}
+
+/// Finds the one test that `cited` means: `<file, or its name>::<modules>::<test>`. The modules can be left out when the file has one test
+/// of that name.
 ///
 /// # Errors
-/// When the citation names no test, or Cargo cannot be started. A failed build is not an error: the
+/// When there is none, and then the message ends with "does not exist", or when it can mean more than one.
+pub(crate) fn named_test(root: &Path, tests: &TestIndex, cited: &str) -> Result<Named, String> {
+    let path = cited_path(cited);
+    tests.resolve(path, root)?;
+    let parts: Vec<&str> = path.split("::").collect();
+    let [_, modules @ .., name] = &parts[..] else {
+        return Err(format!("`{path}` names a file: write `module::test_name`"));
+    };
+    let files: Vec<&str> = tests.files_of(path).into_iter().collect();
+    let [file] = files[..] else {
+        return Err(format!("`{path}` can be a test in {}: write the whole path, `{}::{name}`", files.join(" and in "), files.first().unwrap_or(&"")));
+    };
+    let dir = package_dir(root, file).ok_or_else(|| format!("{file} belongs to no Cargo package"))?;
+    let full = root.join(file);
+    let inside = full.strip_prefix(&dir).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+    // The modules that the file itself is, from the root of its crate.
+    let mut way: Vec<&str> = inside.trim_end_matches(".rs").split('/').collect();
+    let root_parts = if way.starts_with(&["src", "bin"]) { 3 } else if way.first() == Some(&"tests") { 2 } else { 1 };
+    way.drain(..root_parts.min(way.len()));
+    if matches!(way.last(), Some(&"mod" | &"lib" | &"main")) {
+        way.pop();
+    }
+    let known = (0..=modules.len()).rev().find(|n| way.ends_with(&modules[..*n])).unwrap_or(0);
+    let asked = modules[known..].join("::");
+    let text = fs::read_to_string(&full).map_err(|e| format!("{file}: {e}"))?;
+    let all = modules_around(&text, name);
+    let matching: Vec<&String> = all.iter().filter(|around| asked.is_empty() || **around == asked).collect();
+    let join = |around: &str| way.iter().copied().chain([around, *name]).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("::");
+    match matching[..] {
+        [around] => Ok(Named { file: file.to_string(), full: join(around) }),
+        [] => {
+            let has: Vec<String> = all.iter().map(|around| format!("`{}`", join(around))).collect();
+            Err(format!("{file} has {}, and `{}` does not exist", has.join(" and "), join(&asked)))
+        }
+        _ if asked.is_empty() => {
+            let each: Vec<String> = all.iter().map(|around| format!("`{file}::{}`", [around.as_str(), *name].join("::").trim_start_matches("::"))).collect();
+            Err(format!("`{path}` can be {}: write which", each.join(" or ")))
+        }
+        _ => Err(format!("{file} has two tests called `{}`, for different builds: give them different names", join(&asked))),
+    }
+}
+
+/// For each test called `name` in `text`, the modules of this file around it, by their indentation: `phone::tests`. A file that is not
+/// laid out like that gives names the harness does not have, and then nothing counts.
+fn modules_around(text: &str, name: &str) -> Vec<String> {
+    // Without comments and texts: `// mod prices {` is no module.
+    let text = code_only(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let (mut found, mut armed) = (Vec::new(), false);
+    for (at, line) in lines.iter().enumerate() {
+        let bare = line.trim();
+        if bare.starts_with("#[test]") || bare.starts_with("#[tokio::test") {
+            armed = true;
+        } else if armed && let Some(function) = function_name(bare) {
+            armed = false;
+            if function != name {
+                continue;
+            }
+            let (mut modules, mut within) = (Vec::new(), indent(line));
+            for above in lines[..at].iter().rev().filter(|above| !above.trim().is_empty()) {
+                let module = above.trim().trim_end_matches('{').split_once("mod ").map(|(_, module)| module.trim());
+                if let Some(module) = module.filter(|_| indent(above) < within && above.trim_end().ends_with('{')) {
+                    (within, modules) = (indent(above), [vec![module], modules].concat());
+                }
+            }
+            found.push(modules.join("::"));
+        }
+    }
+    found
+}
+
+/// Finds the test a citation names and runs it, and no other.
+///
+/// # Errors
+/// When the citation does not name one test, or Cargo cannot be started. A failed build is not an error: the
 /// outcome is [`Outcome::NotRun`].
 pub(crate) fn run_cited(root: &Path, tests: &TestIndex, cited: &str, features: Option<&str>) -> Result<CitedRun, String> {
-    let path = cited_path(cited);
-    let file = tests.resolve(path, root)?;
-    let name = path.rsplit("::").next().filter(|_| path.contains("::"));
-    let name = name.ok_or_else(|| format!("`{path}` names a file; a receipt needs `module::test_name`"))?;
+    let Named { file, full } = named_test(root, tests, cited)?;
     let dir = package_dir(root, &file).ok_or_else(|| format!("{file} belongs to no Cargo package"))?;
-    let full = root.join(&file);
-    let inside = full.strip_prefix(&dir).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
-    let stem = inside.rsplit('/').next().unwrap_or_default().trim_end_matches(".rs").to_string();
-
-    let mut args: Vec<String> = match inside.strip_prefix("tests/") {
-        Some(rest) => {
-            let target = rest.split('/').next().unwrap_or_default().trim_end_matches(".rs");
-            vec!["--test".to_string(), target.to_string()]
-        }
-        None if inside.starts_with("src/bin/") || inside == "src/main.rs" || !dir.join("src/lib.rs").exists() => {
-            vec!["--bins".to_string()]
-        }
-        None => vec!["--lib".to_string()],
+    let path = root.join(&file);
+    let inside = path.strip_prefix(&dir).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+    let target = |rest: &str| rest.split('/').next().unwrap_or_default().trim_end_matches(".rs").to_string();
+    let mut args: Vec<String> = if let Some(rest) = inside.strip_prefix("tests/") {
+        vec!["--test".to_string(), target(rest)]
+    } else if let Some(rest) = inside.strip_prefix("src/bin/") {
+        vec!["--bin".to_string(), target(rest)]
+    } else if inside == "src/main.rs" || !dir.join("src/lib.rs").exists() {
+        vec!["--bins".to_string()]
+    } else {
+        vec!["--lib".to_string()]
     };
     if let Some(features) = features {
         args.extend(["--features".to_string(), features.to_string()]);
     }
-    args.extend(["--".to_string(), name.to_string()]);
+    args.extend(["--".to_string(), "--exact".to_string(), full.clone()]);
     let run = run_cargo(root, &dir, "test", &args)?;
-
-    let named: Vec<&(String, TestResult)> =
-        run.results.iter().filter(|(test, _)| test.rsplit("::").next() == Some(name)).collect();
-    // Two modules can hold tests of one name; the cited file decides. Where another file of the package has one too, the
-    // module has to be the whole way to the cited file: the cited test can be left out of this build, and its namesake not.
-    let others = tests.files_with(name).iter().filter(|other| **other != file && package_dir(root, other).as_ref() == Some(&dir)).count();
-    let way = inside.trim_start_matches("src/").trim_end_matches(".rs").trim_end_matches("/mod").replace('/', "::");
-    let is_root = inside.starts_with("tests/") || ["src/lib.rs", "src/main.rs"].contains(&inside.as_str()) || inside.starts_with("src/bin/");
-    let text = fs::read_to_string(&full).unwrap_or_default();
-    let is_cited = |test: &str| match (others, is_root) {
-        (0, _) => test.split("::").any(|part| part == stem),
-        // A root has the tests that stand in it, by themselves or in a `mod tests { .. }`, and none of a module in a file.
-        (_, true) => test.split_once("::").is_none_or(|(module, _)| text.contains(&format!("mod {module} {{"))),
-        (_, false) => test.starts_with(&format!("{way}::")),
+    let of_it: Vec<TestResult> = run.results.iter().filter(|(test, _)| *test == full).map(|(_, result)| *result).collect();
+    let outcome = match of_it[..] {
+        [TestResult::Ok] if run.exit_code == Some(0) => Outcome::Passed,
+        [TestResult::Failed] => Outcome::Failed,
+        // Two programs of one package can each have a test of that name. Neither is the one that was meant.
+        _ => Outcome::NotRun,
     };
-    let in_file: Vec<TestResult> = named.iter().filter(|(test, _)| is_cited(test)).map(|(_, r)| *r).collect();
-    let matched = match (in_file.is_empty(), named.as_slice()) {
-        (false, _) => in_file,
-        (true, [only]) if others == 0 => vec![only.1],
-        (true, _) => Vec::new(),
-    };
-    let outcome = if matched.contains(&TestResult::Failed) {
-        Outcome::Failed
-    } else if !matched.is_empty() && matched.iter().all(|r| *r == TestResult::Ok) && run.exit_code == Some(0) {
-        Outcome::Passed
-    } else {
-        Outcome::NotRun
-    };
-    Ok(CitedRun { file, outcome, run })
+    Ok(CitedRun { file, full, outcome, run })
 }
 
 /// A directory of receipts and the key that seals them.
@@ -350,6 +415,7 @@ impl ReceiptStore {
             recorded_unix: now_unix(),
             tool: format!("scion {}", env!("CARGO_PKG_VERSION")),
             criterion: criterion.map(str::to_string),
+            ran: Some(format!("{}::{}", cited_run.file, cited_run.full)),
             source: source.filter(|before| sdlc::source(root).as_ref() == Ok(before)),
             seal: String::new(),
         };
@@ -503,7 +569,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let store = ReceiptStore::default();
     if let [named] = &tests[..] && sdlc::is_record(named) {
-        return run_criteria(&store, &root, named, features.as_deref(), json);
+        // A pass with something the app is not built with says nothing of the app.
+        let flags = std::env::vars().filter(|(name, value)| name.ends_with("RUSTFLAGS") && value.contains("--cfg"));
+        if let Some(with) = flags.map(|(name, _)| name).next().or_else(|| features.map(|_| "--features".to_string())) {
+            return Err(format!("nothing was run: a criterion is about the app as it is built, and {with} makes another one of it").into());
+        }
+        return run_criteria(&store, &root, named, json);
     }
     let mut receipts = Vec::new();
     for test in &tests {
@@ -533,11 +604,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Runs every test that the criteria of `named` name.
-fn run_criteria(store: &ReceiptStore, root: &Path, named: &str, features: Option<&str>, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn run_criteria(store: &ReceiptStore, root: &Path, named: &str, json: bool) -> Result<(), Box<dyn std::error::Error>> {
     let (mut receipts, mut wrong) = (Vec::new(), 0);
     for (id, criterion, test) in sdlc::tests_of(root, named)? {
-        let receipt = store.issue_for(root, &test, features, Some(&criterion))?;
-        let same = |other: &Receipt| other.criterion == receipt.criterion && other.source == receipt.source && other.outcome != receipt.outcome;
+        let receipt = store.issue_for(root, &test, None, Some(&criterion))?;
+        let same = |other: &Receipt| other.ran == receipt.ran && other.source == receipt.source && other.outcome != receipt.outcome;
         let said = match receipt.outcome {
             _ if receipt.source.is_none() => "not executed: the files were changed while it ran, so run it again".to_string(),
             Outcome::NotRun => match store.why_not_built(&receipt) {

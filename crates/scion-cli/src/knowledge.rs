@@ -1076,9 +1076,10 @@ impl TestIndex {
         }
     }
 
-    /// The files that have a test called `name`.
-    pub(crate) fn files_with(&self, name: &str) -> &[String] {
-        self.tests.get(name).map(Vec::as_slice).unwrap_or_default()
+    /// Every file that has the test `cited`, by the first part of its name. A citation that means one test finds one.
+    pub(crate) fn files_of(&self, cited: &str) -> BTreeSet<&str> {
+        let (scope, name) = cited.rsplit_once("::").unwrap_or_default();
+        self.tests.get(name).into_iter().flatten().filter(|file| is_module_of(scope, file)).map(String::as_str).collect()
     }
 
     /// Resolves a citation such as `storage::tests::name — why`, `web_tests::name`,
@@ -1098,14 +1099,7 @@ impl TestIndex {
             };
         };
         let files = self.tests.get(name).map(Vec::as_slice).unwrap_or_default();
-        let module = scope.split("::").next().unwrap_or_default();
-        let hit = files.iter().find(|file| {
-            if module.contains('/') {
-                return file.as_str() == module;
-            }
-            let wanted = module.replace('_', "-");
-            file.split('/').any(|part| part.trim_end_matches(".rs").replace('_', "-") == wanted)
-        });
+        let hit = files.iter().find(|file| is_module_of(scope, file));
         match (hit, files.first()) {
             (Some(file), _) => Ok(file.clone()),
             (None, Some(other)) => Err(format!("regression test `{path}`: `{name}` exists, but in {other}")),
@@ -1114,7 +1108,17 @@ impl TestIndex {
     }
 }
 
-fn function_name(line: &str) -> Option<&str> {
+/// Whether the first part of `scope` is `file`, or the name of it, of a directory it is in or of its crate.
+fn is_module_of(scope: &str, file: &str) -> bool {
+    let module = scope.split("::").next().unwrap_or_default();
+    if module.contains('/') {
+        return file == module;
+    }
+    let wanted = module.replace('_', "-");
+    file.split('/').any(|part| part.trim_end_matches(".rs").replace('_', "-") == wanted)
+}
+
+pub(crate) fn function_name(line: &str) -> Option<&str> {
     let rest = line.split_once("fn ").filter(|(before, _)| {
         before.split_whitespace().all(|w| matches!(w, "async") || w.starts_with("pub"))
     })?;

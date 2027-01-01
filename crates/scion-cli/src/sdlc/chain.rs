@@ -10,7 +10,9 @@
 //! approve. Somebody who was taken off cannot go on from before that. They can sign a list from before that without the others, and then
 //! nobody may approve until it is taken out of the history: a former approver who can still push can block, and cannot approve.
 //!
-//! What is not in the chain is that an entry is missing from its end. Git has that: no signature it ever had may be gone.
+//! What is not in the chain is that an entry is missing from its end. Git has that: **every signed entry it ever had is read here and
+//! counts here**, whatever its file was called, in whichever directory the chain was, and on whichever side of a merge. What cannot
+//! be asked, because Git does not have all of it, is not verified.
 //! Scion makes no signature, asks for no private key and holds none. All this shows that something was changed. It does not
 //! stop somebody who can rewrite the history, or who has a shell on this computer.
 
@@ -43,6 +45,8 @@ pub(super) struct Entry {
     /// Of its text. This is what later entries name.
     pub(super) hash: String,
     pub(super) file: String,
+    /// Further files with the same text.
+    copies: Vec<String>,
     /// The id of a record, or [`APPROVERS`].
     pub(super) about: String,
     pub(super) is_approval: bool,
@@ -86,14 +90,19 @@ impl Chain {
     /// Reads and verifies the chain of the project at `root`.
     pub(super) fn read(root: &Path) -> Self {
         let mut chain = Self::default();
+        let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if let Err((file, why)) = is_plain(root) {
+            chain.wrong(&file, why);
+        }
         let (mut waiting, mut files): (Vec<Entry>, Vec<PathBuf>) = (Vec::new(), Vec::new());
         files.extend(fs::read_dir(root.join(DIR)).into_iter().flatten().flatten().map(|entry| entry.path()));
         files.sort();
         for path in files.iter().filter(|path| path.extension().is_some_and(|x| x == "toml")) {
             match Entry::read(path) {
-                // A copy says what the entry says.
-                Ok(entry) if entry.is_signed && waiting.iter().any(|other| other.hash == entry.hash) => {}
-                Ok(entry) if entry.is_signed => waiting.push(entry),
+                Ok(entry) if entry.is_signed => match waiting.iter_mut().find(|other| other.hash == entry.hash) {
+                    Some(same) => same.copies.push(entry.file),
+                    None => waiting.push(entry),
+                },
                 Ok(entry) => chain.drafts.push(entry),
                 Err(why) => chain.wrong(&name(path), why),
             }
@@ -101,9 +110,9 @@ impl Chain {
         for signature in files.iter().filter(|path| path.extension().is_some_and(|x| x == "sig") && !path.with_extension("").exists()) {
             chain.wrong(&name(signature), "this signs an entry that is not there: an entry is never taken away, bring it back from Git".to_string());
         }
-        match gone(root) {
+        match gone(root, &waiting.iter().map(|entry| entry.hash.clone()).collect()) {
             Ok(gone) => gone.into_iter().for_each(|file| {
-                chain.wrong(&file, format!("Git had this signature and it is gone: an entry is never taken away. Bring it back: `git log --full-history -- {file}`"));
+                chain.wrong(&file, format!("Git had this entry with its signature and it is gone: an entry is never taken away. Bring both files back: `git log --full-history -- ':(top,icase){file}*'`"));
             }),
             Err(why) => chain.trouble = Some(why),
         }
@@ -208,20 +217,28 @@ impl Chain {
         self.last(&about).into_iter().map(|at| &self.entries[at]).collect()
     }
 
+    /// The entry that was written to approve this text and is not signed yet, if it is one that somebody can sign here: after all
+    /// that is here now and, for a release, of the source that is here. Whoever asks is told to sign it, so it has to be what they see.
+    pub(super) fn draft(&self, id: &str, digest: &str, source: &[String]) -> Option<&Entry> {
+        let ends: BTreeSet<String> = self.ends().into_iter().collect();
+        let is_it = |draft: &&Entry| {
+            let after: BTreeSet<String> = draft.after.iter().cloned().collect();
+            draft.about == id && draft.record == digest && draft.is_approval && draft.source == source && after == ends
+        };
+        self.drafts.iter().find(is_it)
+    }
+
     /// What was said last of the record `id`, whose hash is `digest` and whose work is that of `owner`.
     pub(super) fn word(&self, id: &str, digest: &str, owner: Option<&str>) -> Word {
         let latest = self.latest(id);
         let open = |why: String| Word::Open(format!("{id} ({why})"));
         let who = |entry: &Entry| format!("{} {}", entry.by, if entry.is_approval { "approved" } else { "rejected" });
         match latest[..] {
-            [] => match self.drafts.iter().find(|draft| draft.about == id && draft.record == digest) {
-                Some(draft) => open(format!("waits for the signature of {}", draft.by)),
-                None => open("nobody has signed it".to_string()),
-            },
+            [] => open("nobody has signed it".to_string()),
             [one] if !one.is_approval => open(format!("{} it", who(one))),
             _ if latest.iter().all(|entry| entry.is_approval && entry.record == digest) => {
                 // Where there is somebody else, nobody approves their own work.
-                match owner.filter(|owner| self.people.len() > 1 && latest.iter().all(|entry| entry.by == *owner)) {
+                match owner.filter(|owner| self.people.len() > 1 && latest.iter().all(|entry| entry.by.eq_ignore_ascii_case(owner.trim()))) {
                     Some(owner) => open(format!("it is the work of {owner}, who approved it: another one has to")),
                     None => Word::Approved,
                 }
@@ -286,9 +303,13 @@ impl Entry {
     /// When there is no `ssh-keygen` to ask.
     fn signer(&self, root: &Path, people: &People) -> Result<Option<String>, String> {
         // Git may have changed the line ends of both files since the signature was made.
-        let path = root.join(&self.file);
-        let (Ok(source), Ok(signature)) = (read_text(&path), read_text(&path.with_extension("toml.sig"))) else { return Ok(None) };
-        self.signed_by(people, &source, &signature)
+        for path in std::iter::once(&self.file).chain(&self.copies).map(|file| root.join(file)) {
+            let (Ok(source), Ok(signature)) = (read_text(&path), read_text(&path.with_extension("toml.sig"))) else { continue };
+            if let Some(signer) = self.signed_by(people, &source, &signature)? {
+                return Ok(Some(signer));
+            }
+        }
+        Ok(None)
     }
 
     fn signed_by(&self, people: &People, source: &str, signature: &str) -> Result<Option<String>, String> {
@@ -325,18 +346,44 @@ fn name(path: &Path) -> String {
     format!("{DIR}/{}", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
-/// The signatures that Git ever had in a chain of this repository, on any side of a merge and in any directory, and that are gone.
-/// By their contents, so that a project can be moved: one that was in this chain has to be in it, and any other in this one or in
-/// that of another project. One that nobody in any list made was never an approval: it
-/// may go, or a wrong key could not be put right.
+/// The files of the chain below `root` that were read as an entry, from `root`, and whether it is signed.
+pub(super) fn entry_files(root: &Path) -> Vec<(String, bool)> {
+    let files = fs::read_dir(root.join(DIR)).into_iter().flatten().flatten().map(|entry| entry.path());
+    files.filter(|path| path.extension().is_some_and(|x| x == "toml")).filter_map(|path| Some((name(&path), Entry::read(&path).ok()?.is_signed))).collect()
+}
+
+/// Whether the chain is a plain directory with its own name, here and in Git. Behind a link or in other letters Git would be asked about
+/// a place where it has nothing.
+fn is_plain(root: &Path) -> Result<(), (String, String)> {
+    let mut at = root.to_path_buf();
+    for part in DIR.split('/') {
+        let names = fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+        let names: Vec<String> = names.filter(|name| name.eq_ignore_ascii_case(part)).collect();
+        let Some(name) = names.iter().find(|name| *name == part).or(names.first()) else { break };
+        at.push(name);
+        if name != part || fs::symlink_metadata(&at).is_ok_and(|kind| kind.is_symlink()) {
+            return Err((DIR.to_string(), format!("`{}` has to be a directory of this name, and no link and not in other letters", at.display())));
+        }
+    }
+    let listed = git(root, &["ls-files", "-z", "--", &format!(":(icase){DIR}")]).unwrap_or_default();
+    match listed.split('\0').find(|file| !file.is_empty() && !file.starts_with(&format!("{DIR}/"))) {
+        Some(other) => Err((other.to_string(), format!("Git has this in other letters than `{DIR}`, or as a link: `git mv` it"))),
+        None => Ok(()),
+    }
+}
+
+/// The entries that Git ever had with a good signature, on any side of a merge, and that are not among `here`, by file. Of this project:
+/// those of every directory that this chain ever was in, which is one that had an entry of it. And those of a directory that is no project
+/// any more, or the chain could be left behind and another begun.
+///
+/// An entry with a signature that nobody in any list made was never one. It may go, or a wrong key could not be put right.
 ///
 /// # Errors
-/// When Git does not have the whole history.
-fn gone(root: &Path) -> Result<BTreeSet<String>, String> {
-    let own = root.join(DIR);
+/// When Git does not have all of it.
+fn gone(root: &Path, here: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
     if git(root, &["rev-parse", "--git-dir"]).is_err() {
         let why = "this is no Git repository, and it is Git that knows whether an entry is missing";
-        return if own.is_dir() { Err(why.to_string()) } else { Ok(BTreeSet::new()) };
+        return if root.join(DIR).is_dir() { Err(why.to_string()) } else { Ok(BTreeSet::new()) };
     }
     if git(root, &["rev-parse", "--verify", "HEAD^{commit}"]).is_err() {
         return Ok(BTreeSet::new());
@@ -344,44 +391,65 @@ fn gone(root: &Path) -> Result<BTreeSet<String>, String> {
     if git(root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
         return Err("this clone has only the newest commits: `git fetch --unshallow`".to_string());
     }
-    let every = format!(":(top,glob)**/{DIR}/*");
-    // Each commit against each of its parents: without that, Git leaves out the side of a merge that lost.
-    let log = git(root, &["log", "--full-history", "-m", "--root", "--raw", "--no-abbrev", "--no-renames", "--format=", "HEAD", "--", &every])?;
-    let mut had: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for line in log.lines().filter(|line| line.starts_with(':')) {
-        // `:<mode> <mode> <blob> <blob> <letter>\t<path>`, before and after.
-        let Some((about, path)) = line.split_once('\t') else { continue };
-        had.entry(path).or_default().extend(about.split(' ').skip(2).take(2).filter(|blob| blob.bytes().any(|b| b != b'0')));
-    }
-    let blob = |blob: &&str| git(root, &["cat-file", "blob", blob]).map(|text| text.replace("\r\n", "\n")).unwrap_or_default();
-    let top = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?.trim_end());
-    let listed = git(&top, &["ls-files", "-z", "--cached", "--others", "--", &every])?;
-    let is_project = |file: &&str| file.split_once(DIR).is_some_and(|(project, _)| Settings::is_set(&top.join(project)) == Some(true));
-    let there: BTreeSet<String> = listed.split('\0').filter(is_project).filter_map(|file| read_text(&top.join(file)).ok()).collect();
-    let here: BTreeSet<String> = fs::read_dir(&own).into_iter().flatten().flatten().filter_map(|entry| read_text(&entry.path()).ok()).collect();
-    let prefix = format!("{}{DIR}/", git(root, &["rev-parse", "--show-prefix"])?.trim_end());
-    let was_here: BTreeSet<&str> = had.iter().filter(|(path, _)| path.starts_with(&prefix)).flat_map(|(_, blobs)| blobs.iter().copied()).collect();
-    let mut gone = BTreeSet::new();
-    let mut everybody: Option<People> = None;
-    for (path, signatures) in had.iter().filter(|(path, _)| path.ends_with(".sig")) {
-        for id in signatures {
-            let signature = blob(id);
-            if here.contains(&signature) || (!was_here.contains(id) && there.contains(&signature)) {
-                continue;
-            }
-            let texts: Vec<String> = had.get(path.trim_end_matches(".sig")).into_iter().flatten().map(blob).collect();
-            let everybody = everybody.get_or_insert_with(|| {
-                let all = had.iter().filter(|(path, _)| path.ends_with(".toml")).flat_map(|(_, blobs)| blobs).map(blob);
-                all.filter_map(|text| Entry::parse(&text).ok()).flat_map(|entry| entry.people).collect()
-            });
-            for text in texts {
-                if let Ok(entry) = Entry::parse(&text)
-                    && entry.signed_by(everybody, &text, &signature)?.is_some()
-                {
-                    gone.insert((*path).to_string());
-                }
+    // Every text that each file ever had, by its path in small letters. Each commit against each of its parents: without that, Git leaves
+    // out the side of a merge that lost. With `-z`, or it writes `caf\303\251` for `café`.
+    let ask = |files: &str| {
+        let log = ["log", "--full-history", "-m", "--root", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=", "HEAD", "--", files];
+        let log = git(root, &log)?;
+        let mut had: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut parts = log.split('\0').map(|part| part.trim_start_matches('\n'));
+        while let Some(part) = parts.next() {
+            // `:<mode> <mode> <blob> <blob> <letter>`, before and after, and then the path.
+            if let Some(about) = part.strip_prefix(':') {
+                let blobs = about.split(' ').skip(2).take(2).filter(|blob| blob.bytes().any(|b| b != b'0'));
+                had.entry(parts.next().unwrap_or_default().to_lowercase()).or_default().extend(blobs.map(str::to_string));
             }
         }
+        Ok::<_, String>(had)
+    };
+    let had = ask(&format!(":(top,glob,icase)**/{DIR}/*"))?;
+    let directory = |file: &str| file.rsplit_once('/').map_or(String::new(), |(directory, _)| directory.to_string());
+    let mut own: BTreeSet<String> = ask(&format!(":(glob,icase){DIR}/*"))?.keys().map(|file| directory(file)).collect();
+    let mut texts: BTreeMap<&str, String> = BTreeMap::new();
+    for blob in had.values().flatten() {
+        let text = git(root, &["cat-file", "blob", blob]).map_err(|_| "this clone does not have every earlier file: `git fetch --refetch` from a full one".to_string())?;
+        texts.insert(blob, text.replace("\r\n", "\n"));
+    }
+    let of = |file: &str| had.get(file).into_iter().flatten().map(|blob| texts[blob.as_str()].as_str());
+    let everybody: People = texts.values().filter_map(|text| Entry::parse(text).ok()).flat_map(|entry| entry.people).collect();
+    // The signed entries of each directory.
+    let mut signed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for file in had.keys().filter(|file| had.contains_key(&format!("{file}.sig"))) {
+        for (text, entry) in of(file).filter_map(|text| Some((text, Entry::parse(text).ok()?))) {
+            let mut is_signed = here.contains(&entry.hash);
+            for signature in of(&format!("{file}.sig")) {
+                is_signed = is_signed || entry.signed_by(&everybody, text, signature)?.is_some();
+            }
+            if is_signed {
+                signed.entry(directory(file)).or_default().insert(entry.hash, file.clone());
+            }
+        }
+    }
+    // Where this chain was: here, and wherever one of its entries was.
+    let mut ours: BTreeSet<String> = here.clone();
+    loop {
+        let joined = signed.iter().filter(|(place, entries)| own.contains(*place) || entries.keys().any(|hash| ours.contains(hash)));
+        let (places, hashes): (Vec<String>, Vec<Vec<String>>) = joined.map(|(place, entries)| (place.clone(), entries.keys().cloned().collect())).unzip();
+        let before = (own.len(), ours.len());
+        own.extend(places);
+        ours.extend(hashes.into_iter().flatten());
+        if before == (own.len(), ours.len()) {
+            break;
+        }
+    }
+    let top = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n'));
+    let listed = git(&top, &["ls-files", "-z", "--cached", "--others", "--", &format!(":(glob)**/{DIR}/*.toml")])?;
+    let is_project = |file: &&str| file.split_once(DIR).is_some_and(|(project, _)| Settings::is_set(&top.join(project)) == Some(true));
+    let there: BTreeSet<String> = listed.split('\0').filter(is_project).filter_map(|file| Entry::read(&top.join(file)).ok()).filter(|entry| entry.is_signed).map(|entry| entry.hash).collect();
+    let mut gone = BTreeSet::new();
+    for (place, entries) in &signed {
+        let missing = entries.iter().filter(|(hash, _)| !here.contains(*hash) && (own.contains(place) || !there.contains(*hash)));
+        gone.extend(missing.map(|(_, file)| file.clone()));
     }
     Ok(gone)
 }

@@ -40,6 +40,8 @@ pub(super) fn misuses(place: &str, keys: &Keys, must: &[&str], may: &[&str], lis
             }
             Value::List(_) if !lists.contains(&key) => wrong.push(format!("{place}`{key}` is one text and not a list")),
             Value::Text(_) if lists.contains(&key) => wrong.push(format!("{place}`{key}` is a list: [\"...\"]")),
+            // A title goes into lines and lists, and would write further ones there.
+            Value::Text(text) if key != "text" && text.contains('\n') => wrong.push(format!("{place}`{key}` is one line")),
             Value::Text(text) if text.trim().is_empty() => wrong.push(format!("{place}`{key}` is empty: fill it in, or take the line out")),
             _ => {}
         }

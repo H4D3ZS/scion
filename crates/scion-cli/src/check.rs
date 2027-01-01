@@ -1272,7 +1272,7 @@ fn sensitive_key_in_literal(window: &str) -> Option<&'static str> {
 
 /// `src` with comments and the insides of string and character literals blanked, byte for byte, so
 /// that positions in one are positions in the other. String delimiters stay.
-fn code_only(src: &str) -> String {
+pub(crate) fn code_only(src: &str) -> String {
     let bytes = src.as_bytes();
     let len = bytes.len();
     let mut code = String::with_capacity(len);

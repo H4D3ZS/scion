@@ -20,7 +20,7 @@ pub(crate) fn page(root: &Path, generated: &str) -> Option<String> {
     let settings = Settings::read(root).ok().flatten()?;
     let records = Records::read(root);
     let row = |record: &Record| {
-        let title = record.text("title").or(record.text("version")).unwrap_or_default().replace('|', "\\|");
+        let title = record.text("title").or(record.text("version")).unwrap_or_default().replace('\n', " ");
         let state = record.text("state").map_or_else(String::new, |state| format!(", {state}"));
         format!("- **{}**{state}: {title}\n", record.id)
     };
