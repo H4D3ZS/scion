@@ -5,8 +5,8 @@
 #
 #   scripts/android-notifications.sh <serial> [part ...]   # an emulator that is up, with API 33 or later, without Play
 #
-# The parts are: whose transfers many closed answers strangers shared accounts reminders clock stop taps restart late. Without
-# one, all of them. It prints one line for each check, `passed` or `failed`, a line `measured` for what only a system can say, and
+# The parts are: whose transfers many closed answers strangers shared accounts reminders clock stop taps leave restart late.
+# Without one, all of them. It prints one line for each check, `passed` or `failed`, a line `measured` for what only a system can say, and
 # ends with 1 if one failed. A screenshot of each step is in the folder that it names at the end. The taps are made in the shade
 # itself, by what is written there. The clock is set, so the image has to allow `adb root`.
 #
@@ -14,11 +14,15 @@
 # has failed, whatever it was about. What must not be there is looked for in a place where something else was just found.
 # `crates/scion-cli/tests/android_notifications_script.rs` runs this with an `adb` that answers nothing.
 #
+# Two things can be set. `SCION_UI` is a command that drives the screen of this emulator instead of `adb shell input`: it is called
+# with `press x y`, `swipe x y x y`, `type text`, `back`, `home`, `open app`, `keyboard enter`, `hardware-button sleep`,
+# `screenshot file` and `snapshot --raw --json`. `SCION_APK` is a package that is built already, which is then installed and nothing is compiled.
+#
 # For `transfers` and `closed` it is a server on this computer, over https, with a certificate that is made for the run. The
 # emulator trusts it until it is restarted. Nothing leaves the computer.
 set -u
 serial=${1:?usage: $0 <serial of an emulator> [part ...]}; shift
-all="whose transfers many closed answers strangers shared accounts reminders clock stop taps restart late"
+all="whose transfers many closed answers strangers shared accounts reminders clock stop taps leave restart late"
 parts=${*:-$all}
 for part in $parts; do [[ " $all " = *" $part "* ]] || { echo "there is no part $part: $all"; exit 2; }; done
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -49,9 +53,48 @@ is_number() { [[ "$1" =~ ^-?[0-9]+$ ]]; }
 
 # --- The screen ---
 
-shot() { on exec-out screencap -p >"$out/$1.png"; }
+# The lines of `uiautomator dump`, from a snapshot in JSON.
+as_dump='
+import json, sys
+print("<hierarchy>")
+for node in json.load(sys.stdin)["data"]["nodes"]:
+    at = node.get("rect")
+    if not at or not node.get("visibleToUser", True): continue
+    said = " ".join(str(node.get(key, "")) for key in ("label", "value", "identifier")).replace("\n", " ").replace(">", " ")
+    print("<node said=\"%s\" bounds=\"[%d,%d][%d,%d]\" />" % (said, at["x"], at["y"], at["x"] + at["width"], at["y"] + at["height"]))
+'
+
+ui=${SCION_UI:-}
+# All that a hand would do goes through these.
+drive() { $ui "$@" </dev/null >"$out/ui.log" 2>&1 || { blind ui "the screen could not be driven: $* ($(head -c 200 "$out/ui.log" | tr '\n' ' '))"; return 1; }; }
+# A tap in the shade is outside of the app, which such a command may call a mistake after it has made it. What the tap did is looked
+# at by the check that follows.
+press() {
+  if [ -z "$ui" ]; then sh "input tap $1 $2"; return; fi
+  drive press "$1" "$2" && return
+  grep -q "tap likely escaped the app" "$out/ui.log" && sighted ui
+}
+swipe() { if [ -n "$ui" ]; then drive swipe "$1" "$2" "$3" "$4"; else sh "input swipe $1 $2 $3 $4 300"; fi; }
+write() { if [ -n "$ui" ]; then drive type "$1"; else sh "input text $1"; fi; }
+enter() { if [ -n "$ui" ]; then drive keyboard enter; else sh 'input keyevent ENTER'; fi; }
+go_back() { if [ -n "$ui" ]; then drive back --system; else sh 'input keyevent BACK'; fi; }
+go_home() { if [ -n "$ui" ]; then drive home; else sh 'input keyevent HOME'; fi; }
+launch() { if [ -n "$ui" ]; then drive open "$app"; else sh "monkey -p $app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"; fi; }
+# Opens the app as somebody else does, with $@ as the arguments of `am start`: another app, or the tap on a push of a service.
+opened_with() {
+  local arg args=(); if [ -z "$ui" ]; then stranger "am start -n $activity $*" >/dev/null; return; fi
+  for arg in "$@"; do args+=(--launch-args "$arg"); done; drive open "$app" --activity "$activity" "${args[@]}"
+}
+dark() { if [ -n "$ui" ]; then drive hardware-button sleep; else sh 'input keyevent SLEEP'; fi; }
+bright() { if [ -n "$ui" ]; then drive hardware-button wake; else sh 'input keyevent WAKEUP'; fi; }
+# From the edge at the top, as a finger does it.
+shade() { if [ -n "$ui" ]; then drive swipe 300 5 300 1400; else sh 'cmd statusbar expand-notifications'; fi; sleep 1; }
+shot() { if [ -n "$ui" ]; then drive screenshot "$out/$1.png"; else on exec-out screencap -p >"$out/$1.png"; fi; }
 screen() {
-  local seen; seen=$(sh 'rm -f /sdcard/scion.xml; uiautomator dump /sdcard/scion.xml >/dev/null 2>&1; cat /sdcard/scion.xml')
+  local seen
+  # Android lets one program at a time read the screen, so with a command of its own that is the one which reads it.
+  if [ -n "$ui" ]; then seen=$($ui snapshot --raw --json </dev/null 2>/dev/null | python3 -c "$as_dump" 2>/dev/null)
+  else seen=$(sh 'rm -f /sdcard/scion.xml; uiautomator dump /sdcard/scion.xml >/dev/null 2>&1; cat /sdcard/scion.xml'); fi
   if [[ "$seen" = *"<hierarchy"*"<node"* ]]; then sighted screen; else blind screen "the screen could not be read"; fi
   printf '%s' "$seen" | tr '>' '\n'
 }
@@ -64,11 +107,19 @@ where() {
 tap() {
   local turn at
   for turn in 1 2 3 4 5 6 7 8 9; do
-    at=$(where "$1"); [ -n "$at" ] && { sighted tap; sh "input tap $at"; sleep 1; return 0; }
+    at=$(where "$1"); [ -n "$at" ] && { sighted tap; press $at; sleep 1; return 0; }
     # Down the page, and then up again.
-    case $turn in 1|2) ;; 3|4|5) sh 'input swipe 300 1500 300 700 300';; *) sh 'input swipe 300 700 300 1500 300';; esac; sleep 1
+    case $turn in 1|2) ;; 3|4|5) swipe 300 1500 300 700;; *) swipe 300 700 300 1500;; esac; sleep 1
   done
   blind tap "\"$1\" was not there to be tapped"; return 1
+}
+# A silent notification is folded up in the shade, with its buttons out of sight. This presses the arrow beside $1.
+unfold() {
+  local y at; y=$(where "$1" | cut -d' ' -f2); [ -n "$y" ] || { blind tap "\"$1\" was not there to be unfolded"; return 1; }
+  at=$(screen | grep -i '"Expand' | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' |
+    awk -v y="$y" '{m=($2+$4)/2; d=m-y; if (d<0) d=-d; if (d<120 && (n=="" || d<n)) {n=d; at=int(($1+$3)/2) " " int(m)}} END {print at}')
+  # One that is alone in the shade is open already.
+  [ -z "$at" ] || { press $at; sleep 1; }
 }
 sees() { local _; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(where "$1")" ] && return 0; sleep 1; done; return 1; }
 # That something is not on the screen says something only if what is there was read, and is the app: $2 is there.
@@ -104,17 +155,26 @@ pid() {
   printf '%s' "$said" | grep -o '^[0-9]*' | head -1
 }
 in_front() { dump front 'dumpsys activity activities' | grep -m1 'ResumedActivity' | grep -q "$app/"; }
-open_app() { sh "monkey -p $app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"; sleep 3; in_front || blind open "the app did not come to the front"; }
-home_screen() { open_app; sh 'input keyevent BACK'; sleep 1; open_app; mark; }
-shade() { sh 'cmd statusbar expand-notifications'; sleep 1; }
+open_app() { launch; sleep 3; in_front || blind open "the app did not come to the front"; }
+home_screen() { open_app; go_back; sleep 1; open_app; mark; }
 end_process() {
-  local _; for _ in 1 2 3 4 5; do sh 'input keyevent HOME'; sleep 1; sh "am kill $app"; sleep 1; [ -z "$(pid)" ] && { sighted process; return 0; }; done
+  local _; for _ in 1 2 3 4 5; do go_home; sleep 1; sh "am kill $app"; sleep 1; [ -z "$(pid)" ] && { sighted process; return 0; }; done
   blind process "the process of the app did not end"; return 1
 }
 # The alarms of notifications that wait to be due.
-alarms() { dump alarm 'dumpsys alarm' | grep -c 'tag=\*walarm\*:dev.scion.notification.DUE'; }
+# Only those: further down is a history of the ones that were taken back.
+pending() {
+  local said; said=$(dump alarm 'dumpsys alarm' | sed -n '/ pending alarms:/,/^  [A-Z][A-Za-z]* stats:/p')
+  [ -n "$said" ] || blind alarm "no list of pending alarms was found"; printf '%s\n' "$said"
+}
+alarms() { pending | grep -c 'tag=\*walarm\*:dev.scion.notification.DUE'; }
 is_shown() { dump shown 'dumpsys notification --noredact' | grep 'NotificationRecord(' | grep "pkg=$app" | grep -q "tag=$1 "; }
-answer() { tap "$1" || return; sleep 1; sh "input text $2"; sleep 1; if [ -n "$(where Send)" ]; then tap Send; else sh 'input keyevent ENTER'; fi; }
+# A field that has no focus yet takes no text, and what is typed goes to whatever has it. So the text is looked for first.
+answer() {
+  local _; tap "$1" || return; sleep 1
+  for _ in 1 2 3; do write "$2"; sleep 1; [ -n "$(where "$2")" ] && break; done
+  [ -n "$(where "$2")" ] || { blind tap "\"$2\" could not be typed"; return 1; }
+  if [ -n "$(where Send)" ]; then tap Send; else enter; fi; }
 now_ms() { local at; at=$(sh 'date +%s%3N'); is_number "$at" || { blind time "the time could not be read"; at=0; }; echo "$at"; }
 set_clock() {  # hhmm[.ss], today
   local day; day=$(sh 'date +%m%d%Y'); sh "date ${day:0:4}${1%.*}${day:4:4}.${1#*.} >/dev/null; am broadcast -a android.intent.action.TIME_SET >/dev/null 2>&1"
@@ -130,16 +190,27 @@ on root >/dev/null 2>&1; on wait-for-device
 [ "$(sh 'id -u')" = 0 ] || { echo "adb is not root on $serial, and the clock cannot be set: take an image without Play"; exit 2; }
 export ANDROID_SERIAL=$serial
 # With `--dir`: the name of the app and its modules are in its own directory.
-cargo run -q -p scion-cli --bin scion -- dev --once --platform android --dir examples/notifications --package notifications || exit 2
+if [ -n "${SCION_APK:-}" ]; then
+  on install -r "$SCION_APK" >/dev/null || { echo "$SCION_APK could not be installed"; exit 2; }
+else
+  cargo run -q -p scion-cli --bin scion -- dev --once --platform android --dir examples/notifications --package notifications || exit 2
+fi
 [ -n "$(sh "pm path $app")" ] || { echo "$app was not installed on $serial"; exit 2; }
+# A dialog over a slow system would be in the way of every tap. What crashed or hung is read in the log, and not on the screen.
+sh 'settings put global hide_error_dialogs 1; locksettings set-disabled true' >/dev/null
 sh 'settings put global auto_time 0; settings put global auto_time_zone 0'
 sh "pm clear $app >/dev/null"; open_app; mark
 tap "Allow notifications"; tap permission_allow_button; heard "allow: Authorized"; check "the user's answer comes back" $?
 
 # A crash that this script makes, so that the place where crashes are looked for is one where they are found.
-crashes() { dump crash 'logcat -d -b crash; dumpsys dropbox data_app_crash' | grep -cE "Process: $app|>>> $app"; }
-sh "am crash $app"; sleep 2; known=$(crashes); [ "$known" -ge 1 ]; check "a crash of the app would be seen" $?
-no_crash() { local now; now=$(crashes); [ "$now" -eq "$known" ]; check "nothing crashed" $?; known=$now; }
+# In the log, which a restart empties, and in the store of the system, which outlives it and has what did not answer too.
+logged() { dump crash 'logcat -d -b crash; dumpsys dropbox' | grep -cE "Process: $app|>>> $app"; }
+stored() { dump store 'for of in crash native_crash anr; do dumpsys dropbox --print data_app_$of; done' | grep -c "^Process: $app"; }
+sh "am crash $app"; sleep 2; known=$(logged); known_stored=$(stored); [ "$known" -ge 1 ] && [ "$known_stored" -ge 1 ]; check "a crash of the app would be seen" $?
+no_crash() {
+  local now now_stored; now=$(logged); now_stored=$(stored); [ "$now" -le "$known" ] && [ "$now_stored" -eq "$known_stored" ]; check "nothing crashed" $?
+  known=$now; known_stored=$now_stored
+}
 
 # Whose phone it is: over a sign-out, and after a start by the icon, where what runs first had no files once.
 whose() {
@@ -148,8 +219,8 @@ whose() {
   end_process; before=$(starts); open_app; after=$(starts)
   is_number "$before" && [ "$after" = $((before + 1)) ]; check "what runs before the app finds its files, by the icon ($before, $after)" $?
   sees "Pushes are for ben"; r=$?; shot whose; check "and it is still Ben's phone" $r
-  end_process; mark; stranger "am start -n $activity --es link notifications://orders/8 --es scion_for ben" >/dev/null; sees "Order 8"; check "a push for Ben opens its order" $?
-  end_process; mark; stranger "am start -n $activity --es link notifications://orders/7 --es scion_for mia" >/dev/null
+  end_process; mark; opened_with --es link notifications://orders/8 --es scion_for ben; sees "Order 8"; check "a push for Ben opens its order" $?
+  end_process; mark; opened_with --es link notifications://orders/7 --es scion_for mia
   heard "dropped a push for mia"; check "one for Mia is dropped" $?
   sees_no "Order 7" "Notifications"; check "and opens nothing" $?
 }
@@ -186,7 +257,7 @@ many() {
   home_screen; tap "Take everything back"; mark; tap "Seventy reminders"; heard "64 wait, and then" 40; check "the 65th is refused in words" $?
   count=$(alarms); [ "$count" -ge 60 ]; check "the others have their alarms ($count)" $?
   sh "am force-stop $app"; sleep 2; measured "alarms after a force stop" "$(alarms)"
-  open_app; sees "Seventy reminders"; check "the next start is one" $?
+  open_app; sees "Notifications"; check "the next start is one" $?
   count=$(alarms); [ "$count" -ge 60 ]; check "and sets them again ($count)" $?
   tap "Take everything back"; sleep 1; count=$(alarms); [ "$count" = 0 ]; check "all of them can be taken back ($count)" $?
 }
@@ -196,7 +267,9 @@ message() { home_screen; tap "Message in 5 s"; end_process; mark; sleep 8; shade
 # From an answer to a transfer to a notification, and no screen in between.
 closed() {
   serve || return
-  message; answer "Reply" map; sleep 2; now_job
+  message; answer "Reply" map; sleep 2
+  # The system may have moved it by now.
+  [ -n "$(job_of)" ] && now_job
   heard "transfer map: 200 with a file" 40; check "an answer starts a download, with the app closed" $?
   is_shown map; r=$?; shade; shot closed-map; check "and its end shows a notification" $r
   in_front; [ $? != 0 ]; check "with no screen of the app" $?
@@ -210,7 +283,7 @@ answers() {
   message; answer "Reply in the app" AtSix
   heard 'button write: chat-7 with \"AtSix\"'; r=$?; shot reply-open; check "the text of a button that opens the app is there" $r
   # A handler of twelve seconds. The system waits for less, and must not call the app unresponsive.
-  message; answer "Reply" slowOne; heard "began with chat-7"; check "a slow handler begins" $?
+  message; answer "Reply" slowOne; shot slow; heard "began with chat-7"; check "a slow handler begins" $?
   heard 'button answer: chat-7 with \"slowOne\"' 20; check "and comes to its end" $?
   # The same buffer has the start of the process, or it is not the one.
   events=$(dump events 'logcat -d -b events'); grep -q "am_proc_start.*$app" <<<"$events" || blind events "the events have no start of the app"
@@ -225,20 +298,21 @@ answers() {
 # Another app knows every name, and not the secret of the install.
 strangers() {
   home_screen
-  stranger "am start -n $activity --es scion.notification_id chat-7 --es scion.button answer --es scion.payload {} --es scion.secret 00000000000000000000000000000000 --es link notifications://orders/7" >/dev/null
+  opened_with --es scion.notification_id chat-7 --es scion.button answer --es scion.payload {} --es scion.secret 00000000000000000000000000000000 --es link notifications://orders/7
   sees "Order 7"; check "a stranger may say where to go" $?
   sleep 3; ! heard "chat-7" 3; check "and presses no button and taps no notification" $?
-  said=$(stranger "am broadcast -n $app/dev.scion.runner.ScionNotificationReceiver -a dev.scion.notification.BUTTON --es scion.button answer"; dump log 'logcat -d -t 400')
-  grep -qiE "not exported|Permission Denial.*ScionNotificationReceiver" <<<"$said"; check "the system lets no stranger to the receiver" $?
+  refused() { dump sent 'dumpsys activity broadcasts' | grep -c "Permission Denial.*dev.scion.notification.BUTTON.*ScionNotificationReceiver"; }
+  known_refused=$(refused); stranger "am broadcast -n $app/dev.scion.runner.ScionNotificationReceiver -a dev.scion.notification.BUTTON --es scion.button answer" >/dev/null; sleep 1
+  [ "$(refused)" -gt "$known_refused" ]; check "the system lets no stranger to the receiver" $?
 }
 
 shared() {
-  share="am start -a android.intent.action.SEND -n $activity"
-  home_screen; stranger "$share -t text/plain --es android.intent.extra.TEXT https://example.com/parcel" >/dev/null
+  local share=(-a android.intent.action.SEND)
+  home_screen; opened_with "${share[@]}" -t text/plain --es android.intent.extra.TEXT https://example.com/parcel
   heard "something was shared"; check "the app hears of what was shared" $?
   tap "What was shared with me"; heard "https://example.com/parcel 0 files"; check "and has it" $?
   # A path that this app can read and the sender cannot. With a text beside it, which shows that the rest was taken.
-  mark; stranger "$share -t image/png --es android.intent.extra.TEXT beside --eu android.intent.extra.STREAM file:///data/data/$app/files/scion-kv.json" >/dev/null
+  mark; opened_with "${share[@]}" -t image/png --es android.intent.extra.TEXT beside --eu android.intent.extra.STREAM "file:///data/data/$app/files/scion-kv.json"
   heard "something was shared"; check "a stranger names a file of the app's own" $?
   tap "What was shared with me"; heard "beside - 0 files"; check "and only the text beside it is taken" $?
 }
@@ -257,7 +331,7 @@ accounts() {
 reminders() {
   home_screen; tap "Take everything back"; mark; tap "Quiet tip, every day"; heard "waiting: tip"; check "a daily reminder waits" $?
   end_process; set_clock 0829.50; sleep 45; is_shown tip; check "it comes at its time" $?
-  mark; shade; tap "Thanks"; heard "button thanks: tip"; r=$?; shot thanks; check "its button is heard" $r
+  mark; shade; unfold "Tip of the day"; tap "Thanks"; heard "button thanks: tip"; r=$?; shot thanks; check "its button is heard" $r
   ! is_shown tip; check "and takes it away" $?
   count=$(alarms); [ "$count" -ge 1 ]; check "it comes again tomorrow ($count)" $?
 }
@@ -273,7 +347,7 @@ clock() {
   is_number "$first" && is_number "$second" && [ "$first" != "$second" ]; check "half past eight is another moment in another time zone ($first, $second)" $?
 }
 # When the first of the app's alarms goes off, in milliseconds since 1970.
-next_alarm() { dump alarm 'dumpsys alarm' | grep -B2 -A6 'dev.scion.notification.DUE' | grep -oE '(origWhen|when)=[0-9]{12,}' | grep -oE '[0-9]+' | sort -n | head -1; }
+next_alarm() { pending | grep -B2 -A6 'dev.scion.notification.DUE' | grep -oE '(origWhen|when)[= ][0-9]{12,}' | grep -oE '[0-9]+' | sort -n | head -1; }
 
 stop() {
   home_screen; tap "Take everything back"; tap "Quiet tip, every day"; sleep 1; count=$(alarms); [ "$count" -ge 1 ]; check "the alarm is set ($count)" $?
@@ -293,8 +367,19 @@ taps() {
   tap "I am Mia"; sees "Order 42"; r=$?; shot behind; check "and opens the order after it" $r
 }
 
+# Work of twelve seconds that the user started and then left alone. Android freezes an app that is out of sight.
+leave() {
+  home_screen; tap "Export, also after I leave"; heard "export: started"; check "an export begins" $?
+  go_home; sleep 25; if heard "export: all 12 months" 1; then done=yes; else done="no, it stands still"; fi
+  measured "whether it came to its end with the app out of sight" "$done"
+  open_app; heard "export: all 12 months" 20; check "it has come to its end once the app is back" $?
+}
+
 restart() {
   home_screen; tap "Quiet tip, every day"; tap "Work in the background"; heard "requested"; check "work was requested" $?
+  # Android writes its jobs down a few seconds after they were requested, and one that is not on the disk ends with the restart.
+  for _ in $(seq 30); do sh 'grep -rla ScionJobService /data/system/job 2>/dev/null' | grep -q . && break; sleep 1; done
+  sh 'grep -rla ScionJobService /data/system/job 2>/dev/null' | grep -q .; check "and Android has written it down" $?
   sh 'echo before >/data/local/tmp/scion-restart; setprop debug.scion.restart before'; on reboot; on wait-for-device
   for _ in $(seq 150); do [ "$(sh 'getprop sys.boot_completed')" = 1 ] && break; sleep 2; done; sleep 20
   on root >/dev/null 2>&1; on wait-for-device
@@ -310,11 +395,11 @@ restart() {
 late() {
   for state in awake asleep; do
     home_screen; tap "Take everything back"; tap "Order update in 5 s"; due=$(( $(now_ms) + 5000 )); end_process
-    [ $state = asleep ] && { sh 'dumpsys battery unplug; input keyevent SLEEP; dumpsys deviceidle force-idle' >/dev/null; [ "$(sh 'dumpsys deviceidle get deep')" = IDLE ] || blind idle "the emulator did not fall asleep"; }
+    [ $state = asleep ] && { sh 'dumpsys battery unplug; dumpsys deviceidle enable all' >/dev/null; dark; sleep 3; sh 'dumpsys deviceidle force-idle' >"$out/idle.log"; [ "$(sh 'dumpsys deviceidle get deep')" = IDLE ] || blind idle "the emulator did not fall asleep"; }
     came=; for _ in $(seq 900); do is_shown order-42 && { came=$(now_ms); break; }; ls "$out"/blind.* >/dev/null 2>&1 && break; sleep 1; done
     [ -n "$came" ]; check "it comes, $state" $?
     [ -n "$came" ] && measured "seconds late, $state" "$(( (came - due) / 1000 ))"
-    sh 'dumpsys deviceidle unforce; dumpsys battery reset; input keyevent WAKEUP; wm dismiss-keyguard' >/dev/null
+    sh 'dumpsys deviceidle unforce; dumpsys battery reset' >/dev/null; bright
   done
 }
 
@@ -344,7 +429,9 @@ class It(http.server.BaseHTTPRequestHandler):
         self.note(); self.send_response(200); self.send_header("ETag", '"one"'); self.send_header("Content-Length", "300000"); self.end_headers()
         self.wfile.write(b"m" * 300000)
     def log_message(self, *a): pass
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), It)
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, *a): pass   # the other end went away, which is what this is about
+server = Server(("127.0.0.1", 8443), It)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(out + "/cert.pem", out + "/key.pem")
 server.socket = context.wrap_socket(server.socket, server_side=True); server.serve_forever()
 PY

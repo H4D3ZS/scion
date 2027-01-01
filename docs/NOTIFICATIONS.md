@@ -1,8 +1,11 @@
 # Notifications, work in the background, widgets
 
-> **Android is for development only, 1 January 2027.** A second reading found that Ben's phone could become Mia's again after a start by the
-> icon, that an order could be sent twice, that an upload could go on for ever, and that other apps could fill the phone. All of it is
-> corrected and runs on a computer; **no emulator and no phone has seen it**. This note goes when they have.
+> **No phone has seen Android's half**, 1 January 2027. An emulator with Android 16 has: whose phone it is, answers with the app closed, transfers,
+> reminders over a restart, a set clock and the deep sleep, taps, and what other apps may do. *Not executed*: a phone of any maker, and
+> delivery by Google.
+>
+> **Read twice by somebody else, and not since.** The first reading found 22 faults. The second looked at their corrections and found 17 more.
+> Those are corrected too, and **nobody has read these last corrections again**.
 >
 > **iOS** was seen in the Simulator: taps, buttons, typed answers, local notifications, the widget, the share sheet, a Live Activity. *Not
 > executed*: a phone, delivery by Apple, transfers in the background, silent pushes from Apple, the long task of iOS 26, Siri by voice, and
@@ -49,7 +52,8 @@ scion::android_entry!(build_app, launch = on_launch);   // and call it first in 
   handler (SCION035).
 - **Categories and channels are the whole set each time.** Two categories, or two buttons, never have one name.
 - A handler runs on a thread of its own and is done when it returns. The system waits 25 seconds for it on iOS and 8 on Android (17
-  for a silent push). One that is later goes on, and the system may end the process at any moment.
+  for a silent push), and nobody promises anything for one that is later. **Android freezes it**: ten seconds after it stopped waiting for the
+  app, the process stands still in the middle of a line, until something wakes it. So hand long work to `transfers` or to a background task.
 - **An answer is not lost, and can come twice.** What the user did is on disk before the handler runs and until it has returned. If the
   process ended in between, the next one gets it again, with `response.given_before` and the same `response.key`: send the key along,
   so that the server takes it once. Android starts the app for it after one, ten and sixty minutes; iOS waits for the next start.
@@ -155,7 +159,7 @@ Scion's, and what it then passes on finds storage, the network and the sign-out 
 | What | Call | iOS | Android |
 |---|---|---|---|
 | A short update, or a long clean-up | `background_tasks::handle` and `request` | `BGTaskScheduler`: when and whether is iOS's to say | `JobScheduler`; kept over a restart |
-| Work the user started | `carry_on`, with `progress` | iOS 26 shows it and lets it run; before, half a minute | while the process lives |
+| Work the user started | `carry_on`, with `progress` | iOS 26 shows it and lets it run; before, half a minute | for about a minute after the user left, and less if two other apps were opened since: then Android freezes the process, and the work goes on when the user comes back |
 | Files | `transfers::start` | carried on, also after the app has ended | a job whenever there is a network, some minutes at a time |
 
 - **What may only happen once is sent once.** A `POST` whose answer did not come ends as `Failure::Inconclusive`: ask your server. A

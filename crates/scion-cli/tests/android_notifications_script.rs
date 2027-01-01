@@ -23,19 +23,29 @@ fn nothing_passes_when_nothing_can_be_read() {
     program("sleep", "exit 0");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/android-notifications.sh");
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
-    let run = |parts: &[&str]| {
-        let out = Command::new("bash").arg(&script).arg("emulator-0").args(parts).env("PATH", &path).env("TMPDIR", &dir).output().unwrap();
+    // `ui` is the command that drives the screen, and without one it is `adb` itself.
+    let run = |ui: &str, parts: &[&str]| {
+        let mut command = Command::new("bash");
+        command.arg(&script).arg("emulator-0").args(parts).env("PATH", &path).env("TMPDIR", &dir).env("SCION_UI", ui);
+        let out = command.output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
     };
     // Without the two parts that start a server.
-    let parts = ["whose", "many", "answers", "strangers", "shared", "accounts", "reminders", "clock", "stop", "taps", "restart", "late"];
-    let (code, said) = run(&parts);
-    let of = |what: &str| said.lines().filter(|line| line.starts_with(what)).count();
-    assert_eq!((code, of("passed"), of("measured")), (Some(1), 0, 0), "{said}");
-    assert!(of("failed") > 60, "{said}");
-    for part in parts {
-        assert!(said.contains(&format!("--- {part}\n")), "{part}");
-    }
-    assert_eq!(run(&["tapps"]).0, Some(2), "a part that is not there is no part that passed");
+    let parts = ["whose", "many", "answers", "strangers", "shared", "accounts", "reminders", "clock", "stop", "taps", "leave", "restart", "late"];
+    std::thread::scope(|scope| {
+        for ui in ["", "false"] {
+            let run = &run;
+            scope.spawn(move || {
+                let (code, said) = run(ui, &parts);
+                let of = |what: &str| said.lines().filter(|line| line.starts_with(what)).count();
+                assert_eq!((code, of("passed"), of("measured")), (Some(1), 0, 0), "with the command `{ui}`: {said}");
+                assert!(of("failed") > 60, "with the command `{ui}`: {said}");
+                for part in parts {
+                    assert!(said.contains(&format!("--- {part}\n")), "{part}");
+                }
+            });
+        }
+    });
+    assert_eq!(run("", &["tapps"]).0, Some(2), "a part that is not there is no part that passed");
     let _ = fs::remove_dir_all(dir);
 }

@@ -68,8 +68,8 @@ Seen in builds made before this work was put on top of the plugin and store chan
 ## After the independent reading of 31 December
 
 A reviewer found 7 critical, 8 major and 7 minor faults, most of them on Android. "JVM" is the runner's own Java on a desktop JVM over
-stand-ins for Android. **No emulator and no phone has seen any of it**: `scripts/android-notifications.sh` goes through the critical ones
-in one go, and has not run.
+stand-ins for Android. **No phone has seen any of it.** What an emulator has seen is
+[further down](#on-an-android-emulator-1-january-2027). The reading of 1 January, further down, found C5 and M1 corrected only in part, and that M7 had brought a new fault.
 
 | | Fault | Held by | Tier |
 |---|---|---|---|
@@ -109,13 +109,104 @@ file without an end.
 **The picture of a notification**: iOS takes it, stores it and asks for a small one, and this Simulator answers "No extension found for
 com.apple.private.quicklook.notification". What draws it is not part of that runtime. On a phone: *not executed*.
 
+## After the second reading of 1 January 2027
+
+The reader found one critical, eight major and eight minor faults in the corrected work. All 17 are corrected. The question behind 1 and 2
+was who decides whose phone it is. It is not `on_launch`: the framework keeps the name, `signed_in` sets it, `signed_out` takes it away.
+
+"Seen to fail" means: the old runner was run against the test, or the fault was put back into the code, and the test failed.
+The last column is the best that has seen the corrected code. **No phone has seen any of it.**
+
+| | Fault | Held by | Seen to fail | Tier |
+|---|---|---|---|---|
+| 1 | Android: after a start by the icon the phone was the last person's again | `what_is_said_before_the_app_is_up_never_takes_the_place_of_who_is_kept`, over real process starts; the notification harness, for the folder; `there_is_one_door_into_rust_and_no_bare_thread` | @1 | emulator |
+| 2 | Another name at a start took the place of the one kept, and got their answers | the same test over process starts | @2 | headless |
+| 3 | A number in `scion_for` was for everybody | the test of a push for somebody else, in `whom.rs` | @3 | headless |
+| 4 | What `carry_on` carries went on after the sign-out | `a_sign_out_stops_what_carries_on_also_before_it_has_begun` | @4 | headless |
+| 5 | Android: a `POST` was sent twice | "the server got it once" | yes | emulator |
+| 6 | Android: a transfer without end | "five times and no more"; the file in its place is found on the disk by the next run | yes, four faults | emulator |
+| 7 | Android: 500 waiting notifications ended the app at every start | a limit of 64, and Android's own refusal is caught | yes, two faults | emulator |
+| 8 | Android: in a closed app one module did not find the other | `push_is_the_last_to_be_installed` compares source text; part `closed` of the script | no | emulator |
+| 9 | Android: other apps could fill the phone | limits for all of it, for the number, and for what comes at once | yes, three faults | JVM |
+| 10 | Android: a full disk brought reminders back, and nobody said so | "everything goes with the file" and the lines before it | yes | JVM |
+| 11 | Android: nobody looked for an unfinished answer after a restart | "the system looks after it" | yes | JVM |
+| 12 | Android: a double tap could be given twice | nothing | no | code-read |
+| 13 | A late "unregistered" was taken for the next person's | the test of a registration that could not end, in `push.rs` | @13 | headless |
+| 14 | iOS: after a panic `running()` named the transfer for ever | `what_has_ended_is_written_down_before_the_handler_runs` | @14 | headless |
+| 15 | iOS: another library's background session was kept as ours | nothing | no | code-read |
+| 16 | `Debug` printed what was typed | `no_log_has_what_was_typed_or_what_a_push_said` | @16 | headless |
+| 17 | `scion check` did not notice handlers that are registered too late, or not at all | SCION035: `a_handler_is_there_before_a_screen_on_both_phones`, `a_handler_that_a_screen_registers_is_too_late` | @17 | headless |
+
+**From the reading of saved state** (its finding C6) comes one more of the same kind. A push or a task starts the app, the handler finds the
+session over and calls `signed_out()`, and the next start was given the last person's drafts, because their mark was only looked after once
+a screen was built. It is now one of the things that are there before the first handler, on both systems. Looking for other ways in found
+one more: a host app that embeds a screen and passes on a push, which found nothing in place. `push_is_the_last_to_be_installed`,
+`push_and_background_work_are_ready_before_the_launch_is_over` and `a_push_that_a_host_app_passes_on_finds_everything_in_place` compare
+source text, so this rests on reading; seen to fail @C6. Tier: code-read, compiled.
+
+**Breaking**, for an app that puts Scion into its own activity: `ScionHost.loadNativeLibrary` now takes a `Context`. SCION035 names a host
+app that still loads the library by itself.
+
+**The script for the emulator passed what it had not looked at.** Against an `adb` that answers nothing, 20 checks and 3 measurements of the
+old one passed. A read that comes back empty is now a failure, and `nothing_passes_when_nothing_can_be_read` holds it: all of them fail.
+It also built the example under another package name, because it was started from the root of the repository.
+
+**A test that failed on a busy machine**, `notifications_jvm_tests` with "wanted given up, got message", had an order wrong and not a time limit: it
+threw away what the system had heard before that had come, and took it for the end of the next push. With the end made to come late the old
+test fails in that way and the new one passes, an event that never comes still fails, and all 13 faults put back into the runner are found.
+That was the JVM alone. Through `cargo test`: *not executed*.
+
+## On an Android emulator, 1 January 2027
+
+Google's own image without Play, Android 16 (API 36), three buttons for the navigation. **Tier: emulator.** The package has the SHA-256
+`0fd42248d859853e…` and was built from `65103a6e` with the correction of the freeze below, on `d3980d6f`. @REBASE
+
+`scripts/android-notifications.sh`, all fifteen parts: **88 checks, 0 failed.** What a hand does and an eye reads went through the device
+tools, also the starts with extras; `adb` installed, set the clock, restarted, ended processes and read files.
+
+| Part | What was seen | State |
+|---|---|---|
+| `answers` | A typed answer arrives with the app closed, and one that opens the app has its text. A handler of twelve seconds ends and is not called unresponsive. An answer whose process was ended is given again after 114 seconds, and its handler comes to its end | passed |
+| `whose` | After a start by the icon it is still the next person's phone; a push for the one before is dropped and opens nothing | passed |
+| `transfers` | A `POST` whose job was stopped and whose process was killed reached the server once; an upload no job is long enough for ended after five beginnings | passed |
+| `many` | The 65th reminder is refused. Android has 64 alarms, none after a force stop, and 64 again after the next start | passed |
+| `closed` | A typed answer starts a download and its end shows a notification, with no screen in between | passed |
+| `strangers` | Another app may say where to go. Android refuses it the receiver: "Permission Denial" | passed |
+| `shared` | A text is taken, and a path of the app's own files is not | passed |
+| `accounts` | After a sign-out nothing is shown and nothing waits, also after the next start | passed |
+| `reminders` | It comes at its time, its button is heard, and it comes again tomorrow | passed |
+| `clock` | What a set clock went past is shown; half past eight is another moment in another time zone | passed |
+| `stop` | The alarm is gone after a force stop and is back after the next start | passed |
+| `taps` | Warm, cold, and behind the sign-in | passed |
+| `leave` | An export of twelve seconds ends with the app out of sight | passed |
+| `restart` | The reminder is set again, the requested work is still requested, and it runs with no screen | passed |
+| `late` | With the process ended: 0 seconds late awake, 1 second in the deep sleep | passed |
+
+Nothing crashed. No part needs Google Play services.
+
+**Found in the first round: Android froze the app in the middle of an answer that was given again.** Android waits for a receiver, and ten
+seconds after it stopped waiting it freezes the process: no thread runs, and nothing is told. An answer whose process ended is given again
+after a minute, by an alarm. The backend began with it as soon as it was installed, and the receiver then asked a second time, found nothing
+left and said that it was done. So a handler of twelve seconds stood still after ten: the process started at 05:21:26.6 and was frozen at
+05:21:37.1. The app saw the handler begin and never end. Nothing was lost, the answer stays on the disk, and the work goes on whenever
+something wakes the process. No test on a desktop could show it: a JVM freezes nobody. Now everybody who asks waits until the last answer is
+dealt with, up to 50 seconds. `who_asks_second_waits_for_the_answer_that_is_being_given_again`, seen to fail @E1; and the second round.
+
+**How long carried work goes on**, measured there: an app that was left for the home screen is frozen after about 70 seconds, and about ten
+seconds after two other apps were opened. The guide said "while the process lives", and has these numbers now.
+
+**Open design item: carried work on Android.** Really carrying such work on needs a job of the system's. That is `JobScheduler`, which is in
+the platform's SDK: it needs no androidx, and the runner can have it. Not begun.
+
+**The script had faults of its own in the first round**, told apart by what the system had written: it counted alarms that were taken back,
+typed before the field had the focus, did not unfold a silent notification, restarted before Android had written its jobs down, and looked for
+the refusal of a stranger in the wrong list.
+
 ## Not done, and why
 
 - **Delivery by Apple** and a token: *blocked*. The owner's step: an App ID with Push Notifications, a profile made after that, and
   a push key for the server.
 - **Delivery by Google**: *blocked*. The owner's step: a Firebase project and its `google-services.json`.
-- **Android on an emulator**: *not executed*, it is not installed. `scripts/android-notifications.sh <serial>` runs it in one go; the
-  script itself has not run either.
 - **On a phone**: *not executed*. Background tasks, throttling, and `carry_on` as iOS 26 shows it, can only be seen there.
 
 ## What running it found
