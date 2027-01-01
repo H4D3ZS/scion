@@ -1397,6 +1397,8 @@ define_class!(
 
         #[unsafe(method(sceneWillResignActive:))]
         fn scene_will_resign_active(&self, _scene: &UIScene) {
+            // First: a handler of the app could be what ends it.
+            crate::restoration::left_the_front();
             handle_lifecycle(LifecycleEvent::Inactive);
         }
 

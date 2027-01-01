@@ -270,6 +270,8 @@ thread_local! {
     static TAPS: RefCell<Vec<scion_platform::sdk::push::Response>> = const { RefCell::new(Vec::new()) };
     /// What the process before left ([`Java_dev_scion_runner_ScionHost_nativeSaveState`]), until the app is built.
     static LEFT: RefCell<Option<scion_core::StateSnapshot>> = const { RefCell::new(None) };
+    /// Whether this start was given a state and has been in front since.
+    static IS_IN_FRONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Persistent, monotonic string-interning table for the zero-GC JNI string channel. Lives on
     /// the single JNI/UI thread (every flush runs there, as [`APP_STATE`] does), shared across the
     /// native and OTA-guest flush paths, and reset by `nativeInit` so it stays in lock-step with a
@@ -1288,8 +1290,10 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         // A sign-out makes what Android keeps of the screens worthless.
         let person = scion_platform::storage::person::Person::of_this_app();
         person.install();
+        runtime.set_last_start_did_not_leave(person.last_start_did_not_leave());
         if let Some(left) = LEFT.with(RefCell::take).and_then(|left| person.take(left)) {
             runtime.restore_state(&left);
+            IS_IN_FRONT.set(true);
         }
         // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
         // runs off the UI thread and completions bounce back through `postToMainThread`.
@@ -1837,7 +1841,13 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnPause<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
 ) {
-    scion_core::crash::guard_mut("nativeOnPause", || (), || crate::hook_bus::fire(crate::hook_bus::PAUSE, ""));
+    scion_core::crash::guard_mut("nativeOnPause", || (), || {
+        // Android saves no state of an activity that finishes, so this is the last that is heard of one the user closes.
+        if IS_IN_FRONT.take() {
+            scion_platform::storage::person::Person::of_this_app().left_the_front();
+        }
+        crate::hook_bus::fire(crate::hook_bus::PAUSE, "");
+    });
 }
 
 /// Gives the openings that wait to the runtime, and their links to [`crate::hook_bus::NEW_INTENT`],

@@ -260,10 +260,10 @@ by writing down each use under the name of its test. It sees signals and stores.
 |---|---|---|
 | `fit` runs for ever | A screen that is left out keeps its name and was left out again. It needs more than 200 KiB of names, such as one huge id of a route. The app hangs as it leaves the screen, the system ends it, and everything is lost | corrected, `so3-14`. **The test proves its own failure**: the job puts the old line back and asks that the test has *not* ended after 20 seconds |
 | `left_out()` is empty after the switch to dark | `hand_over` did not take it along, so a line that is built from it disappears | corrected, `so3-14` |
-| A start after a crash is silent | The state is used once, on purpose. Neither call says that there was one | **open**: `last_start_did_not_leave`, prepared, see below |
+| A start after a crash is silent | The state is used once, on purpose. Neither call says that there was one | `last_start_did_not_leave`, see below. The rule is tested, no phone has shown it |
 
 **`last_start_did_not_leave`** says that the last start came back and did not leave in the normal way. It does not say that it crashed. The file that keeps a
-state from being used twice answers it, with a second word once the app is no longer in front. *Not in the sources yet.*
+state from being used twice answers it, with a line more once the app is no longer in front. *Passed without a phone*, `so3-21`, with the lints for both phones.
 - The first thought, to take the absence of a saved state for it, was wrong: Android saves none of an activity that finishes, so Back on the first screen
   would have been told as such an end. The word is written at `onPause` and `sceneWillResignActive`, before the user can close the app.
 - The file cannot be removed there instead. It is what keeps Android from giving the same state to an app that crashes on it, again and again.
@@ -273,7 +273,7 @@ state from being used twice answers it, with a second word once the app is no lo
   `forgets` has put there, and in it `SCREENS_OF_THE_SYSTEM`, which is `Person::another`. The four parts of push are on the same list
   (`sdk/push.rs:754-757`). Whoever has a further thing to forget adds one line of `forgets`.
 - **Finding: a sign-out that cannot finish must say which part it could not clear.** The first draft of this clearing did not: on a full disk the sign-out
-  looked complete, and the next person could be told how the app of the last one ended. It is named in `left` now. *Prepared, not run.*
+  looked complete, and the next person could be told how the app of the last one ended. Both go in one write now, and where that fails `left` says it.
 - *Read from the code, not executed*, and for the next run on a device, by name: an app that is swiped away from the app switcher of an iPhone,
   and an activity that finishes on Android. Neither may be told.
 
@@ -281,7 +281,7 @@ state from being used twice answers it, with a second word once the app is no lo
 outer loop trusted that each pass leaves something out, and nothing made sure of that. Each pass leaves out at least one thing now. *Passed*, `so3-19`.
 
 **Three planted faults that no test found**, in `so3-11`: a start that changed in the dark, a list known by its number and not by its line, and a choice known
-by its value. Each has a test now, which passes on the correct code (`so3-19`). *That each finds its fault is not shown yet.*
+by its value. Each has a test now, which passes on the correct code (`so3-19`). In `so3-17` each found its own fault, and no other test did.
 The 25 that were found stand for `7f34d219`. Two of them are planted again on what comes after it, because the code they change is another one there, together with
 the ten without a good answer and two new ones: 14, and those stand for that commit only. The other 23 are not carried over to it.
 
@@ -381,6 +381,9 @@ fault that is not found makes it red as well. Every earlier job was gone through
 | `so3-pub` | `86a08218`, as it is public | 1, and five tests read one by one | two failed and one did not end, as the guide says since; both controls passed |
 | `so3-18` | the lost screens | 1 of 7 | red: one remark of the lint on a type in a new test, and the job ended there, so no test ran |
 | `so3-19` | the lost screens, the loop in `fit`, three new tests | 7 | all 0. The lint went through the whole workspace, for this Mac as the target; 1,140 passed, 0 failed, 7 ignored, and the tests of `scion-core` that run in two steps count twice |
+| `so3-17` | `f74c7084` | 4 | `scion-platform` and both apps 0, 300 passed. 14 faults: 12 found by a test with a name, 2 red without one, so the job is red |
+| `so3-20` | `f74c7084` and the corrected test | 3 | all 0: the two faults are found, each by the test that is about it |
+| `so3-21` | `last_start_did_not_leave`, and three tests of overlays | 9 | one red, by a planted fault that one test did not find; the rest 0, with the lints of iOS, of Android and of the whole workspace |
 
 **A test that compared an app with itself.** "What the app holds survives a restart", in Travel, compares the store of the app that was opened again with
 that of the one before. Every runtime counted its stores from the same number (C5), so both handles led to the same store, and the test was green for as
@@ -412,6 +415,14 @@ dropped every job that waits behind a long one. Found by reading, not by running
 minutes, because a job that is queued takes a free lock within seconds.
 A probe for whether the lock is free must not be able to delete the lock: `lockf` without `-k` removes the file it tested, and two builds could then run side
 by side while every job reports as usual. The probe has the `-k`; it was looked at, and nothing went wrong.
+
+**A test that can panic while it cleans up hides itself, and its neighbours, when it fails.** Seen in `so3-17`: the job was red, the file had failed, and no test was named. The
+reason was a reading first: a value that is dropped on the way out writes a signal, and panics a second time, which ends the process. The test stops that before it
+asserts now, nothing else was changed, and in `so3-20` the same fault is found by its name.
+
+**A cost of one file for the person's mark and the notes beside it.** On a full disk the note that a state was used cannot be taken back when the app leaves the screen: that is
+a write, and was a deletion. Somebody whose disk is full and who leaves the same state again starts afresh once. Taken on purpose, because the mark and the
+notes are written together so. The guide says it.
 
 What of this is of use to everybody is in `docs/TESTING.md`, public since `3640c5ba`.
 

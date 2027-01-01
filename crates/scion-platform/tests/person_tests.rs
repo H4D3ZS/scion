@@ -34,6 +34,9 @@ impl Disk for Full {
     }
 }
 
+/// A sign-out belongs to the process, so one test at a time.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Whether `state` would be given to the app that starts now, as if none had started before.
 fn is_given(person: &Person, state: &StateSnapshot) -> bool {
     let _ = person.mark(&mut StateSnapshot::new());
@@ -42,6 +45,7 @@ fn is_given(person: &Person, state: &StateSnapshot) -> bool {
 
 #[test]
 fn a_state_from_before_a_sign_out_is_nobodys() {
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = std::env::temp_dir().join(format!("scion-person-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let disk = Arc::new(Full::default());
@@ -95,5 +99,39 @@ fn a_state_is_used_once_until_the_app_has_left_the_screen_again() {
     other.insert("cart", "4");
     disk.0.store(true, Ordering::SeqCst);
     assert_eq!(person().take(other.clone()), Some(other));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The last start was given a state. Whether it was still in front when it ended is told once, and to nobody else.
+#[test]
+fn a_start_that_came_back_and_did_not_leave_is_told_once() {
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("scion-person-stayed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let person = || Person::on(Arc::new(Files), dir.join("scion-person"));
+    let mut left = StateSnapshot::new();
+    left.insert("cart", "3");
+    assert!(person().mark(&mut left));
+    assert!(!person().last_start_did_not_leave(), "nothing was given back yet");
+
+    assert!(person().take(left.clone()).is_some());
+    assert!(person().last_start_did_not_leave());
+    assert!(!person().last_start_did_not_leave(), "once");
+    assert_eq!(person().take(left.clone()), None, "and what it ended over is still not used again");
+
+    // It was closed: the app is not in front then, and may never be asked for a state.
+    assert!(person().mark(&mut StateSnapshot::new()));
+    assert!(person().take(left.clone()).is_some());
+    person().left_the_front();
+    assert!(!person().last_start_did_not_leave(), "a close on purpose was told as an end");
+    assert_eq!(person().take(left.clone()), None, "the protection went with it");
+
+    // The next person is not told how the app of the last one ended.
+    assert!(person().mark(&mut StateSnapshot::new()));
+    assert!(person().take(left.clone()).is_some());
+    person().install();
+    let _rt = Runtime::new();
+    let _ = signed_out();
+    assert!(!person().last_start_did_not_leave());
     let _ = std::fs::remove_dir_all(&dir);
 }

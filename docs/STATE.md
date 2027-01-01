@@ -51,6 +51,8 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
   a list was scrolled, and then the largest store or screen. **Everything typed on one screen goes together.** A draft in a store can go while the
   form beside it stays, because a store does not say what was typed. What your app itself writes into a signal that is restored counts as typed.
 - An app that ends itself while it comes back, starts afresh the time after.
+- **On a full disk a form can come back empty once.** That a state was used is noted in a file, and the note is taken back when the app leaves the screen, which needs room. Where
+  there is none and the next state is the same one, it counts as used.
 
 What did not come back, you can say:
 
@@ -60,6 +62,9 @@ What did not come back, you can say:
 - **Without a router** ask `rt.started_afresh()` after the first flush. While the app is built, the answer can still be `false` and become `true`.
 - **For a store**, `rt.left_out()`. It is known before the app is built and says `LeftOut::{Store, Screen, Other}`. A screen that is in it says so itself as
   well, so show only one of the two. Its names are for you and not for the user.
+- **After an end that was none of the user's doing**, `rt.last_start_did_not_leave()`: "The app could not keep where you were, so it starts from the beginning", once, when the app
+  opens. The last start came back and did not leave in the normal way. **It does not say that it crashed.** What it came back with is not used again. That a close
+  on purpose is never told as such an end is read from the code, and not yet tried on a phone.
 - A line that is missing is better than one that is false. Where the framework is not certain that something was lost, it says nothing.
 
 Further:

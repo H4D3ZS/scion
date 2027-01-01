@@ -157,6 +157,7 @@ pub struct Runtime {
     /// Each with the scope it was registered in, which it ends with.
     lifecycle_handlers: Vec<(Option<Scope>, LifecycleHandler)>,
     launch: LaunchReason,
+    last_start_did_not_leave: bool,
     /// Each with the scope it was registered in, which it ends with.
     launch_handlers: Vec<(Option<Scope>, LaunchHandler)>,
     /// What [`UiContext::own`] was given outside any container.
@@ -253,6 +254,7 @@ impl Runtime {
             lifecycle_state: None,
             lifecycle_handlers: Vec::new(),
             launch: LaunchReason::User,
+            last_start_did_not_leave: false,
             launch_handlers: Vec::new(),
             owned: Vec::new(),
             persisted_stores: RefCell::default(),
@@ -325,6 +327,7 @@ impl Runtime {
         // And what the last process could not keep.
         if !is_forgotten {
             next.left_out.clone_from(&self.left_out);
+            next.last_start_did_not_leave = self.last_start_did_not_leave;
         }
         next
     }
@@ -496,6 +499,23 @@ impl Runtime {
     /// before the app is built.
     pub fn set_launch_reason(&mut self, reason: LaunchReason) {
         self.launch = reason;
+    }
+
+    /// The last start came back and did not leave in the normal way; **it does not say that it crashed**. What it came back
+    /// with is not used again, so this start begins from the beginning, and an app can say so. It is known before the app is
+    /// built and is true for one start.
+    ///
+    /// It errs towards silence: an app that was out of front for a moment, returned and ended then says nothing, and
+    /// neither does one that had begun from the beginning. A line that is missing is better than one that is false.
+    #[must_use]
+    pub fn last_start_did_not_leave(&self) -> bool {
+        self.last_start_did_not_leave
+    }
+
+    /// Records it for [`Self::last_start_did_not_leave`]. A platform host calls it before the app is built.
+    #[doc(hidden)]
+    pub fn set_last_start_did_not_leave(&mut self, it_did_not: bool) {
+        self.last_start_did_not_leave = it_did_not;
     }
 
     /// Delivers one opening of the app from the platform host. Unlike a lifecycle event a repeat

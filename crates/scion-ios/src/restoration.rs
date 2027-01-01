@@ -6,7 +6,7 @@
 //! decides how old is too old. iOS keeps it in the app's container, in `Library/Saved Application State`, protected as
 //! the files of an app are and not encrypted beyond that: no secret may be in it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use objc2::{AnyThread, MainThreadMarker};
 use objc2::rc::Retained;
@@ -21,6 +21,10 @@ const STATE: &str = "state";
 thread_local! {
     /// What a scene that is connecting was left with, until its app is built.
     static LEFT: RefCell<Option<StateSnapshot>> = const { RefCell::new(None) };
+    /// Whether the start before came back and never left the front, for the app that is built next.
+    static STAYED: Cell<bool> = const { Cell::new(false) };
+    /// Whether this start was given a state and has been in front since.
+    static IS_IN_FRONT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Has a sign-out make what UIKit keeps worthless ([`scion_core::signed_out`]), and asks UIKit to drop it. Before the
@@ -58,6 +62,8 @@ pub(crate) fn activity() -> Option<Retained<NSUserActivity>> {
 /// that ends itself while it is built from it, or by what the user does next, starts afresh the time after, and not
 /// into the same crash for ever.
 pub(crate) fn take(session: &UISceneSession) {
+    // Asked first, and also without a state: UIKit has none after such an end.
+    STAYED.set(!starts_on_purpose() && Person::of_this_app().last_start_did_not_leave());
     let Some(activity) = session.stateRestorationActivity() else { return };
     if activity.activityType().to_string() != ACTIVITY || starts_on_purpose() {
         return;
@@ -66,7 +72,15 @@ pub(crate) fn take(session: &UISceneSession) {
     // Somebody may have signed out since, and the app was ended before it left the screen again. Or a start before this
     // one has used it and crashed: UIKit writes the line above down when it finds the time.
     let left = state_in(&activity).and_then(|state| Person::of_this_app().take(state));
+    IS_IN_FRONT.set(left.is_some());
     LEFT.with(|cell| cell.replace(left));
+}
+
+/// The scene stops being in front. The user can close the app from here on, and that is no end to speak of.
+pub(crate) fn left_the_front() {
+    if IS_IN_FRONT.take() {
+        Person::of_this_app().left_the_front();
+    }
 }
 
 /// The state in `activity`. Cut short or from another version of the framework, it is none.
@@ -82,6 +96,7 @@ pub(crate) fn waits() -> bool {
 
 /// Gives the app what it was left with. Called before it is built.
 pub(crate) fn give(runtime: &mut Runtime) {
+    runtime.set_last_start_did_not_leave(STAYED.take());
     if let Some(state) = LEFT.with(RefCell::take) {
         runtime.restore_state(&state);
     }
