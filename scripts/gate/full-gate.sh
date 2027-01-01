@@ -20,8 +20,10 @@
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); cd "$here/../.." || exit 2
 . "$here/env.sh"; . "$here/storage.sh"
 export PATH=$here/bin:$PATH  # Cargo under the storage guard
-# A missing JDK, iOS target or Xcode is a failure here, not a skipped test.
-export SCION_REQUIRE_JVM=1 SCION_REQUIRE_IOS=1 SCION_REQUIRE_XCODE=1 PYTHONDONTWRITEBYTECODE=1
+# A missing JDK, iOS target, Xcode or Node is a failure here, not a skipped test. Node was the one guard the tests had
+# and this gate did not set: `crates/scion-web/tests/storage_js_tests.rs:15` reads SCION_REQUIRE_NODE and would otherwise
+# skip itself and count as passed. A test that skips itself and is then counted green is an absence reported as success.
+export SCION_REQUIRE_JVM=1 SCION_REQUIRE_IOS=1 SCION_REQUIRE_XCODE=1 SCION_REQUIRE_NODE=1 PYTHONDONTWRITEBYTECODE=1
 # Each crate is compiled once here, and an incremental cache pays off only the second time. The caches of the test programs
 # of a few checkouts were 11 GB after 24 minutes on 31 December. GitHub's runs have been without them all along.
 export CARGO_INCREMENTAL=0
