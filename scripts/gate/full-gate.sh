@@ -117,6 +117,10 @@ step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-revenuecat --test c
 # name, and its own test is `#[ignore]`d, so nothing ran it: the gate would have stayed green if that adapter had stopped
 # compiling. Ten archives, 6 MB together, each held to its SHA-256; about half a minute.
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-material-expressive --test jvm -- --ignored
+# The longer walk through the orders of events. Its own comment says this gate runs it, so without this line that
+# sentence is false the moment the test is public. It walks at least 200,000 orders of up to five events and fails below
+# that floor; 333,219 in 37.9 s when it was last run. Six and seven events have not run since 31 December.
+step python3 scripts/run-tests.py --min 1 -- -p scion-platform --test sync_order_tests -- --ignored
 part  # What a release costs, upstream Cargo, the benchmarks and the advisories.
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture
 # Added 2026-12-30: what each kind of motion costs. Only a release build is held to the frame budget.
