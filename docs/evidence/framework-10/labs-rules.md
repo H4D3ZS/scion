@@ -151,6 +151,30 @@ finger as it is (`9e5a211e`). 412 pixels are 150 points.
 | Midnight with Finance left open | the new day is there at 00:00. The page jumped nearly to its top: open |
 | A real finger, a phone, a screen reader, Face ID, the sheet with a keyboard | *not executed* |
 
+### When the phone goes dark
+
+Packages of `e75e6823`, Android 16 on an emulator. Each screen was measured once; a phone is *not executed*.
+
+**A correction of the sheet was to be seen here, and the row is *inconclusive* about it.** "Add to a list" was dragged to its lower stop, the phone went
+dark, and the sheet was closed and opened again. The package *without* the correction was tried first, and it did not show the fault: after the change
+to dark the sheet was back in its first place by itself. Tried alone, the corrected package would have given the same pictures and passed. The
+correction was withdrawn by its author. It had been green in its own tests, and by reading it would have made this sheet worse.
+
+**Why, seen in the views.** When the look changes, the app is built again, and Android keeps its views only if the new tree is the old one. Each view
+has an identity number in what `dumpsys activity` prints. Two printouts of a screen on which nothing changes had all numbers in common each time.
+
+| Screen | Views before and after | In both | |
+|---|---|---|---|
+| Travel, Discover, nothing open | 377, 377 | 377 | kept |
+| Travel, Discover, "Add to a list" open, at the top or at its lower stop | 390, 390 | 0 | new |
+| Finance, Overview, nothing open | 364, 363 | 0 | new |
+| Finance, Goals, "New goal" open at its lower stop | 586, 326 | 0 | new |
+
+The activity was the same each time. **It is not the app that decides, it is what is open.** A test of a change of the look has to play both cases.
+
+**The dead box, seen once more, with its control:** with the sheet out of sight, a tap on "Saved" does nothing, and the picture before and after it is
+the same to the pixel. Without a sheet the same point opens "Saved".
+
 ## A test that agrees with the fault
 
 Two tests of the contrast check were green while the check looked in the wrong place. Frames count from the window. The check added them up as if each
