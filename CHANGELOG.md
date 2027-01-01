@@ -52,8 +52,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   for half its readers.
   **There is no figure per row, because the cost does not grow in step with the rows**: about 28,000 instructions a row at 1,000, 37,000 at
   4,000 and 51,000 at 8,000. **That is a finding rather than a footnote — in the shipped code the cost grows as if something
-  walked all the rows for each row**, about 3.5 instructions a row times the number of rows, when building and when going dark, for keyed and for plain lists alike. It
-  was there before this work and steeper: about a sixth of building at 1,000 rows and two thirds at 8,000. Nobody has seen the loop; the shape of the growth is what says it is there, and where it is is not yet known.
+  walked all the rows for each row**, about 3.5 instructions a row times the number of rows, when building and when going dark, for keyed and for plain lists alike. **Before this work two others of
+  this shape were there, and together they were steeper; this work removed them and brought this one.** It is about a sixth of building
+  at 1,000 rows and two thirds at 8,000. Nobody has seen the loop; the shape of the growth is what says it is there, and where it is is not yet known.
   A list built with `VirtualList` does not meet it.
   **Measured with the developer tools on, which no shipped app has, the same pair reads 1,231 against 1,411 million instructions, +14.6 %** —
   and seven tenths of the larger figure is one loop in the hot-reload helper, which walks every signal remembered so far for each row it
