@@ -92,8 +92,90 @@ mode; `browser::open` takes options; `Failure` is not `Display`, which nothing s
 - **When the twenty tasks were measured, a scaffolded app declared no routes,** so `scion verify` looked at its first screen only, and the 46 findings in the
   Explore tab stayed hidden. Since the commit "fix(new): a new app tells `scion verify` of every screen it has" it declares the tabs it is born with. The
   measurement was not repeated against that template: no figure here describes it, before or after.
-- **`scion api show format_cents`** and `ErrorState` lead nowhere useful. There is no function for money in the API; `AGENTS.md` has the line.
-- **Signing in is the dearest task** (`count.py sign-in`): no recipe has the form, the gate and the safe place for the token together.
-- `scion docs --task` lists names that share a word with the task and nothing else: `ProductDetail` for "product".
 - The tasks and the tools were made by one person. The tasks were fixed first, except where a fact turned out to be missing from the count:
   what a link opens, and the untrue sentence about it, were added after the first change and raised both columns.
+
+# Part 2: the user's own app, and one command that proves a change
+
+**Measured on the same old template as part 1,** the work before against the work after. No figure describes the template of `scion new` as it is since it
+declares its screens; counting both sides again there is work of its own. The twenty tasks are Scion's own. What a coding assistant spends: **not executed**.
+
+The base is the public head `86a08218`, which has part 1 and a longer recipe for saved lists, counted with its own `scion`. So recipe and template are the same on both
+sides. The figures of part 1 stay above, under their own tree, and are not compared with these.
+
+| | Public head `86a08218` | Part 2 |
+|---|---:|---:|
+| Bytes read | 257,256 | 247,320 |
+| Files and answers read | 81 | 80 |
+| Commands | 135 | 94 |
+| Failures | 2 | 0 |
+
+| Task | Bytes | Reads | Commands | Failures |
+|---|---:|---:|---:|---:|
+| `signup` | 11,255 → 10,908 | 2 → 2 | 5 → 3 | 0 → 0 |
+| `orders` | 17,057 → 16,710 | 4 → 4 | 6 → 4 | 0 → 0 |
+| `offline` | 11,882 → 11,346 | 5 → 5 | 8 → 6 | 1 → 0 |
+| `paywall` | 11,500 → 10,806 | 6 → 6 | 9 → 7 | 0 → 0 |
+| `chart` | 6,491 → 6,144 | 3 → 3 | 6 → 4 | 0 → 0 |
+| `widget` | 11,843 → 11,325 | 4 → 4 | 8 → 6 | 0 → 0 |
+| `cut-text` | 12,963 → 12,419 | 3 → 3 | 5 → 3 | 0 → 0 |
+| `feature` | 14,109 → 13,407 | 3 → 3 | 5 → 3 | 0 → 0 |
+| `settings` | 20,261 → 20,191 | 6 → 6 | 8 → 6 | 0 → 0 |
+| `delete-undo` | 9,819 → 9,784 | 6 → 6 | 9 → 7 | 0 → 0 |
+| `search` | 11,468 → 10,289 | 4 → 4 | 7 → 5 | 0 → 0 |
+| `filter-sheet` | 10,055 → 10,041 | 3 → 3 | 6 → 4 | 0 → 0 |
+| `sign-in` | 19,164 → 17,073 | 5 → 4 | 8 → 5 | 0 → 0 |
+| `deep-link` | 17,385 → 17,312 | 4 → 4 | 4 → 2 | 0 → 0 |
+| `photo` | 13,571 → 13,309 | 5 → 5 | 9 → 7 | 0 → 0 |
+| `reminder` | 12,923 → 11,416 | 4 → 4 | 8 → 6 | 0 → 0 |
+| `checkout` | 12,721 → 12,705 | 5 → 5 | 8 → 6 | 1 → 0 |
+| `expand` | 12,049 → 11,814 | 3 → 3 | 6 → 4 | 0 → 0 |
+| `tablet` | 12,151 → 11,916 | 3 → 3 | 6 → 4 | 0 → 0 |
+| `brand` | 8,589 → 8,405 | 3 → 3 | 4 → 2 | 0 → 0 |
+
+Every task needs fewer bytes and two or three commands less. Reads moved for `sign-in` alone.
+
+- **Of the 41 commands saved, 40 are one change:** `scion verify --gate` runs the tests, `scion check` and `scion verify` and answers once. The machine does the
+  same work as before; there is one round trip where there were three. What did not run is "not executed" in its answer and never "passed".
+- **The answers of `scion docs --task` got a little shorter:** 104,995 to 99,599 bytes. They listed 250 names for the twenty tasks, and the finished files use about 23. An item
+  is listed now when the task asks for half of its name or for enough of what it does; names that a recipe's own text mentions stay.
+- **On twelve tasks that the rule was not made with** (`heldout.json`) the answers went from 40.1 to 25.7 KB, **and one task lost the name it needs:** "a round picture with the
+  initials of the user" found `avatar` before. Eight of twelve had theirs, seven have it now, and four never had it. The rule was not changed after that was seen, because
+  these tasks are there to judge it.
+- Two failures are gone with `money(cents, "$")` in `scion-ui` and with `ErrorState`, which leads to `empty_state` now. The pattern that the counter looks for after
+  `format_cents` was changed to the name of that function, for both sides.
+
+## `scion mcp` on the user's own app
+
+The UI tools drove a headless copy of the reference app. In a project they drive the project now. **The counter does not see this:** it counts the command line, and no
+number above has any part of it.
+
+- The app is compiled into the program that `scion verify` generates, and runs in a process of its own. A panic ends that process and not the server, and its last words
+  are in the answer.
+- `open_app` builds it and opens a route or a link. After an edit it builds again and keeps the screen and what was entered (`Runtime::snapshot_state`). A compile error names
+  file and line, and the app that ran goes on. An answer from an older build says that it is stale.
+- `inspect_tree` is what can be seen; what is hidden cannot be tapped. Nodes are found by tag, `test_id`, label or text.
+- `audit_screen` says what `scion verify` says of the screen as it is, and where its words stand in the source. That is a search for the text of the node, not a position
+  from the compiler: a text that is put together from parts is found by a name around it, or not at all.
+- `native_picture` shows a route in UIKit on a Mac, opened afresh.
+- **Secrets:** a masked field is masked in its process. What was typed into one is taken out of every later answer, also of what the app prints; one shorter than four
+  characters is not looked for. A password in the environment of the server is taken out as before. What the app saves is in a folder of its own.
+- **Confined:** a read-only server lists none of these tools and runs nothing. The test that keeps the tools away from the release code watches the two new files too. It
+  failed on the first version of this, for a helper that lived beside the release code; the helper has a file of its own now.
+- It is the real app: a request to a server goes out.
+
+`cli_tests::mcp_drives_a_scaffolded_app_to_a_verified_change` does the whole of it over standard input and output, as an editor does: launch, tap, a route, an audit, a
+mistake with its file and line, the correction, a new build with the state kept, and the gate.
+
+**Not executed:** `native_picture` in a test, `scion mcp` with the app over HTTP, an app with a plugin that has a native half, any run with a model.
+
+## Found by other people's work
+
+The recipe for saved lists was corrected on the public head: an error while reading was taken for an empty list. The new recipe for signing in had the same fault: it remembered
+"signed out" when the Keychain could not be read yet. So had the settings screen among the finished tasks. Both ask again now, or do not save.
+
+## Still open after part 2
+
+- Four of the twelve held-out tasks find no name they need, and one lost it. Words such as "time" are ignored by the search.
+- The place of a finding in the source is a search for its words.
+- `settings` is the dearest task now: it reads the recipe for saved lists in full, and the whole shell of the app.
