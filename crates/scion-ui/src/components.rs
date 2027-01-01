@@ -2219,7 +2219,8 @@ impl AlertDialog {
         self
     }
 
-    /// Configures whether tapping the scrim backdrop dismisses the dialog (default `true`).
+    /// Configures whether tapping the scrim backdrop dismisses the dialog (default `true`). With `false` Android's Back does not
+    /// either: one of its buttons has to be pressed.
     #[must_use]
     pub const fn dismiss_on_backdrop(mut self, dismiss: bool) -> Self {
         self.dismiss_on_backdrop = dismiss;
@@ -2254,7 +2255,8 @@ impl AlertDialog {
             .fold(0.0, f32::max);
         let beside = cancel_label.is_none() || fit.beside(theme.s, &[half, half]);
 
-        cx.overlay(visible, self.dismiss_on_backdrop, move |cx| {
+        let has_to_be_answered = !self.dismiss_on_backdrop;
+        let dialog = cx.overlay(visible, self.dismiss_on_backdrop, move |cx| {
             cx.vstack(move |cx| {
                 cx.vstack(move |cx| {
                     cx.text(title)
@@ -2297,7 +2299,8 @@ impl AlertDialog {
         .a11y_label("Dismiss dialog")
         .background(theme.scrim)
         .width(Dimension::Percent(100.0))
-        .min_width(Dimension::Px(0.0))
+        .min_width(Dimension::Px(0.0));
+        if has_to_be_answered { dialog.requires_answer() } else { dialog }
     }
 }
 

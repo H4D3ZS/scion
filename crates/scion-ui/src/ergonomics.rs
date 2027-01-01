@@ -288,7 +288,8 @@ impl Modal {
         Self { theme, dismissible: true, max_width: 420.0 }
     }
 
-    /// Whether a backdrop tap closes the modal (default `true`).
+    /// Whether a backdrop tap closes the modal (default `true`). Android's Back closes it either way: whether there is a button to
+    /// close it is not known here. One that has to be answered is `.mount(..).requires_answer()`.
     #[must_use]
     pub const fn dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;

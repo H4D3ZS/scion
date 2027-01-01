@@ -543,3 +543,22 @@ fn back_closes_a_photo_and_a_product_that_are_open() {
     }
     assert!(!rt.enter(|| photo.is_open() || product.is_open()), "and what the host then runs closes them");
 }
+
+/// A dialog that a tap outside does not close has to be answered: a host finds nothing in it to close it with.
+#[test]
+fn back_closes_a_dialog_unless_it_has_to_be_answered() {
+    for has_to_be_answered in [false, true] {
+        let mut rt = Runtime::new();
+        let (open, dialog) = rt.build(|cx| {
+            let open = cx.use_state(true);
+            let dialog = AlertDialog::new("Delete it?", "It is gone then.", Theme::light()).dismiss_on_backdrop(!has_to_be_answered);
+            (open, dialog.mount(cx, open, || {}).id())
+        });
+        rt.flush_mutations();
+        let bound = |event| rt.get_node(dialog).unwrap().event_handlers.contains_key(&event);
+        assert_eq!((bound(EventKind::Swipe), bound(EventKind::Tap)), (!has_to_be_answered, !has_to_be_answered));
+        let confirm = rt.nodes().find(|(_, n)| n.text.as_deref() == Some("OK")).unwrap().0;
+        let button = std::iter::successors(Some(confirm), |id| rt.get_node(*id)?.parent).find(|id| rt.get_node(*id).unwrap().event_handlers.contains_key(&EventKind::Tap)).unwrap();
+        assert!(rt.tap(button) && !rt.enter(|| open.get_untracked()), "its button closes it");
+    }
+}
