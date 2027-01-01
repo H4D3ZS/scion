@@ -68,7 +68,7 @@ class Counting(unittest.TestCase):
         self.folder.cleanup()
 
     def count(self, answers, **task):
-        task = {"id": "t", "task": "a task", "solution": [], "verify": ["cargo test"], **task}
+        task = {"id": "t", "task": "a task", "solution": [], "verify": ["cargo test", "scion check", "scion verify"], **task}
         return count.count(task, Fake(self.app, self.app, answers), API, set())
 
     def test_a_skill_that_everybody_is_sent_to_costs_its_bytes(self):
@@ -76,6 +76,13 @@ class Counting(unittest.TestCase):
         before = (self.app / "AGENTS.md").stat().st_size
         (self.app / "AGENTS.md").write_text("- `scion`: the whole guide, when the answer was not enough.\n")
         self.assertEqual(with_it - before - (self.count({})["bytes"] - (self.app / "AGENTS.md").stat().st_size), 1000)
+
+    def test_one_command_proves_a_task_where_the_app_says_so(self):
+        three = self.count({}, verify=["scion new feature x", "cargo test", "scion check", "scion verify"])
+        (self.app / "AGENTS.md").write_text("scion verify --gate\n")
+        one = self.count({}, verify=["scion new feature x", "cargo test", "scion check", "scion verify"])
+        self.assertEqual((three["commands"], one["commands"]), (5, 3))
+        self.assertIn("scion new feature x", one["ran"])
 
     def test_names_are_asked_for_together_where_that_works(self):
         (self.app / "a.rs").write_text("")
@@ -85,7 +92,7 @@ class Counting(unittest.TestCase):
             (self.app / "app/new.rs").write_text("fn f() { bar_chart(); x.max_lines(1) }")
             answers = {("api", "show"): (0, "bar_chart(..) NodeBuilder::max_lines(..)")}
             tools = Fake(self.app, self.app, answers)
-            task = {"id": "t", "task": "a task", "solution": ["new.rs"], "verify": []}
+            task = {"id": "t", "task": "a task", "solution": ["new.rs"], "verify": ["cargo test", "scion check", "scion verify"]}
             tools.several = True
             together = count.count(task, tools, API, set())
             self.assertEqual([c for c in together["ran"] if "show" in c], ["scion api show max_lines bar_chart"])

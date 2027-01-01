@@ -573,7 +573,7 @@
      "show",
      "format_cents"
     ],
-    "leads_to": "cents / 100|fn \\\\w*money|Money"
+    "leads_to": "cents / 100|::money\\b"
    }
   ],
   "verify": [

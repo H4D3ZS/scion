@@ -11,13 +11,15 @@ thread_local! {
 
 /// Whether there is a session: what `router.gate` asks.
 pub fn signed_in() -> bool {
-    SIGNED_IN.with(|known| {
-        known.get().unwrap_or_else(|| {
-            let found = secure_store::get(KEY).ok().flatten().is_some();
-            known.set(Some(found));
-            found
-        })
-    })
+    let ask = || match secure_store::get(KEY) {
+        Ok(found) => {
+            SIGNED_IN.set(Some(found.is_some()));
+            found.is_some()
+        }
+        // It cannot be read now. Nobody is in, and it is asked again.
+        Err(_) => false,
+    };
+    SIGNED_IN.get().unwrap_or_else(ask)
 }
 
 /// Keeps the token in the Keychain or the Keystore.

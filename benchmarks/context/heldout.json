@@ -1,0 +1,14 @@
+[
+ {"task": "Pull down to load the newest messages.", "names": ["pull_to_refresh"]},
+ {"task": "Enter the six digit code from the text message.", "names": ["otp_pin_input"]},
+ {"task": "Draw the temperature of the week as a line.", "names": ["line_chart", "LineSeries"]},
+ {"task": "Show the reviews of a product: the average and the stars.", "names": ["review_summary", "ReviewStats"]},
+ {"task": "A gallery of photos: a tap opens one large, and a pinch zooms it.", "names": ["media_lightbox", "Lightbox", "zoomable_image"]},
+ {"task": "A round picture with the initials of the user.", "names": ["avatar"]},
+ {"task": "Let the user choose a language and show the texts in it.", "names": ["set_locale", "register_translations", "LocaleStore", "select_picker"]},
+ {"task": "A menu on a long press with rename and delete.", "names": ["native_context_menu", "MenuItem"]},
+ {"task": "Show how far the upload is.", "names": ["ProgressBar"]},
+ {"task": "Ask for the time of the appointment.", "names": ["time_picker", "native_time_picker", "TimeOfDay"]},
+ {"task": "Swipe through five pictures with dots below.", "names": ["carousel", "hero_carousel", "Carousel"]},
+ {"task": "A card for a payment that failed, with the amount in red and a button to try again.", "names": ["StatusBanner", "TextStyle::color", "Theme::danger"]}
+]

@@ -151,7 +151,9 @@ def count(task, tools, api, scaffold_names):
         code, text = ask(*asked["run"])
         if not re.search(asked["leads_to"], text):
             failures.append(f"dead end: {asked['what']}")
-    commands += task["verify"]
+    # What proves a task is what the app's own AGENTS.md says does: one command where it names one.
+    *making, tests, check, verify = task["verify"]
+    commands += making + (["scion verify --gate"] if "scion verify --gate" in agents else [tests, check, verify])
     return {
         "bytes": sum(size for _, size, _ in reads), "reads": len(reads), "commands": len(commands), "failures": len(failures),
         "read": [[what, size] for what, size, _ in reads], "ran": commands, "why": failures,

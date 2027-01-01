@@ -27,12 +27,14 @@ The path is the same for every task and every version:
 3. Take the names of Scion that the finished code uses. Those that were not shown yet as code are asked for with `scion api show`: together
    where the binary can do that, and else one by one. The names in the files of `scion new` cost nothing.
 4. Look for the facts that are no names of the API (a line of `scion.toml`, a command). What was not shown is read where it stands.
-5. Ask what stopped the first person who did the task by hand. The answer has to lead to the right name.
+5. Prove it with the commands that `AGENTS.md` names for that: the tests, `scion check` and `scion verify`, or the one that runs all three.
+6. Ask what stopped the first person who did the task by hand. The answer has to lead to the right name.
 
 ## What is where
 
 - `tasks.json`: the task in plain words, its finished files, its facts, what was asked in vain, what verifies it.
 - `baseline.json`: the first count, at `d5d6976a`. A change that makes it no smaller is not worth having.
+- `heldout.json`: twelve more tasks with the names each needs. The rule for the names in an answer was not made with them.
 - `app/`: the finished files, as they lie over the app that `scion new shop --with-skills` makes. They compile, and their tests pass.
 
 ## What it does not say

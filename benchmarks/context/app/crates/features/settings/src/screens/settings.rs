@@ -40,7 +40,10 @@ pub fn settings_screen<'a>(cx: &'a mut UiContext<'_>, theme: Theme) -> NodeBuild
         if last.get_untracked() == now {
             return;
         }
-        if let Err(why) = storage::kv().set(KEY, &now) {
+        // Settings that cannot be read are still there, so nothing is saved over them.
+        if storage::kv().get::<Settings>(KEY).is_err() {
+            eprintln!("the saved settings cannot be read, so these are not saved");
+        } else if let Err(why) = storage::kv().set(KEY, &now) {
             eprintln!("settings not saved: {why}");
         }
         if last.get_untracked().appearance != now.appearance {
