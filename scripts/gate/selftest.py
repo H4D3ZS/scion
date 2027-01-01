@@ -454,10 +454,12 @@ def main():
           "the recorder takes one sample and names the job that holds the lock, not the one waiting for it",
           f"the recorder wrote {rows!r}, expected one row of four fields naming holder-job\n{said[-400:]}")
     looked = [line for line in recorded.splitlines() if line.startswith("#")]
-    judge(any("was 30" in line and "holder-job" in line for line in looked) and len(looked) == 4
-          and all("MB" in line for line in looked[1:]),
-          "on a fall it writes how far the room fell, whose job was running, and the size of each place that could hold it",
-          f"the recorder's look after a fall says {looked!r}, expected a first line and one per place")
+    places = [line for line in looked if line.startswith("#   ") and " MB  " in line]
+    judge(any("was 30" in line and "holder-job" in line for line in looked) and len(places) == 3
+          and any("deleted and still open" in line for line in looked),
+          "on a fall it writes how far the room fell, whose job was running, the size of each place that could hold it, "
+          "and looks for a file that is deleted and still open",
+          f"the recorder's look after a fall says {looked!r}, expected a first line, one per place, and the deleted-file look")
 
     creeping, refused, complaint = slow_fall()
     judge(any(line.startswith("#") and "most room" in line for line in creeping.splitlines()),

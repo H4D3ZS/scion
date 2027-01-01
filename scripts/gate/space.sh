@@ -26,6 +26,10 @@ set -u
 
 out=; once=; every=${SCION_SPACE_EVERY:-5}; fall=${SCION_SPACE_FALL:-2}; last=${SCION_SPACE_LAST:-}
 window=${SCION_SPACE_WINDOW:-900}; cooldown=${SCION_SPACE_COOLDOWN:-120}; hi=; hi_at=0; looked=0
+# A `du` of the shared folder costs real processor time — it was seen at 44 % of a core while a measurement was
+# running, which is the recorder spoiling the thing it is there to witness. Once a minute is enough for a column
+# that moves in gigabytes; the free space itself is still sampled every five seconds, and that is what matters.
+du_every=${SCION_SPACE_DU_EVERY:-12}; tick=0; size=
 while [ $# -gt 0 ]; do
   case $1 in
     --once) once=1 ;;
@@ -84,7 +88,8 @@ holder_now() {
 
 while :; do
   free=$(free_gib); holder=$(holder_now); holder=${holder:-none}
-  size=$(du -sk "$shared" 2>/dev/null | awk '{printf "%d", $1 / 1048576}')
+  if [ $(( tick % du_every )) -eq 0 ]; then size=$(du -sk "$shared" 2>/dev/null | awk '{printf "%d", $1 / 1048576}'); fi
+  tick=$(( tick + 1 ))
   printf '%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$free" "$holder" "${size:-?}" >> "$out"
 
   # A fall is measured against the most room seen in the last `window` seconds, not against the sample before. The first
@@ -103,6 +108,14 @@ while :; do
       for d in "${places[@]}"; do
         [ -d "$d" ] && printf '#   %6s MB  %s\n' "$(du -sm "$d" 2>/dev/null | cut -f1)" "${d/#$HOME/\~}"
       done
+      # A file that is deleted and still open holds its blocks, has no directory entry, and frees them the moment its
+      # process dies — which is what 17 GiB going and coming back in seconds looked like on 2 January, with every
+      # directory unchanged. `lsof +L1` is the only way to see one while it is still held. Asked for by the workstream
+      # whose measurement the disk ended. It sees this user's processes and not the system's.
+      if [ "$(( ${hi%%.*} - ${free%%.*} ))" -ge "${SCION_SPACE_OPEN:-3}" ] && command -v lsof >/dev/null; then
+        printf '#   deleted and still open, over 100 MB:\n'
+        lsof +L1 2>/dev/null | awk 'NR > 1 && $7 + 0 > 104857600 { printf "#     %-16s %-8s %6d MB  %s\n", $1, $2, $7 / 1048576, $NF }' | head -10
+      fi
     } >> "$out"
   fi
   last=$free
