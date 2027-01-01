@@ -236,3 +236,24 @@ never with a release. Nothing published promises a frozen API, so this is a gap 
 
 `scion verify` and the tools of `scion mcp` name it in their own words. They gave the compiler's error about a generated file, which reads like an app that does not build. `scion verify --native` still does:
 its compiler writes to the terminal itself, through a function that packaging shares, so that is an item of its own.
+
+## What ran for these five
+
+On the whole series from part 2 on, as it lands on `529b88a5`. The lint of `scion-cli` and `scion-ui`. `scion-cli`: 504 unit tests and 189 in thirteen of its suites passed, 15 ignored. The scaffolded app over
+`scion mcp`, from launch to a verified change. `scion docs --guide` is the same text as `ai/SKILL.md`, and `scion check --static-only` passes on this repository.
+
+Each old behaviour was put back once, and its test turned red for the reason it is there:
+
+| Put back | What the test says |
+| --- | --- |
+| the identity of the directory the command was typed in | `left: "com.scion.travel"`, `right: "dev.example.travel"` |
+| `scion ship` does not ask whose app it is | the command `went through` and made `"bundle_id": "com.scion.travel"` |
+| the app's requests are not held | `connect: Operation timed out`, where it has to be refused at once |
+| `build_app` is not looked for | `pub fn serve() {}` `is left to the compiler`, with the compiler's own words |
+| `run_harness` wants `'static` | does not compile, which is the result here: `borrowed data escapes outside of function`, at the builder that borrows |
+
+Two earlier runs were red or ended early. The first found that the test of the packaging fix named two invented pictures in full, which `scion check` takes for files that have to be there, and that a wrong
+`--build-number` got an answer about the package. The second was ended by a full disk, before a test ran.
+
+**Not executed:** the generated documents against the code (`committed_docs_match_this_repository`), which are written again after the landing; the tests of `scion-ui` on that head; the other suites of `scion-cli`; the
+whole workspace; a lint for iOS or Android; a phone or a simulator; a real app packaged by the corrected command; Linux and Windows, where nothing holds the app's requests.
