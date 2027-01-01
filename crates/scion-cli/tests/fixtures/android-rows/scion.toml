@@ -1,0 +1,6 @@
+[app]
+name = "Android Rows"
+bundle_id = "dev.scion.androidrows"
+
+[sdk]
+enabled = ["audio", "filesystem", "permissions"]

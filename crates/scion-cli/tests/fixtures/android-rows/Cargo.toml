@@ -1,0 +1,15 @@
+# What docs/evidence/framework-10/android-native.md §7 asks of an emulator, a page for each.
+# `scion dev --once --platform android --dir <here>` packages it. A workspace of its own: no build and no gate step compiles it.
+[package]
+name = "android-rows"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[workspace]
+
+[dependencies]
+scion = { package = "scion-framework", path = "../../../../scion", features = ["sdk-audio", "sdk-filesystem", "sdk-permissions"] }
