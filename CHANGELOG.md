@@ -5,7 +5,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 ## [Unreleased]
 
 ### Android's own search field, keyboards and way back (`scion-core`, `scion-android`)
-- **Android's Back closes the sheet, dialog, menu or viewer that was opened last.** It took the page beneath away, or ended the app. It does
+- **Android's Back closes the sheet, dialog, menu or viewer in front of the page.** It took the page beneath away, or ended the app. It does
   so also where `dismiss_on_backdrop` is `false`: call `.requires_answer()` on an overlay that only the app may close.
 - After a `Replace` at the root, Back is no longer swallowed once.
 - `keyboard`, `content_type`, `capitals` and `autocorrect` work on Android. What a field masks, what asks for a password, a code or a card, and

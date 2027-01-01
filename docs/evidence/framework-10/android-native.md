@@ -61,9 +61,9 @@ refuses until then. No line below was seen on an emulator or a phone: "host test
 | What | Shown by | Tier | Outcome |
 |---|---|---|---|
 | The runner compiles against android-37.0, and `d8` takes it | `javac --release 11`, `d8 --min-api 24`, in a temporary directory | compiled | passed |
-| **Back closes the overlay that was opened last**, one for each press, also one that a tap outside leaves open. `requires_answer()` keeps one open | `overlay_tests.rs`; `back_is_for_the_overlay_that_was_opened_last` | host test | passed |
-| A back gesture that begins, or is given up, closes nothing | `overlay_tests.rs` | host test | passed |
-| Java has no stack of routes: Back is the overlay's, then the router's, then ends the activity | `back_belongs_to_the_overlay_on_top_and_then_to_the_router` | source | passed |
+| **Back is for the layer in front of the page**, also one that a tap outside leaves open. `requires_answer()` keeps one open. Which layer that is, and that its own tap comes first, is the work of `417ba06a` and `8ca1b4eb`, which landed first and is better than what this package had: that is not in it any more | `overlay_tests.rs`; the tests of those two | host test | see below |
+| A back gesture that begins, or is given up, closes nothing | `overlay_tests.rs` | host test | see below |
+| Java has no stack of routes: Back is the layer's, then the router's, then ends the activity | `java_keeps_no_routes_of_its_own` | source | see below |
 | **Every keyboard, content, capital and correction** has its `InputType` and its autofill hint | `entry_tests.rs` | host test | passed |
 | **No secret is corrected, suggested or learnt**, whatever the app asks: by content, by mask, by `.private()`, and once shown | `entry_tests.rs` | host test | passed |
 | Android saves no field's text by itself | `android_saves_no_fields_text_by_itself` | source | passed |
@@ -75,8 +75,9 @@ refuses until then. No line below was seen on an emulator or a phone: "host test
 | The camera lets go when its preview leaves the screen, as at a sign-out: the surface's end closes it | read, `ScionCamera.createPreview` | code read | not executed |
 | No underline of the theme's under a field | `a_text_field_has_no_line_of_the_themes` | source | passed |
 
-Five faults were planted, one at a time: a handler that closes on any payload, correction always on, a secret known by its mask alone, a field
-without `setSaveEnabled(false)`, and an overlay opened twice. Each was found by the test named for it.
+Faults were planted, one at a time: a handler that closes on any payload, correction always on, a secret known by its mask alone, a field
+without `setSaveEnabled(false)`, a recorder left running, players that belong to one host again, and a sound that begins after all were ended.
+Each was found by the test named for it.
 
 **The wider tests**, 2 January, on `e2321c1d`, one job under the lock:
 
@@ -122,7 +123,6 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 
 | Gap | Closed by |
 |---|---|
-| A drawn `AlertDialog` with `dismiss_on_backdrop(false)` is closed by Back. Its native form is not | one line in `scion-ui/src/components.rs`, `.requires_answer()`, which waits for the holder of that file. Not committed yet |
 | Title bar and toolbar are drawn although the platform has `Toolbar`. Deliberate: `NativeAppBar::page` takes a host with a bar for one that collapses it, which no class of the platform does | a decision about `scion-ui` |
 | The window slides on a push and a pop, over the router's own transition | to be decided, and looked at first |
 | A guest of `scion dev`'s hot reload gets the plain keyboard, as it gets no native component | |
@@ -135,7 +135,7 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 
 *Not executed.* After the rebuild, in this order:
 
-1. Back with a sheet, a menu, a dialog and the photo viewer open; with two open; on a second screen; after a `Replace` at the root.
+1. Back with a sheet, a menu, a dialog and the photo viewer open; with two open; the photo, which has to fly back into its card; a drawn dialog that wants an answer, which has to stay; on a second screen; after a `Replace` at the root.
 2. The back gesture, begun and given up, with a sheet open and without.
 3. Each keyboard. A password typed, the app sent to the background, and **the saved state searched for it**.
 4. A search field: does the keyboard open by itself when its screen does, is large type cut, does the clear button empty the signal.
