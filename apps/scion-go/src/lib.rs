@@ -413,7 +413,12 @@ pub fn build_scion_go(rt: &mut Runtime) -> ScionGoHandles {
     handles
 }
 
-scion::android_entry!(build_scion_go);
+/// The app under the name every Scion app is built by, and by which `scion verify` opens it. [`build_scion_go`] gives its handles as well.
+pub fn build_app(rt: &mut Runtime) {
+    let _ = build_scion_go(rt);
+}
+
+scion::android_entry!(build_app);
 
 #[cfg(test)]
 mod tests {

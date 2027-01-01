@@ -20,7 +20,12 @@ pub fn build_scion_remote(rt: &mut Runtime) -> CockpitHandles {
     build_cockpit_app(rt, "Scion Remote")
 }
 
-scion::android_entry!(build_scion_remote);
+/// The app under the name every Scion app is built by, and by which `scion verify` opens it. [`build_scion_remote`] gives its handles as well.
+pub fn build_app(rt: &mut Runtime) {
+    let _ = build_scion_remote(rt);
+}
+
+scion::android_entry!(build_app);
 
 #[cfg(test)]
 mod tests {

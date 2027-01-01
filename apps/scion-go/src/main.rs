@@ -3,7 +3,5 @@
 #![forbid(unsafe_code)]
 
 fn main() {
-    scion::run_app(|rt| {
-        let _ = scion_go::build_scion_go(rt);
-    });
+    scion::run_app(scion_go::build_app);
 }
