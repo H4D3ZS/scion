@@ -12,6 +12,8 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   what is `.private()` is never corrected, suggested or learnt, and Android saves the text of no field by itself.
 - `SearchBar::mount_native` is `SearchView` on Android. A text field has no underline of the theme's, and a progress bar is as high as you say.
 - `scion-plugin-material-expressive`: Google's Material 3 Expressive controls, for an app that names the plugin. Others have nothing of it.
+- **A microphone recording ends when its activity closes, and its file is complete.** It went on, and nothing in the app could stop it. An
+  activity that Android makes anew, for another language for example, ends it too.
 - None of this has been seen on a phone or an emulator yet.
 
 ### An app is packaged as itself (`scion-cli`)

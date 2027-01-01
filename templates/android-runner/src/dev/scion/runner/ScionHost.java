@@ -340,6 +340,9 @@ public final class ScionHost extends ContextWrapper {
             initialized = false;
             nativeOnDestroy();
         }
+        // The recorder is this host's alone: no later one could stop it, and a sign-out would find nothing to stop. After
+        // Rust, so that an app which stops it itself as it ends still gets its file.
+        scionAudioStopRecording();
         if (mounter != null) {
             mounter.release();
         }

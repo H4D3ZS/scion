@@ -721,6 +721,18 @@ fn a_destroyed_host_ends_its_runtime_before_its_views() {
     assert!(at("nativeOnDestroy();") < at("mounter.release();"));
 }
 
+/// A recorder belongs to one host. Left running, nothing in the app could reach it any more: the next host says that nothing
+/// is recorded. This reads the source; that the microphone is off is to be seen on a device.
+#[test]
+fn a_recording_ends_with_its_activity() {
+    let host = java("ScionHost");
+    let destroy = section(&host, "public void destroy() {", "\n    }\n");
+    let stops = destroy.find("scionAudioStopRecording();").expect("the recording is stopped");
+    assert!(destroy.find("nativeOnDestroy();").expect("Rust ends") < stops, "the app may still stop it itself");
+    let stop = section(&host, "String scionAudioStopRecording() {", "\n    }\n");
+    assert!(stop.contains("audioRecorder.release();") && stop.contains("audioRecorder = null;"));
+}
+
 #[test]
 fn rust_reads_the_launch_codes_java_writes() {
     use scion_android::pack::launch_reason_from_wire;

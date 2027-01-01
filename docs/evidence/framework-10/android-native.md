@@ -70,6 +70,8 @@ refuses until then. No line below was seen on an emulator or a phone: "host test
 | `SearchView` for a field tagged as search; its clear button is heard as typing is | `a_search_field_is_the_platforms_and_keeps_rusts_text` | source | passed |
 | A progress bar is as high as its frame | `a_progress_bar_fills_its_frame_from_where_reading_starts` | source | passed |
 | From right to left: a progress bar, a select and a calendar | the same | source | **not executed**: somebody has to see it |
+| A recording ends with its activity: the next host could not reach it | `a_recording_ends_with_its_activity` | source | passed |
+| The camera lets go when its preview leaves the screen, as at a sign-out: the surface's end closes it | read, `ScionCamera.createPreview` | code read | not executed |
 | No underline of the theme's under a field | `a_text_field_has_no_line_of_the_themes` | source | passed |
 
 Five faults were planted, one at a time: a handler that closes on any payload, correction always on, a secret known by its mask alone, a field
@@ -83,7 +85,7 @@ view around it and Scion's root are all told not to save. Whether that id also b
 private field that is no password is taken out of autofill by name.
 
 **What it costs the runner.** `classes.dex` built in a temporary directory from the sources of `95a265fe` has 342,928 bytes, which is the size
-of the one in the repository. From these sources it has 347,628: **4,700 bytes more**, for every app.
+of the one in the repository. From these sources it has 347,644: **4,716 bytes more**, for every app.
 
 ## 5. Material 3 Expressive
 
@@ -115,7 +117,8 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 | The window slides on a push and a pop, over the router's own transition | to be decided, and looked at first |
 | A guest of `scion dev`'s hot reload gets the plain keyboard, as it gets no native component | |
 | A progress bar of unknown length keeps the height of the theme's drawing | |
-| The camera and the microphone are not stopped at a sign-out | a rule in `scion-platform`, which comes first |
+| A sign-out does not stop a microphone recording while its activity is open | a rule in `scion-platform`, which calls the recorder's own stop. Not on this branch yet |
+| A sound that plays as its activity closes belongs to that host, as the recorder did: nothing can stop it afterwards | to be decided: an app for music may want it to go on |
 
 ## 7. To run on the emulator
 
@@ -128,3 +131,4 @@ slider, a bar of tabs, a progress bar with a wave, the loading shape, and a shee
 5. In Arabic: the bar fills from the right, the week begins on the right, the select opens from the right.
 6. A progress bar 4, 8 and 16 points high.
 7. Whether a push moves the page twice.
+8. A recording, and then the activity closed: the microphone's light goes out. A sign-out with a camera preview open: the camera's does.
