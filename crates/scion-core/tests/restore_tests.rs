@@ -420,6 +420,64 @@ fn at_the_limit_a_screen_comes_back_whole_and_one_row_later_not_at_all() {
     }
 }
 
+/// The name of a screen, what it holds, and whether it said that it starts afresh.
+type Named = Rc<RefCell<Vec<(String, Signal<String>, bool)>>>;
+
+/// Screens as a router makes them, by their names.
+fn named(rt: &mut Runtime, open: &[&str]) -> Named {
+    let built = Named::default();
+    let (out, open) = (Rc::clone(&built), open.iter().map(|name| (*name).to_owned()).collect::<Vec<String>>());
+    rt.build(move |cx| {
+        cx.keyed(ContainerKind::ZStack, move || open.clone(), move |cx, name: &String| {
+            cx.restore_screen(name.clone(), || true);
+            let note = cx.use_state(String::new());
+            out.borrow_mut().push((name.clone(), note, cx.started_afresh()));
+            cx.text_input(note)
+        });
+    });
+    rt.flush_mutations();
+    built
+}
+
+/// The names of the screens alone are too much, so nothing of any screen is kept. One that comes back empty must not deny it,
+/// also when it is opened only after the process has ended once more. One that held nothing says nothing.
+#[test]
+fn each_screen_says_it_when_no_screen_could_be_kept() {
+    let long = "n".repeat(210_000);
+    let all = ["0.form", &*long, "0.untouched"];
+    let mut rt = Runtime::new();
+    for (name, note, _) in &*named(&mut rt, &all).borrow() {
+        if name != "0.untouched" {
+            note.set("typed".into());
+        }
+    }
+    let mut rt = killed(rt);
+    assert_eq!(rt.left_out(), [LeftOut::Screen(None)]);
+    let told = |rt: &mut Runtime, open: &[&str]| -> Vec<bool> {
+        named(rt, open).borrow().iter().inspect(|(_, note, _)| assert_eq!(note.get_untracked(), "")).map(|(_, _, told)| *told).collect()
+    };
+    assert_eq!(told(&mut rt, &["0.untouched"]), [false]);
+    // The others wait, such as in a tab that is not open, and the process ends again.
+    let mut rt = killed(rt);
+    assert_eq!(told(&mut rt, &all), [true, true, false]);
+    let mut rt = killed(rt);
+    assert_eq!(told(&mut rt, &all), [false; 3], "once: nothing was typed since");
+}
+
+/// The same for what another build of the app has left.
+#[test]
+fn a_screen_of_another_build_says_it_after_a_second_end_too() {
+    let mut rt = Runtime::new();
+    named(&mut rt, &["0.form", "0.home"]).borrow()[0].1.set("typed".into());
+    let mut saved = rt.snapshot_state(|_| None);
+    saved.insert("scion:build", "another");
+    let mut rt = Runtime::new();
+    rt.restore_state(&saved);
+    named(&mut rt, &["0.home"]);
+    let mut rt = killed(rt);
+    assert_eq!(named(&mut rt, &["0.home", "0.form"]).borrow().iter().map(|screen| screen.2).collect::<Vec<_>>(), [false, true]);
+}
+
 /// The app is built again for the dark. What the last process could not keep is still true.
 #[test]
 fn what_was_left_out_is_still_known_after_the_switch_to_dark() {

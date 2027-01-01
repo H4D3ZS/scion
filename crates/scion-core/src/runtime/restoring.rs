@@ -1,6 +1,6 @@
 //! Writing down what the user left, and putting it back ([`crate::restore`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::{PersistedStore, Runtime, UiContext};
@@ -93,13 +93,17 @@ impl Runtime {
             screens.values.retain(|_, value| value.text.is_some());
             screens.lists.clear();
         }
-        let left_out = restore::fit(&mut stores, &mut screens);
+        let mut lost = root.lost_screens();
+        let left_out = restore::fit(&mut stores, &mut screens, &mut lost);
         for (key, text) in stores {
             snapshot.insert(key, text);
         }
         if !screens.is_empty() {
             snapshot.insert(restore::SCREENS, screens.save());
             snapshot.insert(restore::BUILD, restore::this_build());
+        }
+        if !lost.is_empty() {
+            snapshot.insert(restore::LOST, lost.into_iter().collect::<Vec<u64>>().save());
         }
         if !left_out.is_empty() {
             #[cfg(debug_assertions)]
@@ -139,6 +143,8 @@ impl Runtime {
         // For the host, which has compared it.
         saved.remove(restore::PERSON);
         self.left_out = saved.remove(restore::LEFT_OUT).and_then(|names| Restore::restore(&names)).unwrap_or_default();
+        let lost = saved.remove(restore::LOST).and_then(|lost| <Vec<u64>>::restore(&lost)).unwrap_or_default();
+        self.signals.borrow().root_scope().lose(lost.into_iter().collect());
         for entry in &*self.persisted_stores.borrow() {
             if let Some(raw) = saved.remove(&entry.key) {
                 self.enter(|| (entry.restore)(&raw));
@@ -152,9 +158,7 @@ impl Runtime {
             root.expect(screens);
         } else {
             // Its lines are others. What was typed is gone, and each screen that held something says so.
-            let mut left = BTreeSet::new();
-            screens.touched_screens(&mut left);
-            root.expect_nothing(left, screens.is_touched() && !screens.has_screens());
+            root.expect_nothing(&screens);
         }
     }
 

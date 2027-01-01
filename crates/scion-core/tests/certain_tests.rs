@@ -247,6 +247,82 @@ fn a_form_that_is_refused_half_way_is_empty_to_its_end() {
     assert_eq!(now, (0.0, String::new(), "start".into()));
 }
 
+/// Nobody touched the account, and the amount was typed for it. In the dark the app starts from another one.
+#[test]
+fn a_start_that_changed_in_the_dark_costs_what_was_typed_beside_it() {
+    let app = |rt: &mut Runtime, account: &str| {
+        let made = rt.build(|cx| {
+            let (from, amount) = (cx.use_state(account.to_owned()), cx.use_state(String::new()));
+            cx.restores(from);
+            cx.text_input(amount);
+            (from, amount)
+        });
+        rt.flush_mutations();
+        made
+    };
+    let mut rt = Runtime::new();
+    app(&mut rt, "Everyday").1.set("50".into());
+    let mut rt = dark(rt);
+    let (from, amount) = app(&mut rt, "Business");
+    assert_eq!((from.get_untracked().as_str(), amount.get_untracked().as_str()), ("Business", ""));
+    assert!(rt.started_afresh());
+}
+
+/// Two lists with the same keys and the same kind of row. The first was not there when something was typed in the second.
+#[test]
+fn what_was_typed_in_one_list_is_not_given_to_another() {
+    let app = |rt: &mut Runtime, has_first: bool| {
+        let made = Rc::new(RefCell::new(Vec::new()));
+        let (first, second) = (Rc::clone(&made), Rc::clone(&made));
+        rt.build(|cx| {
+            cx.vstack(|cx| {
+                if has_first {
+                    cx.keyed(ContainerKind::VStack, || vec![7_u32], move |cx, _| {
+                        let note = row(cx);
+                        first.borrow_mut().push(("first", note));
+                        cx.text_input(note)
+                    });
+                }
+                cx.keyed(ContainerKind::VStack, || vec![7_u32], move |cx, _| {
+                    let note = row(cx);
+                    second.borrow_mut().push(("second", note));
+                    cx.text_input(note)
+                });
+            });
+        });
+        rt.flush_mutations();
+        made
+    };
+    for next in [ended, dark] {
+        let mut rt = Runtime::new();
+        app(&mut rt, false).borrow()[0].1.set("typed".into());
+        let mut rt = next(rt);
+        let now: Vec<_> = app(&mut rt, true).borrow().iter().map(|(list, note)| (*list, note.get_untracked())).collect();
+        assert_eq!(now, [("first", String::new()), ("second", "typed".into())]);
+    }
+}
+
+/// On the 12th the 13th was picked. On the 13th the screen would start from that day anyway, and it is a choice all the same:
+/// an effect that runs for the first time does not write over it.
+#[test]
+fn a_choice_that_is_the_suggestion_of_today_by_now_is_still_a_choice() {
+    let app = |rt: &mut Runtime, today: u32| {
+        let day = rt.build(|cx| {
+            let day = cx.use_state(today);
+            cx.restores_over(day);
+            cx.use_effect(move || day.set(0));
+            day
+        });
+        rt.flush_mutations();
+        day
+    };
+    let mut rt = Runtime::new();
+    app(&mut rt, 12).set(13);
+    rt.flush_mutations();
+    let mut rt = ended(rt);
+    assert_eq!(app(&mut rt, 13).get_untracked(), 13);
+}
+
 /// Everything in a box that is private is a secret: what is built later, what a switch or a slider is bound to, and a
 /// control that is marked itself.
 #[test]

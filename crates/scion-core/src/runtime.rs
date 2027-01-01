@@ -3096,8 +3096,8 @@ impl<'a> UiContext<'a> {
     pub fn restore_screen(&self, name: String, is_written: impl Fn() -> bool + 'static) {
         if let Some(scope) = self.runtime.scope() {
             scope.set_screen(Rc::new(is_written));
-            // Another build of the app left something on it, and it belongs to no line of this one.
-            if self.runtime.signals.borrow().root_scope().take_left_by_another(&name) {
+            // It held something: on lines of another build of the app, or among more than there was room for.
+            if self.runtime.signals.borrow().root_scope().take_lost(&name) {
                 scope.say_afresh();
             }
             scope.set_name(name);

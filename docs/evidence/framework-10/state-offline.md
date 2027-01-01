@@ -217,6 +217,37 @@ fits. The next process has the names in `left_out()`, `started_afresh()` is true
 - A test at the edge, with and without a router: the last number of typed rows that fits comes back whole, and with one more nothing of that screen
   does. *Passed*, `so3-14`: 1,408 rows, which is what was worked out from the bytes (1,412) less the names around them.
 
+**A screen that came back empty and denied it.** Three ways, each where `cx.started_afresh()` answers `false` though something typed is gone.
+
+| What happens | In what is public, `86a08218` | In this work |
+|---|---|---|
+| The app is updated, and a form was half filled in | **yes, at once**: nothing of another build is read, and no screen is told. The guide there says that it is told | corrected with M2, `ddc57c0c` |
+| The same, the form is in a tab nobody opens, and the process ends once more | yes, as above | still so at `7f34d219`: what was lost was not written down again. Corrected after it |
+| No screen can be kept, because their names alone take more than half of the 200 KiB | the state does not get that far, `fit` runs for ever there | still so at `7f34d219`: only the root was marked, and a screen does not look past itself. Corrected after it. Found by the workstream of the two labs, by reading |
+
+**The published code was run, and not only read.** `so3-pub`, a plain checkout of `86a08218` with one test file beside it, headless on a Mac:
+
+| Test | Result there |
+|---|---|
+| Control: a half-filled screen, the same build | passed, the text comes back |
+| `an_update_of_the_app_is_told`, as it is in this work | failed: `assertion failed: rt.started_afresh()`. The line before it, that the field is empty, held |
+| The same with a screen as a router makes it | failed: `the form is empty and says no` |
+| Control: 300 screens with short names | passed |
+| 300 screens whose names alone are more than 200 KiB | had not ended after 20 seconds |
+
+The job itself says "passed" when the test file was built; the five results are read from their own exit codes. The controls are what keeps the red ones from
+meaning something else. Still only read: that *one* huge id of a route is enough, and what a phone does with an app that hangs there. The second is
+for the next run on a device. The guide says this since `184411d2`.
+
+**All three are shown by a test**, without a phone: `an_update_of_the_app_is_told` in `so3-14`, `a_screen_of_another_build_says_it_after_a_second_end_too` in `so3-16`, and
+`each_screen_says_it_when_no_screen_could_be_kept` in `so3-19`. In the last a screen that held nothing says nothing.
+
+The correction of the last two keeps a number for the name of each lost screen, at most 1,000, and writes it down again until the screen was opened.
+
+**Silent uses of a handle from another runtime**, in core, `scion-ui`, the router, `scion-layout` and both apps, 1,085 tests passed: **on purpose, 2 tests with 5 uses**
+(`an_id_is_good_in_its_own_arena_only` and `a_callback_that_comes_after_the_sign_out_writes_nothing`); **tests that were empty because of one, 0**. Counted
+by writing down each use under the name of its test. It sees signals and stores. Ids of views have no such mark; for those there is the reading of 22 tests.
+
 **Three limits of that rule.** It is not complete.
 1. The mark cannot tell what a person wrote from what the app wrote. A list that the app fetched into a signal that is restored counts as typed. **It
    errs on the safe side**: too much goes together, never too little.
@@ -228,7 +259,7 @@ fits. The next process has the names in `left_out()`, `started_afresh()` is true
 | What | What happens | State |
 |---|---|---|
 | `fit` runs for ever | A screen that is left out keeps its name and was left out again. It needs more than 200 KiB of names, such as one huge id of a route. The app hangs as it leaves the screen, the system ends it, and everything is lost | corrected, `so3-14`. **The test proves its own failure**: the job puts the old line back and asks that the test has *not* ended after 20 seconds |
-| `left_out()` is empty after the switch to dark | `hand_over` did not take it along, so a line that is built from it disappears | the same |
+| `left_out()` is empty after the switch to dark | `hand_over` did not take it along, so a line that is built from it disappears | corrected, `so3-14` |
 | A start after a crash is silent | The state is used once, on purpose. Neither call says that there was one | **open**: `last_start_did_not_leave`, prepared, see below |
 
 **`last_start_did_not_leave`** says that the last start came back and did not leave in the normal way. It does not say that it crashed. The file that keeps a
@@ -245,6 +276,14 @@ state from being used twice answers it, with a second word once the app is no lo
   looked complete, and the next person could be told how the app of the last one ended. It is named in `left` now. *Prepared, not run.*
 - *Read from the code, not executed*, and for the next run on a device, by name: an app that is swiped away from the app switcher of an iPhone,
   and an activity that finishes on Android. Neither may be told.
+
+**Two loops without an end, both in `fit`, with one cause.** The first is in the table. The second came with the correction of the first, and a planted fault showed it: the
+outer loop trusted that each pass leaves something out, and nothing made sure of that. Each pass leaves out at least one thing now. *Passed*, `so3-19`.
+
+**Three planted faults that no test found**, in `so3-11`: a start that changed in the dark, a list known by its number and not by its line, and a choice known
+by its value. Each has a test now, which passes on the correct code (`so3-19`). *That each finds its fault is not shown yet.*
+The 25 that were found stand for `7f34d219`. Two of them are planted again on what comes after it, because the code they change is another one there, together with
+the ten without a good answer and two new ones: 14, and those stand for that commit only. The other 23 are not carried over to it.
 
 **When the answers are final.** `left_out()` before the build. `started_afresh()` on a screen of a router, or in a child of `cx.keyed`, in the build that
 stays: one that does not fit is thrown away and built again, and the second says so from its first line. Without a router only after the first flush,
@@ -337,6 +376,11 @@ fault that is not found makes it red as well. Every earlier job was gone through
 | `so3-12` | the same, corrected | 10 | four red: the lint of the workspace at the tests of `scion-ui`, one test of `fit`, and two about the recipes, for a package name that does not exist; 1,123 passed, 1 failed, 8 ignored |
 | `so3-14` | the same, corrected | 10 | one red, and no fault: the expectation was wrong, the behaviour was right, see above; the lint went through the whole workspace and is clean; 1,148 passed, 1 failed, 12 ignored |
 | `so3-15` | `f03d0eda` and the corrected test | 2 | all 0: that file, 24 tests, and the lint of `scion-ui` with its tests |
+| `so3-11` | `7f34d219` | 4 | one red, ended from outside because a planted fault made a test run for ever. Of 35 faults: 25 found by a test with a name, 3 not found, 3 red without the name of a test, 1 that hangs, 3 that did not run |
+| `so3-16` | the lost screens | 2 of 6 | one red, and the job ended there: the expectation was wrong, see above. 314 passed, 1 failed, 1 ignored; no lint ran |
+| `so3-pub` | `86a08218`, as it is public | 1, and five tests read one by one | two failed and one did not end, as the guide says since; both controls passed |
+| `so3-18` | the lost screens | 1 of 7 | red: one remark of the lint on a type in a new test, and the job ended there, so no test ran |
+| `so3-19` | the lost screens, the loop in `fit`, three new tests | 7 | all 0. The lint went through the whole workspace, for this Mac as the target; 1,140 passed, 0 failed, 7 ignored, and the tests of `scion-core` that run in two steps count twice |
 
 **A test that compared an app with itself.** "What the app holds survives a restart", in Travel, compares the store of the app that was opened again with
 that of the one before. Every runtime counted its stores from the same number (C5), so both handles led to the same store, and the test was green for as
@@ -358,13 +402,22 @@ one round. A lint that stops early has judged nothing that comes after it.
 | A filter that selects nothing, and is green: `--doc cookbook` for the recipes of the guide, which are not there | by reading, before it ran. The recipes are counted since, and the count found the wrong name of the package next |
 | A lint that stops at the first crate with a remark | its log says where it stopped |
 | The coordinator's: a comparison whose own wrapper wrote into the file it compared, and so was red for a guide that was right | another test of the same text was green in the same run |
+| A search for "not found" in the log of a job whose lines come there only at its end, and the report that there was none. Three were there already | the job was ended, and its lines came |
 | "It is only text, so no test ran", said of `docs/TESTING.md`. That is a claim about the checks and not about the text, and nobody had looked | somebody looked: `intelligence_tests.rs` reads that file. Run since: 44 of 44 passed |
+
+One more of the coordinator's, about the queue and not about a check: two small jobs ran `cargo` outside of the build lock. They met nothing. But a
+reservation for a job that never takes the lock blocks everybody until it lapses, and one did for six minutes after its job was done. Both take
+the lock now. The first correction was worse than the fault: a limit of twelve minutes by the clock looked as if it protected the queue, and would have
+dropped every job that waits behind a long one. Found by reading, not by running. A name is given up now when the lock has been free for two
+minutes, because a job that is queued takes a free lock within seconds.
+A probe for whether the lock is free must not be able to delete the lock: `lockf` without `-k` removes the file it tested, and two builds could then run side
+by side while every job reports as usual. The probe has the `-k`; it was looked at, and nothing went wrong.
 
 What of this is of use to everybody is in `docs/TESTING.md`, public since `3640c5ba`.
 
 Looked for the same elsewhere: 113 tests of both apps, core, `scion-ui` and the router start more than one runtime, by a search of their text. No plain
 read among them is of that kind, or `so3-9` would be red. Ids of views carry no such mark; 22 of the 113 use some, and none compares a view
-with itself, by reading. *A write through an old handle, and a read that may answer "nothing", are silent, and not counted yet.*
+with itself, by reading. A write through an old handle, and a read that may answer "nothing", are silent; they are counted above.
 
 No result that was called green had a red step. What was too wide was a sentence: "the tests of both labs" for one file of each.
 

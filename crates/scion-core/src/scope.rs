@@ -52,7 +52,7 @@ struct Owned {
     /// A value nobody had touched starts from something else than in the tree before.
     is_moved: Cell<bool>,
     /// The names of screens that were left by another build of the app, which start afresh and say so.
-    left_by_another: RefCell<BTreeSet<String>>,
+    lost_screens: RefCell<BTreeSet<u64>>,
     /// It was left with something that did not come back.
     starts_afresh: Cell<bool>,
     /// What was saved of it had screens in it.
@@ -251,13 +251,23 @@ impl Scope {
     }
 
     /// Screens that another build of the app left: they are not given back, and say so.
-    pub(crate) fn expect_nothing(&self, screens: BTreeSet<String>, is_whole_app: bool) {
-        self.0.starts_afresh.set(is_whole_app);
-        self.0.left_by_another.replace(screens);
+    pub(crate) fn expect_nothing(&self, screens: &SavedScope) {
+        self.0.starts_afresh.set(screens.is_touched() && !screens.has_screens());
+        screens.touched_screens(&mut self.0.lost_screens.borrow_mut());
     }
 
-    pub(crate) fn take_left_by_another(&self, screen: &str) -> bool {
-        self.0.left_by_another.borrow_mut().remove(screen)
+    /// Screens that held something of which nothing is kept, each by what stands for its name.
+    pub(crate) fn lose(&self, screens: BTreeSet<u64>) {
+        self.0.lost_screens.replace(screens);
+    }
+
+    /// Those that have not been opened since. They are written down again, or a second end of the process would silence them.
+    pub(crate) fn lost_screens(&self) -> BTreeSet<u64> {
+        self.0.lost_screens.borrow().clone()
+    }
+
+    pub(crate) fn take_lost(&self, screen: &str) -> bool {
+        self.0.lost_screens.borrow_mut().remove(&crate::restore::stands_for(screen))
     }
 
     pub(crate) fn say_afresh(&self) {
