@@ -73,6 +73,13 @@ pub(crate) fn accepts(tag: &str, kind: WidgetKind) -> bool {
     if !tag.starts_with("scion:native:") {
         return false;
     }
+    if is(tag, native::SEARCH) {
+        // Another class for the same field, which Java makes of the tag. There is nothing to keep reading.
+        if kind != WidgetKind::TextInput {
+            refuse(tag, "a search field must be a text input");
+        }
+        return false;
+    }
     let why = match component(tag) {
         None => "this host does not declare it",
         Some(_) if kind != WidgetKind::View => "a native request must be a plain view",
@@ -252,7 +259,7 @@ impl NativeRequest {
 }
 
 /// The place of `text` in the frame's string table. A frame has at most a few requests in it.
-fn slot(batch: &mut PackedBatch, text: &str) -> i32 {
+pub(crate) fn slot(batch: &mut PackedBatch, text: &str) -> i32 {
     if let Some(at) = (0..batch.strings.len()).find(|&at| batch.strings[at] == text && batch.picture(at).is_none()) {
         return at as i32;
     }

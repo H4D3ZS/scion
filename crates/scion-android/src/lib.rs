@@ -16,6 +16,7 @@ compile_error!(
 );
 
 pub mod cpu;
+pub mod entry;
 pub mod native;
 pub mod pack;
 pub mod picks;
@@ -94,5 +95,5 @@ pub use crate::pack::{
     event_haptic, event_kind_to_code, flush_frame_batch, handler_id_from_i32_pair, handler_id_to_i32_pair,
     navigation_event_from_wire, normalize_viewport, pack_raw, pan_event_from_wire,
     rgba_to_android_argb, swipe_direction_from_code, swipe_direction_to_code,
-    unpack_batch, unpack_requests, unpack_tags, widget_kind_to_code,
+    unpack_batch, unpack_entries, unpack_requests, unpack_tags, widget_kind_to_code,
 };

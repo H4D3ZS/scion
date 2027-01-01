@@ -177,6 +177,9 @@ public final class ScionHost extends ContextWrapper {
         refreshDisplayCaps();
         // Rust positions every view from the left edge, in right-to-left languages too.
         rootView.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        // Android saves the text of every field that has an id, a password too. Rust keeps what is typed, by its own rules
+        // about what is a secret, and brings it back itself.
+        rootView.setSaveFromParentEnabled(false);
 
         rootView.setOnApplyWindowInsetsListener((view, insets) -> {
             updateInsetsFromWindow(insets);

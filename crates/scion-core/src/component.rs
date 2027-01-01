@@ -178,7 +178,8 @@ impl EventKind {
 pub struct EntryNames {
     /// UIKit's constant.
     pub ios: &'static str,
-    /// Android's: flags of `InputType`, or the autofill hint of a [`TextContent`].
+    /// Android's: flags of `InputType`, or the autofill hint of a [`TextContent`]. There is no hint for a web address, which
+    /// has its keyboard.
     pub android: Option<&'static str>,
     /// The value of the HTML attribute: `inputmode`, `autocomplete` or `autocapitalize`.
     pub web: Option<&'static str>,
@@ -209,18 +210,18 @@ impl TextContent {
     #[must_use]
     pub const fn names(self) -> EntryNames {
         match self {
-            Self::Name => entry("UITextContentTypeName", None, "name"),
-            Self::GivenName => entry("UITextContentTypeGivenName", None, "given-name"),
-            Self::FamilyName => entry("UITextContentTypeFamilyName", None, "family-name"),
+            Self::Name => entry("UITextContentTypeName", Some("name"), "name"),
+            Self::GivenName => entry("UITextContentTypeGivenName", Some("personGivenName"), "given-name"),
+            Self::FamilyName => entry("UITextContentTypeFamilyName", Some("personFamilyName"), "family-name"),
             Self::Email => entry("UITextContentTypeEmailAddress", Some("emailAddress"), "email"),
             Self::Phone => entry("UITextContentTypeTelephoneNumber", Some("phone"), "tel"),
-            Self::Url => entry("UITextContentTypeURL", None, "url"),
-            Self::Username => entry("UITextContentTypeUsername", None, "username"),
+            Self::Url => entry("UITextContentTypeURL", Some("TYPE_TEXT_VARIATION_URI"), "url"),
+            Self::Username => entry("UITextContentTypeUsername", Some("username"), "username"),
             Self::Password => entry("UITextContentTypePassword", Some("password"), "current-password"),
             Self::NewPassword => entry("UITextContentTypeNewPassword", Some("newPassword"), "new-password"),
             Self::OneTimeCode => entry("UITextContentTypeOneTimeCode", Some("smsOTPCode"), "one-time-code"),
-            Self::StreetAddress => entry("UITextContentTypeFullStreetAddress", None, "street-address"),
-            Self::PostalCode => entry("UITextContentTypePostalCode", None, "postal-code"),
+            Self::StreetAddress => entry("UITextContentTypeFullStreetAddress", Some("streetAddress"), "street-address"),
+            Self::PostalCode => entry("UITextContentTypePostalCode", Some("postalCode"), "postal-code"),
             Self::CardNumber => entry("UITextContentTypeCreditCardNumber", Some("creditCardNumber"), "cc-number"),
             // Of iOS 17, so that host does not ask for it.
             Self::CardSecurityCode => entry("UITextContentTypeCreditCardSecurityCode", Some("creditCardSecurityCode"), "cc-csc"),
@@ -233,10 +234,10 @@ impl Capitals {
     #[must_use]
     pub const fn names(self) -> EntryNames {
         match self {
-            Self::Never => entry("UITextAutocapitalizationType::None", None, "none"),
-            Self::Words => entry("UITextAutocapitalizationType::Words", None, "words"),
-            Self::Sentences => entry("UITextAutocapitalizationType::Sentences", None, "sentences"),
-            Self::All => entry("UITextAutocapitalizationType::AllCharacters", None, "characters"),
+            Self::Never => entry("UITextAutocapitalizationType::None", Some("TYPE_CLASS_TEXT"), "none"),
+            Self::Words => entry("UITextAutocapitalizationType::Words", Some("TYPE_TEXT_FLAG_CAP_WORDS"), "words"),
+            Self::Sentences => entry("UITextAutocapitalizationType::Sentences", Some("TYPE_TEXT_FLAG_CAP_SENTENCES"), "sentences"),
+            Self::All => entry("UITextAutocapitalizationType::AllCharacters", Some("TYPE_TEXT_FLAG_CAP_CHARACTERS"), "characters"),
         }
     }
 }
@@ -464,7 +465,7 @@ const TEXT_FIELD: &[(Property, Hosts)] = &[
     (Property::Placeholder, Hosts::ALL),
     (Property::PlaceholderColor, Hosts::ALL),
     (Property::ReturnKey, Hosts::ALL),
-    (Property::Entry, Hosts::IOS.and(Hosts::WEB)),
+    (Property::Entry, Hosts::ALL),
 ];
 
 const SCROLLER: &[(Property, Hosts)] = &[
@@ -577,7 +578,7 @@ components! {
             (EventKind::Submit, Hosts::ALL),
         ],
         asks: &[native::SEARCH],
-        note: "multiline is a UITextView on iOS",
+        note: "multiline is a UITextView on iOS; it has no box or line of its own on a phone: the app paints it",
     }
     ScrollView {
         calls: &["scroll_view(axis, |cx| ...)"],
@@ -700,7 +701,7 @@ components! {
             (Property::PlaceholderColor, Hosts::ALL),
             // The mounter of iOS sets it on a `UITextField` only.
             (Property::ReturnKey, Hosts::ANDROID.and(Hosts::WEB)),
-            (Property::Entry, Hosts::IOS.and(Hosts::WEB)),
+            (Property::Entry, Hosts::ALL),
         ],
         raises: &[
             (EventKind::TextChanged, Hosts::ALL),

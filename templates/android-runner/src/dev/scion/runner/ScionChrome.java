@@ -15,6 +15,9 @@ final class ScionChrome {
     /** A scroller, or a container of some, that returns to the start each time Rust sends its visibility. */
     static final String SCROLL_RESET = "scion:scroll-reset";
 
+    /** A text field that searches: the platform's own stands in its place. */
+    static final String SEARCH = "scion:native:search";
+
     /** M3's baseline surface container, for a glass node with no colour of its own below API 31. */
     static final int NEUTRAL_LIGHT = 0xFFF3EDF7;
     static final int NEUTRAL_DARK = 0xFF211F26;

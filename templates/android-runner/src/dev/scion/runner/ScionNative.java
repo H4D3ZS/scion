@@ -171,6 +171,9 @@ final class ScionNative {
             own = new Embedded();
             own.dark = request.is(FLAG_DARK);
             own.control = control(request);
+            // The root is pinned left-to-right for positioning, so what it holds opts back in.
+            own.control.setLayoutDirection(
+                    mounter.isRightToLeft() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
             embedded.put(request.id, own);
             // Rust frames the container, and the control fills it.
             ((FrameLayout) view).addView(own.control, new FrameLayout.LayoutParams(

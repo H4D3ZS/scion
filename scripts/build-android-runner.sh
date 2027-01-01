@@ -62,6 +62,7 @@ SOURCES_SHA256="$(runner_sources_sha256)"
     "$RUNNER_DIR/src/dev/scion/runner/ScionSymbol.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionControls.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionChrome.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionSearch.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionDates.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionNative.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionNet.java" \

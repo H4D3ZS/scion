@@ -208,6 +208,7 @@ fn what_android_cannot_mount_is_refused_and_stays_a_plain_view() {
         cx.view(|_| {}).tag("scion:native:teleporter");
         cx.view(|_| {}).tag(native::MENU);
         cx.text("Not a view").tag(native::ALERT);
+        cx.view(|_| {}).tag(native::SEARCH);
         cx.view(|_| {}).tag(native::SHEET_CONTENT);
         cx.view(|_| {}).tag("scion:safe-top");
         cx.view(|_| {}).tag("card");
@@ -216,7 +217,7 @@ fn what_android_cannot_mount_is_refused_and_stays_a_plain_view() {
     let refused: Vec<String> = native::refused().into_iter().map(|(tag, _)| tag).collect();
     assert_eq!(
         refused,
-        ["scion:native:tab-bar", "scion:native:teleporter", native::MENU, native::ALERT, native::SHEET_CONTENT]
+        ["scion:native:tab-bar", "scion:native:teleporter", native::MENU, native::ALERT, native::SEARCH, native::SHEET_CONTENT]
     );
 }
 
@@ -294,8 +295,8 @@ fn the_runner_mounts_everything_that_is_declared_and_nothing_else_is() {
     for tag in HOST_TAGS {
         assert!(native::supports(tag), "{tag}");
     }
-    for custom in [native::SHEET, native::SEGMENTED, native::STEPPER, native::SEARCH, native::TAB_BAR, native::NAV_BAR, native::TOOLBAR, native::SHEET_CONTENT] {
-        assert!(!native::supports(custom), "{custom} has no equivalent in android.jar");
+    for custom in [native::SHEET, native::SEGMENTED, native::STEPPER, native::TAB_BAR, native::NAV_BAR, native::TOOLBAR, native::SHEET_CONTENT] {
+        assert!(!native::supports(custom), "{custom} is drawn on Android");
     }
     native::declare(&[]);
     let bridge = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/jni_bridge.rs")).unwrap();

@@ -22,6 +22,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.view.ViewOutlineProvider;
@@ -71,7 +72,6 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -80,7 +80,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -146,6 +145,8 @@ public final class ScionViewMounter {
     private static final int OP_SET_TAG = 65;
     /** What a {@code scion:native:*} node shows (see {@link ScionNative}). */
     private static final int OP_NATIVE = 66;
+    /** What is typed in a text field, and whether it is a secret (see scion-android {@code entry.rs}). */
+    private static final int OP_ENTRY = 67;
 
     // --- scion_android::motion_wire protocol (one Choreographer frame of Rust physics) ---
     /** {@code "SCNM"} little-endian, the motion frame magic. */
@@ -235,7 +236,6 @@ public final class ScionViewMounter {
     private final HashMap<Long, View> views = new HashMap<>();
     private final HashMap<Long, ViewGroup> childHosts = new HashMap<>();
     private final HashMap<Long, TextWatcher> textWatchers = new HashMap<>();
-    private final ArrayDeque<String> routeStack = new ArrayDeque<>();
     private final HashMap<Long, WebView> webViews = new HashMap<>();
     /** Host views inside platform-view containers: node id -> (slot, view). */
     private final HashMap<Long, Object[]> platformViews = new HashMap<>();
@@ -265,6 +265,8 @@ public final class ScionViewMounter {
     private final HashMap<Long, Glass> glass = new HashMap<>();
 
     private final ScionNative natives;
+    /** What is typed in each text field. */
+    private final HashMap<Long, Typed> typed = new HashMap<>();
 
     private float density;
     private float fontScale;
@@ -334,6 +336,17 @@ public final class ScionViewMounter {
         Typeface typeface;
         ScionText.Traits traits;
         int lineHeightPx;
+    }
+
+    /** How a text field takes what is typed, as it was last told. */
+    private static final class Typed {
+        /** The type that {@code setInputType} was given: it decides the mask and the number of lines. */
+        int base;
+        /** What the keyboard is told. */
+        int type;
+        boolean multiline;
+        /** It has been masked once, and stays a password when its text is shown. */
+        boolean secret;
     }
 
     private static final class AppliedBackground {
@@ -459,7 +472,7 @@ public final class ScionViewMounter {
 
     /** Whether pressing or swiping Back stays inside the app (false lets Android preview home). */
     public boolean canHandleBack() {
-        return overlays.front(backView()) != null || predictiveBackView() != null || !routeStack.isEmpty();
+        return overlays.front(backView()) != null || predictiveBackView() != null;
     }
 
     /**
@@ -504,10 +517,6 @@ public final class ScionViewMounter {
                 }
                 return true;
             }
-        }
-        if (!routeStack.isEmpty()) {
-            popRoute(true);
-            return true;
         }
         return false;
     }
@@ -559,6 +568,12 @@ public final class ScionViewMounter {
                 v.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
             }
         }, ms + 32);
+    }
+
+    /** The view that shows the text of {@code id}: in a search view, the field inside it. */
+    private View fieldOf(long id) {
+        View view = views.get(id);
+        return view instanceof ScionSearch ? ((ScionSearch) view).field : view;
     }
 
     /** The mounted view for {@code nodeId}, or {@code null} (DevTools inspection). */
@@ -737,12 +752,14 @@ public final class ScionViewMounter {
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         view.setOnTouchListener(null);
         view.setOnScrollChangeListener(null);
-        if (view instanceof TextView) {
+        View field = view instanceof ScionSearch ? ((ScionSearch) view).field : view;
+        if (field instanceof TextView) {
             if (watcher != null) {
-                ((TextView) view).removeTextChangedListener(watcher);
+                ((TextView) field).removeTextChangedListener(watcher);
             }
-            ((TextView) view).setOnEditorActionListener(null);
+            ((TextView) field).setOnEditorActionListener(null);
         }
+        field.setOnFocusChangeListener(null);
         view.setOnFocusChangeListener(null);
         view.clearFocus();
         view.setFocusable(false);
@@ -756,6 +773,8 @@ public final class ScionViewMounter {
             ((VerticalScroll) view).ghost = true;
         } else if (view instanceof HorizontalScroll) {
             ((HorizontalScroll) view).ghost = true;
+        } else if (view instanceof ScionSearch) {
+            ((ScionSearch) view).ghost = true;
         }
         ScionControls.silence(view);
         views.put(ghost, view);
@@ -814,6 +833,9 @@ public final class ScionViewMounter {
     private static String optString(String[] strings, int index) {
         return index < 0 ? null : safeString(strings, index);
     }
+
+    /** {@code EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING}, of API 26. An older keyboard does not read it. */
+    private static final int NO_LEARNING = 0x1000000;
 
     private static int imeAction(int code) {
         switch (code) {
@@ -930,6 +952,13 @@ public final class ScionViewMounter {
                     }
                     break;
                 }
+                case OP_ENTRY: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int inputType = opcodes[oi++];
+                    boolean secret = opcodes[oi++] != 0;
+                    setEntry(id, inputType, secret, optString(strings, opcodes[oi++]));
+                    break;
+                }
                 case OP_DESTROY_VIEW: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     destroyView(id);
@@ -1044,12 +1073,12 @@ public final class ScionViewMounter {
                     break;
                 }
                 case OP_PUSH_ROUTE: {
-                    String routeId = safeString(strings, opcodes[oi++]);
+                    oi++; // The route's id, which is the router's business.
                     boolean hasTitle = opcodes[oi++] != 0;
                     int titleIdx = opcodes[oi++];
                     boolean animated = opcodes[oi++] != 0;
                     String title = hasTitle ? safeString(strings, titleIdx) : null;
-                    pushRoute(routeId, title, animated);
+                    pushRoute(title, animated);
                     break;
                 }
                 case OP_POP_ROUTE: {
@@ -1083,7 +1112,7 @@ public final class ScionViewMounter {
                 case OP_SET_IMAGE_PLACEHOLDER: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     int color = rgbaToArgb(opcodes[oi++]);
-                    View view = views.get(id);
+                    View view = fieldOf(id);
                     if (view instanceof EditText) {
                         ((EditText) view).setHintTextColor(color);
                     } else if (view != null) {
@@ -1096,14 +1125,15 @@ public final class ScionViewMounter {
                 case OP_SET_FOCUS: {
                     boolean focus = opcodes[oi++] != 0;
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    setFocus(focus ? views.get(id) : null);
+                    setFocus(focus ? fieldOf(id) : null);
                     break;
                 }
                 case OP_SET_RETURN_KEY_TYPE: {
-                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    View view = fieldOf(unpackId(opcodes[oi++], opcodes[oi++]));
                     int action = imeAction(opcodes[oi++]);
                     if (view instanceof EditText) {
-                        ((EditText) view).setImeOptions(action);
+                        int learns = ((EditText) view).getImeOptions() & NO_LEARNING;
+                        ((EditText) view).setImeOptions(action | learns);
                     }
                     break;
                 }
@@ -1197,7 +1227,7 @@ public final class ScionViewMounter {
                     break;
                 }
                 case OP_SET_PLACEHOLDER: {
-                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    View view = fieldOf(unpackId(opcodes[oi++], opcodes[oi++]));
                     String text = optString(strings, opcodes[oi++]);
                     if (view instanceof EditText) {
                         ((EditText) view).setHint(text);
@@ -1376,6 +1406,9 @@ public final class ScionViewMounter {
             case KIND_TEXT_INPUT: {
                 EditText edit = new EditText(activity);
                 edit.setSingleLine(true);
+                edit.setSaveEnabled(false); // See ScionHost: Rust keeps what is typed.
+                // The theme's underline: the app paints the field, or the row it is in, as on iOS.
+                edit.setBackground(null);
                 edit.setGravity(Gravity.CENTER_VERTICAL);
                 int padH = dpToPx(12f);
                 edit.setPadding(padH, 0, padH, 0);
@@ -1428,10 +1461,12 @@ public final class ScionViewMounter {
             }
             case KIND_RICH_TEXT_INPUT: {
                 EditText edit = new EditText(activity);
+                edit.setSaveEnabled(false); // See ScionHost: Rust keeps what is typed.
                 edit.setInputType(
                         InputType.TYPE_CLASS_TEXT
                                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                edit.setBackground(null);
                 edit.setGravity(Gravity.TOP | Gravity.START);
                 int inset = dpToPx(8f);
                 edit.setPadding(inset, inset, inset, inset);
@@ -1474,8 +1509,8 @@ public final class ScionViewMounter {
         if (view instanceof TextView) {
             ScionText.prepare((TextView) view);
         }
-        if (rtl && (view instanceof TextView || view instanceof SeekBar)) {
-            // The root is pinned left-to-right for positioning, so text and sliders opt back in.
+        if (rtl && (view instanceof TextView || view instanceof ProgressBar)) {
+            // The root is pinned left-to-right for positioning, so text, bars and sliders opt back in.
             view.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         }
         views.put(id, view);
@@ -1491,6 +1526,10 @@ public final class ScionViewMounter {
             return;
         }
         tags.put(id, tag);
+        if (ScionChrome.SEARCH.equals(tag)) {
+            mountSearch(id);
+            return;
+        }
         if (!(view instanceof ScionFrameLayout)) {
             return;
         }
@@ -1501,6 +1540,18 @@ public final class ScionViewMounter {
             // Rust sends no background for a node without one, and glass is never nothing.
             setBackground(id, 0, 0f, 0f, 0);
         }
+    }
+
+    /** Puts the platform's search field in the place of the plain one just created. */
+    private void mountSearch(long id) {
+        ScionSearch search = new ScionSearch(activity);
+        if (search.field == null) {
+            Log.w(TAG, "this phone's SearchView has no text field: a plain one is shown");
+            return;
+        }
+        ScionText.prepare(search.field);
+        search.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        views.put(id, search);
     }
 
     private void performHaptic(int code) {
@@ -2851,6 +2902,31 @@ public final class ScionViewMounter {
         Bar(Context context) {
             super(context, null, android.R.attr.progressBarStyleHorizontal);
         }
+
+        /** As high as its frame. The theme's layers are 4 dp, whatever the view is. */
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            Drawable drawn = getProgressDrawable();
+            if (drawn instanceof LayerDrawable) {
+                LayerDrawable layers = (LayerDrawable) drawn;
+                for (int i = 0; i < layers.getNumberOfLayers(); i++) {
+                    layers.setLayerHeight(i, height);
+                }
+            }
+            // This gives the drawable its bounds, which is when it places its layers.
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+        }
+
+        /** Rounds the ends of the whole bar; before Android 16 the theme's are square. */
+        void round(float radiusPx) {
+            setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+                }
+            });
+            setClipToOutline(radiusPx > 0f);
+        }
     }
 
     /** Container that can host a native swipe-row gesture. */
@@ -2975,8 +3051,9 @@ public final class ScionViewMounter {
         tags.remove(id);
         glass.remove(id);
         natives.forget(id);
-        swipeHandlers.remove(id);
         overlays.forget(id);
+        typed.remove(id);
+        swipeHandlers.remove(id);
         ScionPage page = pages.remove(id);
         if (page != null) {
             page.detach();
@@ -3492,7 +3569,7 @@ public final class ScionViewMounter {
     }
 
     private void setText(long id, String text) {
-        View view = views.get(id);
+        View view = fieldOf(id);
         if (!(view instanceof TextView)) {
             return;
         }
@@ -3522,7 +3599,7 @@ public final class ScionViewMounter {
 
     private void setTextStyle(
             long id, float fontSize, int weight, int colorRgba, String family) {
-        View view = views.get(id);
+        View view = fieldOf(id);
         if (view instanceof ImageView) {
             symbol(id).style(rgbaToArgb(colorRgba), weight);
             return;
@@ -3537,35 +3614,8 @@ public final class ScionViewMounter {
         }
         TextView tv = (TextView) view;
         ScionText.Traits traits = texts.traits(family);
-        boolean secure = traits.secure;
-        boolean multiline = traits.multiline;
         if (tv instanceof EditText) {
-            int password = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
-            int current = tv.getInputType();
-            if (secure != (current == password)) {
-                // Changing to or from a password field also changes its typeface.
-                appliedTextStyles.remove(id);
-            }
-            if (secure && current != password) {
-                tv.setInputType(password);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    tv.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
-                }
-            } else if (!secure && current == password) {
-                // Shown, and a password all the same: the keyboard must not suggest or learn it.
-                tv.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-            }
-            if (multiline && !secure
-                    && (tv.getInputType() & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) {
-                // This input type also turns single-line mode off.
-                tv.setInputType(
-                        InputType.TYPE_CLASS_TEXT
-                                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-                tv.setGravity(Gravity.TOP | Gravity.START);
-                int padV = dpToPx(8f);
-                tv.setPadding(tv.getPaddingLeft(), padV, tv.getPaddingRight(), padV);
-            }
+            setMask(id, (EditText) tv, traits.secure, traits.multiline);
         }
         float sizeDp = Math.max(1f, fontSize * traits.fontScale(fontScale));
         int argb = rgbaToArgb(colorRgba);
@@ -3590,6 +3640,9 @@ public final class ScionViewMounter {
         if (fresh || applied.colorArgb != argb) {
             applied.colorArgb = argb;
             tv.setTextColor(argb);
+            if (views.get(id) instanceof ScionSearch) {
+                ((ScionSearch) views.get(id)).ink(argb, appliedBackgrounds.containsKey(id));
+            }
         }
         boolean newTypeface = fresh || !Objects.equals(applied.typeface, typeface);
         if (newTypeface) {
@@ -3619,6 +3672,81 @@ public final class ScionViewMounter {
         }
     }
 
+    /** Masks a field or shows it again, and gives it lines. {@link #setEntry} follows with what the keyboard is told. */
+    private void setMask(long id, EditText field, boolean secure, boolean multiline) {
+        Typed now = typedIn(id, field);
+        int base = now.base;
+        if (secure) {
+            if (!now.secret && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                field.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+            }
+            now.secret = true;
+            base = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        } else if (now.secret) {
+            // Shown, and a password all the same: the keyboard must not suggest or learn it.
+            base = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+        } else if (multiline && !now.multiline) {
+            // This input type also turns single-line mode off.
+            now.multiline = true;
+            base = InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+            field.setGravity(Gravity.TOP | Gravity.START);
+            int padV = dpToPx(8f);
+            field.setPadding(field.getPaddingLeft(), padV, field.getPaddingRight(), padV);
+        }
+        if (base != now.base) {
+            now.base = now.type = base;
+            field.setInputType(base);
+            // Changing to or from a password field also changes its typeface.
+            appliedTextStyles.remove(id);
+        }
+    }
+
+    private Typed typedIn(long id, EditText field) {
+        Typed now = typed.get(id);
+        if (now == null) {
+            now = new Typed();
+            now.base = now.type = field.getInputType();
+            now.multiline = (now.base & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0;
+            typed.put(id, now);
+        }
+        return now;
+    }
+
+    /**
+     * Tells the keyboard what the field is for, and the system what it may fill in. Only told: with {@code setInputType}
+     * a number field would also drop every other character, and with it the spaces an app puts in the number of a card.
+     */
+    private void setEntry(long id, int inputType, boolean secret, String hint) {
+        if (!(fieldOf(id) instanceof EditText)) {
+            return;
+        }
+        EditText field = (EditText) fieldOf(id);
+        Typed now = typedIn(id, field);
+        int options = field.getImeOptions();
+        int wanted = secret ? options | NO_LEARNING : options & ~NO_LEARNING;
+        boolean changed = wanted != options || inputType != now.type;
+        if (changed) {
+            now.type = inputType;
+            field.setImeOptions(wanted);
+            field.setRawInputType(inputType);
+        }
+        if (changed && field.isFocused()) {
+            // The keyboard that is up was made for what the field was.
+            ((InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE)).restartInput(field);
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        if (hint != null) {
+            field.setAutofillHints(hint);
+        } else if (secret && !now.secret) {
+            // Private, and not a password that is shown: no service is to read it, or offer to keep it.
+            field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
+    }
+
     /** Also called by Rust before layout, so that the frame's text is measured in its own font. */
     public void registerFont(String family, int weight, byte[] bytes) {
         if (!texts.register(family, weight, bytes)) {
@@ -3630,6 +3758,10 @@ public final class ScionViewMounter {
                 setTextStyle(entry.getKey(), style.fontSize, style.weight, style.colorRgba, style.family);
             }
         }
+    }
+
+    boolean isRightToLeft() {
+        return rtl;
     }
 
     /** Takes focus and the keyboard away, before a window opens over the page. */
@@ -3981,6 +4113,7 @@ public final class ScionViewMounter {
                     (colorRgba & 0xFF) == 0
                             ? null
                             : android.content.res.ColorStateList.valueOf(rgbaToArgb(colorRgba)));
+            ((Bar) view).round(cornerRadiusDp * density);
             return;
         }
         cornerRadii.put(id, cornerRadiusDp);
@@ -4694,7 +4827,7 @@ public final class ScionViewMounter {
 
     private void setAccessibility(
             long id, String label, int roleCode, String hint, boolean disabled, String testId) {
-        View view = views.get(id);
+        View view = fieldOf(id);
         if (view == null) {
             return;
         }
@@ -4811,7 +4944,7 @@ public final class ScionViewMounter {
     }
 
     private void setAccessibilityTree(long id, int tree) {
-        View view = views.get(id);
+        View view = fieldOf(id);
         if (view == null) {
             return;
         }
@@ -4913,7 +5046,7 @@ public final class ScionViewMounter {
     }
 
     private void setAccessibilityState(long id, int state, String value) {
-        View view = views.get(id);
+        View view = fieldOf(id);
         if (view == null) {
             return;
         }
@@ -4934,8 +5067,7 @@ public final class ScionViewMounter {
         }
     }
 
-    private void pushRoute(String routeId, String title, boolean animated) {
-        routeStack.push(routeId);
+    private void pushRoute(String title, boolean animated) {
         if (title != null && !title.isEmpty()) {
             activity.setTitle(title);
         }
@@ -4950,9 +5082,6 @@ public final class ScionViewMounter {
     }
 
     private void popRoute(boolean animated) {
-        if (!routeStack.isEmpty()) {
-            routeStack.pop();
-        }
         if (animated && rootContainer.getWidth() > 0) {
             rootContainer.setTranslationX(-rootContainer.getWidth() * 0.06f);
             animate(rootContainer)
@@ -4964,7 +5093,7 @@ public final class ScionViewMounter {
     }
 
     private void bindEvent(long id, int eventKind, long handlerId) {
-        View view = views.get(id);
+        View view = fieldOf(id);
         if (view == null) {
             return;
         }
@@ -5001,7 +5130,7 @@ public final class ScionViewMounter {
             // Posted: SetFocus moves focus while Rust is still applying the frame, and Rust cannot
             // be entered again until that frame returns.
             view.setOnFocusChangeListener((v, focused) -> rootContainer.post(() -> {
-                if (views.get(id) == v) {
+                if (fieldOf(id) == v) {
                     activity.dispatchFocus(handlerId, focused);
                 }
             }));

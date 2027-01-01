@@ -240,13 +240,14 @@ fn a_host_that_reads_what_a_field_is_for_knows_every_choice() {
         assert!(ios.contains(names.ios), "{name}: `{}` is not in entry.rs", names.ios);
     }
 
-    let android = ["ScionText", "ScionViewMounter"]
-        .map(|class| read(&format!("templates/android-runner/src/dev/scion/runner/{class}.java")))
-        .concat();
+    // Rust decides for Android too, where the core knows what is a secret, and Java applies what it is told.
+    let android = read("crates/scion-android/src/entry.rs");
+    let applies = read(ANDROID).contains("case OP_ENTRY: {") && android.contains("TextEntry::parse(style.font_family.as_deref())");
     let web = [read(WEB), read("crates/scion-web/src/dom.rs")].concat();
     let honoured = somewhere(Property::Entry);
     let decodes = |items: [&str; 4], source: &str| items.iter().filter(|item| source.contains(*item)).count();
-    let java = decodes(["case \"kb\":", "case \"fill\":", "case \"caps\":", "case \"fix\":"], &android);
+    let java = decodes(["entry.keyboard", "entry.content", "entry.capitals", "entry.corrects"], &android);
+    assert_eq!(applies, honoured.has(Hosts::ANDROID), "what Rust reads does not reach Android's field");
     let js = decodes(["inputmode", "autocomplete", "autocapitalize", "autocorrect"], &web);
     assert_eq!((java == 4, java > 0), (honoured.has(Hosts::ANDROID), honoured.has(Hosts::ANDROID)), "android reads {java} of 4");
     assert_eq!((js == 4, js > 0), (honoured.has(Hosts::WEB), honoured.has(Hosts::WEB)), "the web sets {js} of 4");

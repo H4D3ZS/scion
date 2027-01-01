@@ -39,8 +39,8 @@ fn java_knows_every_opcode_rust_sends() {
     let rust = constants(&repo_file("crates/scion-android/src/pack.rs"), "pub const ");
     let mounter = java("ScionViewMounter");
     assert_eq!(constants(&mounter, "private static final int "), rust);
-    // 41 mutation opcodes (1..=41) plus the OP_MOTION (64), OP_SET_TAG (65) and OP_NATIVE (66) records.
-    assert_eq!(rust.len(), 44);
+    // 41 mutation opcodes (1..=41) plus the OP_MOTION (64), OP_SET_TAG (65), OP_NATIVE (66) and OP_ENTRY (67) records.
+    assert_eq!(rust.len(), 45);
     for name in rust.keys() {
         assert!(mounter.contains(&format!("case {name}: {{")), "{name} is not handled");
     }
@@ -1097,10 +1097,13 @@ fn secure_storage_looks_its_class_up_once_when_it_is_installed() {
 #[test]
 fn a_password_that_is_shown_is_still_a_password_to_the_keyboard() {
     let mounter = java("ScionViewMounter");
-    let style = section(&mounter, "private void setTextStyle(", "\n    }\n");
-    let shown = section(style, "} else if (!secure && current == password) {", "}");
+    assert!(section(&mounter, "private void setTextStyle(", "\n    }\n").contains("setMask(id, (EditText) tv, traits.secure, traits.multiline);"));
+    let mask = section(&mounter, "private void setMask(", "\n    }\n");
+    let shown = section(mask, "} else if (now.secret) {", "}");
     assert!(shown.contains("InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD"), "{shown}");
-    assert!(style.contains("tv.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)"));
+    assert!(section(mask, "if (secure) {", "} else if").contains("now.secret = true;"), "and it is remembered");
+    assert!(mask.contains("field.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)"));
+    // What the keyboard is told of it is `entry_tests.rs`'s.
 }
 
 /// No host has the rows of a `lazy_list`, so an empty one says why it is empty.
@@ -1227,9 +1230,9 @@ fn the_runner_reads_every_text_trait() {
 #[test]
 fn a_multiline_text_input_wraps() {
     let mounter = java("ScionViewMounter");
-    let style = section(&mounter, "private void setTextStyle(", "\n    }\n");
-    assert!(style.contains("boolean multiline = traits.multiline;"));
-    let wrap = section(style, "if (multiline && !secure", "\n            }\n");
+    assert!(section(&mounter, "private void setTextStyle(", "\n    }\n").contains("traits.secure, traits.multiline);"));
+    let mask = section(&mounter, "private void setMask(", "\n    }\n");
+    let wrap = section(mask, "} else if (multiline && !now.multiline) {", "\n        }\n");
     assert!(wrap.contains("InputType.TYPE_TEXT_FLAG_MULTI_LINE") && wrap.contains("Gravity.TOP"));
 }
 
@@ -1534,4 +1537,54 @@ fn back_does_what_a_tap_beside_an_open_layer_does_and_waits_for_one_that_wants_a
     assert!(back[at("activity.dispatchSwipe(back, 1)")..].contains("}\n            return true;"), "with neither of them the page stays");
     assert!(mounter.contains("return overlays.front(backView()) != null || "), "the system asks the app first");
     assert!(mounter.contains("return overlays.front(backView()) == null ? backView() : null;"), "and the page does not move meanwhile");
+}
+
+/// Rust alone knows the routes. Java kept a stack of its own, which a `Replace` at the root left one too high, and Back was
+/// then swallowed without a word to Rust.
+#[test]
+fn java_keeps_no_routes_of_its_own() {
+    let mounter = java("ScionViewMounter");
+    assert!(!mounter.contains("routeStack"));
+    let asks = section(&mounter, "public boolean canHandleBack() {", "\n    }\n").trim().to_owned();
+    assert_eq!(asks, "return overlays.front(backView()) != null || predictiveBackView() != null;");
+    let press = section(&mounter, "public boolean handleBackPress() {", "\n    }\n");
+    assert!(press.trim_end().ends_with("return false;"), "the activity ends when neither a layer nor the router wants it");
+}
+
+/// The ops for a text field go to the one inside the platform's search view, and what that view does to its own text, such as
+/// its clear button, is heard by the watcher that hears typing. This reads the source.
+#[test]
+fn a_search_field_is_the_platforms_and_keeps_rusts_text() {
+    let (mounter, search) = (java("ScionViewMounter"), java("ScionSearch"));
+    assert!(search.contains("class ScionSearch extends SearchView"));
+    assert!(section(&mounter, "private void setTag(long id, String tag) {", "\n    }\n").contains("ScionChrome.SEARCH.equals(tag)"));
+    for method in ["private void setText(", "private void setTextStyle(", "private void setAccessibility(", "private void bindEvent("] {
+        assert!(section(&mounter, method, "\n    }\n").contains("View view = fieldOf(id);"), "{method}");
+    }
+    for case in ["OP_SET_IMAGE_PLACEHOLDER", "OP_SET_RETURN_KEY_TYPE", "OP_SET_PLACEHOLDER", "OP_SET_FOCUS"] {
+        assert!(section(&mounter, &format!("case {case}: {{"), "break;").contains("fieldOf("), "{case}");
+    }
+    let bind = section(&mounter, "private void bindEvent(", "\n    }\n");
+    assert!(bind.contains("edit.addTextChangedListener(watcher);") && bind.contains("activity.dispatchText(handlerId, s.toString());"));
+}
+
+/// The frame is Rust's, the theme's bar is 4 dp high in any, and it is laid out from the right where the app is. How it
+/// looks is *not executed*: that takes somebody who looks.
+#[test]
+fn a_progress_bar_fills_its_frame_from_where_reading_starts() {
+    let mounter = java("ScionViewMounter");
+    let bar = section(&mounter, "private static final class Bar extends ProgressBar {", "\n    }\n");
+    let sized = section(bar, "protected void onSizeChanged(", "\n        }\n");
+    let layers = sized.find("layers.setLayerHeight(i, height);").expect("as high as the view");
+    assert!(layers < sized.find("super.onSizeChanged(").expect("which places the layers"));
+    assert!(section(&mounter, "private void createView(", "\n    }\n").contains("if (rtl && (view instanceof TextView || view instanceof ProgressBar)) {"));
+    assert!(java("ScionNative").contains("own.control.setLayoutDirection("), "a select and a calendar too");
+}
+
+#[test]
+fn a_text_field_has_no_line_of_the_themes() {
+    let mounter = java("ScionViewMounter");
+    for kind in ["KIND_TEXT_INPUT", "KIND_RICH_TEXT_INPUT"] {
+        assert!(section(&mounter, &format!("case {kind}: {{"), "break;").contains("edit.setBackground(null);"), "{kind}");
+    }
 }

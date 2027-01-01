@@ -17,6 +17,7 @@ use scion_core::{
 use scion_layout::motion::{MotionCommand, MotionKind};
 use scion_layout::{LayoutEngine, TextMeasurer};
 
+use crate::entry::FieldEntry;
 use crate::native::{self, FLAG_VALUE, NativeChoice, NativeRequest};
 
 /// Opcode tag for [`MutationOp::CreateView`].
@@ -132,11 +133,16 @@ pub const OP_SET_TAG: i32 = 65;
 /// See [`NativeRequest`] for the layout. Four floats follow when it has a value.
 pub const OP_NATIVE: i32 = 66;
 
+/// Opcode tag for what is typed in a text field ([`FieldEntry`]), after the frame that made or styled it.
+///
+/// Layout: `[OP_ENTRY, hi, lo, input type, 1 for a secret, string index of the autofill hint or -1]`.
+pub const OP_ENTRY: i32 = 67;
+
 /// The tags the Android mounter acts on. The rest stay in Rust: layout reads `scion:safe-*`,
 /// `scion:grid-cols=` and `scion:above-bar`, the core reads `scion:route:` and `scion:hook`, and the
 /// others are names for inspection. `scion:live-scroll` needs nothing here, because Android reports
 /// every scroll tick of every container; `scion:sheet` has no native sheet to go in.
-pub const HOST_TAGS: [&str; 7] = [
+pub const HOST_TAGS: [&str; 8] = [
     "scion:glass",
     "scion:glass:clear",
     "scion:glass:thin",
@@ -144,6 +150,7 @@ pub const HOST_TAGS: [&str; 7] = [
     "scion:paged",
     "scion:clip",
     "scion:scroll-reset",
+    "scion:native:search",
 ];
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
@@ -1106,7 +1113,13 @@ pub fn unpack_requests(batch: &PackedBatch) -> Result<Vec<NativeRequest>, PackEr
     decode(batch).map(|decoded| decoded.requests)
 }
 
+/// What a [`PackedBatch`] says about text fields, in the order the mounter reads it.
+pub fn unpack_entries(batch: &PackedBatch) -> Result<Vec<FieldEntry>, PackError> {
+    decode(batch).map(|decoded| decoded.entries)
+}
+
 struct Decoded {
+    entries: Vec<FieldEntry>,
     ops: Vec<MutationOp>,
     tags: Vec<(NodeId, String)>,
     requests: Vec<NativeRequest>,
@@ -1116,6 +1129,7 @@ fn decode(batch: &PackedBatch) -> Result<Decoded, PackError> {
     let mut ops = Vec::new();
     let mut tags = Vec::new();
     let mut requests = Vec::new();
+    let mut entries = Vec::new();
     let mut oi = 0usize;
     let mut fi = 0usize;
 
@@ -1604,6 +1618,12 @@ fn decode(batch: &PackedBatch) -> Result<Decoded, PackError> {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 tags.push((id, read_string(next_i32(&mut oi)?)?));
             }
+            OP_ENTRY => entries.push(FieldEntry {
+                id: node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?),
+                input_type: next_i32(&mut oi)?,
+                is_secret: next_i32(&mut oi)? != 0,
+                hint: read_opt_string(next_i32(&mut oi)?)?,
+            }),
             OP_NATIVE => {
                 let mut ints = [0i32; 18];
                 for slot in &mut ints {
@@ -1648,7 +1668,7 @@ fn decode(batch: &PackedBatch) -> Result<Decoded, PackError> {
         }
     }
 
-    Ok(Decoded { ops, tags, requests })
+    Ok(Decoded { entries, ops, tags, requests })
 }
 
 /// How many characters [`base64_encode`] writes for `bytes` bytes.
@@ -2070,7 +2090,9 @@ impl AndroidFramePacker {
                 self.requests.push((*id, None));
             }
         }
-        pack_tagged(&resolved, tag_of)
+        let mut batch = pack_tagged(&resolved, tag_of);
+        crate::entry::append(&mut batch, &resolved, runtime);
+        batch
     }
 
     /// Appends an [`OP_NATIVE`] record for each request that shows something new, and for the owner
@@ -3275,12 +3297,12 @@ mod opcode_contract_tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), values.len(), "duplicate opcode ids: {ops:?}");
-        let beside = ["OP_MOTION", "OP_SET_TAG", "OP_NATIVE"];
+        let beside = ["OP_MOTION", "OP_SET_TAG", "OP_NATIVE", "OP_ENTRY"];
         let mutation: Vec<i32> = ops.iter().filter(|(n, _)| !beside.contains(&&n[..])).map(|(_, v)| *v).collect();
         assert!(mutation.windows(2).all(|w| w[0] < w[1]), "mutation opcodes out of order: {ops:?}");
         assert_eq!(mutation.first(), Some(&1));
         assert!(mutation.iter().all(|v| *v < 64), "64+ is for records that are not mutation ops");
-        const { assert!(OP_MOTION >= 64 && OP_SET_TAG >= 64 && OP_NATIVE >= 64, "they live in the reserved 64+ range") };
+        const { assert!(OP_MOTION >= 64 && OP_SET_TAG >= 64 && OP_NATIVE >= 64 && OP_ENTRY >= 64, "they live in the reserved 64+ range") };
     }
 
     #[test]
