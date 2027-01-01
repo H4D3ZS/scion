@@ -142,17 +142,28 @@ Two things came of it. The message about a missing entry names every step when a
 `scion knowledge approval`, which then says "Do not sign yet". That last line was not asked for. The workstream added it because signing is when it goes wrong; it is said only when two projects share
 their approvals, and a test holds both. The next reader may find it too much.
 
+The first run of everything passed, and its output showed one more wrong piece of advice: a copy that had signed already was still told what to do before anybody signs. Done then, that leaves both
+projects stuck. Where somebody has signed on one side alone, both sides now hear the steps for that case. No test had noticed, and a planted fault holds it now.
+
 ### Which tree each check was of
 
-| Check | Tree |
-|---|---|
-| The 486 unit tests of `scion-cli`, `sdlc_approvals`, `learning_loop_tests`, `project_docs_tests`, `ship_tests` | `e9004f0f`, on the public head `75051481` |
-| Lint of `scion-cli`, `sdlc_records`, `rsi_limits`, `p0_hidden_dependencies`, `p5_layer_rejections`, `c4_layer_rules`, `a8_separation`, `p0_receipt`, `skills_tests` | `0d63fa8e` and documents, one test more than `e9004f0f` |
-| The walk through the six ways | `d578c7a3`, the same program |
-| Lint of the whole workspace | `b7f69251`, on the public head `196ed387`. Inherited, not run again |
+On 2 January 2027 everything was run on one tree, `54723e47`: the seventeen commits of this work on the public head `c9ce7ba5`, and the two generated files. `sdlc-all2`, 1,595 seconds, all of it passed:
 
-Since the last line, `sdlc/chain.rs`, `sdlc/command.rs` and tests of `scion-cli` changed here, all in the crate that was linted again, and a sheet of `scion-ui` changed on the public head. The hashes are
-those of the work before it was put on the public branch.
+- the lint of `scion-cli`, its library tests, and each of its suites by itself, without the tests that are marked as ignored;
+- the template test of `scion-gallery`, which includes three templates that were edited here;
+- `a_new_app_is_verified_on_every_tab_it_has`, and `scion check --static-only` on this repository;
+- eight planted faults in the code about a missing entry and a copied project, four of them new. Each was found by a named test.
+
+The other 42 faults were run on earlier trees, in the table above. The program of the records is the same there but for what concerns a copied project.
+
+| State | What |
+|---|---|
+| run again after that correction | `sdlc-after`, on the tree with it: the lint of `scion-cli`, `sdlc_approvals`, `sdlc_records`, `ship_tests`, `p6_declared_options_are_read`, and six faults, each found by a named test. All passed, and what the program says in each case of the table above was read, not only its exit code |
+| not run again since that tree | the library tests and the other suites of `scion-cli`, the template test, and every tab of a new app. The correction changes `sdlc/chain.rs` and nothing else of the program |
+| not run here | the suites of the other crates. A search found none but the template test that reads a file of this work |
+| not run here | the lint of the whole workspace on this tree. It passed on `b7f69251`, on the public head `196ed387` |
+
+The hashes are those of the work before it was put on the public branch.
 
 ### A new app is verified on every tab
 
