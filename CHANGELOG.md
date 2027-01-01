@@ -35,31 +35,32 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   `.private()` marks another one. The boxes for a passcode
   no longer show their digits in DevTools and `scion mcp`.
 - A value comes back only where it is certain: the same line, as many of them, the same start. Elsewhere the screen starts afresh and
-  `cx.started_afresh()` says so. What that costs: a list built the plain way is faster than before (8,000 rows build in 27.8 ms against 64.8 and go dark in
-  30.9 against 85; 1,000 rows build in 1.2 against 1.6), and one built with `cx.keyed` is slower to leave and to go dark (8,000 rows 13 ms
-  against 8 and 134 against 113; 1,000 rows 7.5 against 6.3 and 4.0 against 2.5). The first frame of 8,000 rows with `cx.keyed` takes 64 ms against 104.
-  Release, Apple M1, median of three; before and now were measured in two sessions, which differed by up to 9 % for the plain list and 2 % for
-  `cx.keyed`, and both differences at 8,000 rows are far larger than that. **These figures were measured before the last changes of this
-  release, and two of the statements above are too kind: the 134 ms for going dark with `cx.keyed`, and the 2 % between sessions.**
-  It has since been measured per commit, with the count of processor instructions beside the time, because on this machine the same
-  commit has measured anywhere between 134 and 385 ms for that one figure. **In work, going dark with `cx.keyed` at 8,000 rows: the
-  repair costs 12 % more than the code before it — not the 19 % in time quoted above — and what has landed since adds 2.3 %, so the
-  released code does 14.6 % more work than the code before the repair.** In time: before the repair against the released code, +21.6 % in a
-  single undisturbed round; before the repair against the commit the 134 was measured on, between +18 and +19 % on an earlier
-  evening. Two different pairs, which is why the work and not the time is the number here. The
-  released code against the commit the 134 was measured on: +2.3 % in work, and 164 against 151 ms in time on 2 January where the same
-  pair gave 162 and 147 earlier that evening. **The new mark — which says that a component of the framework keeps a value of its own, and has nothing to do with rows — is
-  not the cause: 0.005 % more work.**
-  Measured in the same run and in the other direction: a **plain** list needs **70 % less** work than before the repair for going dark.
-  **One caution, added within the hour of publishing the figures above and not yet settled: they may include the cost of a developer
-  tool that no shipped app carries.** `HotRegistry::forget` walks every signal remembered so far for each row it keeps — 32 million
-  passes for one switch at 8,000 rows — and the step measured above is 32.1 million instructions, one for each pass. That module is
-  compiled only in a debug build or with the `devtools` feature, and the benchmark turns `devtools` on. This is read from the code and
-  from the counts, not run; a measurement that settles it is queued, and these figures will be corrected again if it holds. A **plain**
-  list does not go through that loop for each row, so the 70 % above should be unaffected; nobody has yet measured a plain list
-  without the developer tools.
-  1,000 typed rows
-  take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit where about 1,828 did.
+  `cx.started_afresh()` says so. **What it costs, counted in processor instructions in a build as an app ships, before this work against
+  the released code — going dark with `cx.keyed`:**
+
+  | Rows | before | released | |
+  |---|---|---|---|
+  | 1,000 | 21.8 million | 28.1 million | **+29 %** |
+  | 4,000 | 209.5 million | 148.2 million | **−29 %** |
+  | 8,000 | 744.8 million | 406.0 million | **−45 %** |
+
+  In time at 8,000 rows, quickest of five runs: **38.5 ms against 77.8**. Building changes by +2, −27 and −37 % at those three sizes, and
+  **leaving is dearer at every size: +17, +31 and +49 %** — two to three times the instructions, and under 1.5 ms. A **plain** list is
+  cheaper everywhere: going dark **−28 % at 1,000 rows and −71 % at 8,000**, building −41 to −67 %.
+  **So the cost falls on small lists and the saving on large ones**, and a release note that gave one number for it would have been wrong
+  for half its readers.
+  **There is no figure per row, because the cost does not grow in step with the rows**: about 28,000 instructions a row at 1,000, 37,000 at
+  4,000 and 51,000 at 8,000. **That is a finding rather than a footnote — something in the shipped code still walks all the rows for each
+  row**, about 3.5 instructions a row times the number of rows, when building and when going dark, for keyed and for plain lists alike. It
+  was there before this work and steeper: about a sixth of building at 1,000 rows and two thirds at 8,000. Where it is, is not yet known.
+  A list built with `VirtualList` does not meet it.
+  **Measured with the developer tools on, which no shipped app has, the same pair reads 1,231 against 1,411 million instructions, +14.6 %** —
+  and seven tenths of the larger figure is one loop in the hot-reload helper, which walks every signal remembered so far for each row it
+  keeps. **Every figure this entry carried before 2 January was measured that way** — among them the 134 ms for going dark with `cx.keyed`
+  at 8,000 rows, which this entry quoted until then; they describe a debug build and not an app. Release, Apple M1; the counts of one commit differ by 0.01 to 0.2 % between runs, and up to 0.7 % for leaving,
+  while the times on this machine have differed by a factor of nearly three.
+  What is kept is larger: 1,000 typed rows take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit
+  where about 1,828 did.
 - **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
   `StorageError::Snapshot` are gone. Nothing takes their place, because nobody has to call anything. `Runtime::snapshot_state` takes a
   function for the scroll offsets.
