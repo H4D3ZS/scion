@@ -764,14 +764,27 @@ fn of_two_approvals_both_are_for_this_text() {
     home.commit();
     home.git(&["checkout", "--quiet", "-b", "ana"]);
     home.write(REQUIREMENT, "title = \"Refunds need nobody\"\n");
-    home.approve("REQ-0001", "ana");
+    let of_another = home.approve("REQ-0001", "ana");
     home.write(REQUIREMENT, "title = \"Refunds need a manager\"\n");
     home.commit();
     home.git(&["checkout", "--quiet", "main"]);
-    home.approve("REQ-0001", "owner");
+    let of_this = home.approve("REQ-0001", "owner");
     home.commit();
     home.accepts();
     home.git(&["merge", "--quiet", "-m", "x", "ana"]);
+    // Entries are read in the order of their names, which have a hash in them. Each of the two is the first one once.
+    let rename = |from: &str, to: &str| {
+        for end in ["", ".sig"] {
+            fs::rename(home.root().join(format!("{from}{end}")), home.root().join(format!("{to}{end}"))).unwrap();
+        }
+    };
+    let (first, last) = ("docs/sdlc/approvals/0.toml", "docs/sdlc/approvals/z.toml");
+    rename(&of_another, first);
+    rename(&of_this, last);
+    home.refuses(STORY, NOT_APPROVED);
+    rename(first, &of_another);
+    rename(last, first);
+    rename(&of_another, last);
     home.refuses(STORY, NOT_APPROVED);
 }
 
@@ -780,13 +793,17 @@ fn of_two_approvals_both_are_for_this_text() {
 fn a_list_is_a_first_one_only_at_the_beginning() {
     let home = approved();
     let file = home.entries().into_iter().find(|file| file.contains("REQ-0001")).unwrap();
-    let hash = scion_cli::go::sha256_hex(home.read(&file).as_bytes());
+    // The entry before the list is there and comes after nothing itself, or the list would only be one with a hole before it.
+    let text: String = home.read(&file).lines().map(|line| if line.starts_with("after") { "after = []\n".to_string() } else { format!("{line}\n") }).collect();
+    let hash = scion_cli::go::sha256_hex(text.as_bytes());
     let alone = Home::new(HYBRID);
-    for end in ["", ".sig"] {
-        alone.write(&format!("{file}{end}"), &home.read(&format!("{file}{end}")));
-    }
+    alone.forge_list("mallory", "");
+    assert!(said(&alone.judge().approvals).contains("mallory alone"), "{:?}", alone.judge().approvals);
+    alone.write(&file, &text);
+    alone.sign(&file, "mallory");
     alone.forge_list("mallory", &format!("\"{hash}\""));
     assert!(!said(&alone.judge().approvals).contains("mallory alone"), "{:?}", alone.judge().approvals);
+    assert!(!alone.findings().iter().any(|found| found.contains("is not here")), "{:#?}", alone.findings());
     let line = fs::read_to_string(home.key("owner")).unwrap().split(' ').nth(1).unwrap().to_string();
     let cert = "docs/sdlc/approvals/cert.toml";
     alone.write(cert, &format!("about = \"approvers\"\ndecision = \"approve\"\nby = \"owner\"\nafter = []\napprovers = [\"owner ssh-ed25519-cert-v01@openssh.com {line}\"]\n"));
