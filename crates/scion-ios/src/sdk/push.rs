@@ -801,24 +801,28 @@ pub mod host {
     #[cfg(feature = "sdk-push")]
     /// The token from `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`.
     pub fn device_token(token: &[u8]) {
+        crate::launch::ready_in_a_host();
         registered(token);
     }
 
     #[cfg(feature = "sdk-push")]
     /// The error from `application(_:didFailToRegisterForRemoteNotificationsWithError:)`.
     pub fn registration_failed(error: &NSError) {
+        crate::launch::ready_in_a_host();
         not_registered(error);
     }
 
     /// The response to a notification that belongs to a Scion screen. Calls `completion` when it is dealt
     /// with.
     pub fn notification_response(response: &UNNotificationResponse, completion: &DynBlock<dyn Fn()>) {
+        crate::launch::ready_in_a_host();
         respond(response, completion);
     }
 
     /// How a notification of a Scion screen is to be shown while the app is on the screen.
     #[must_use]
     pub fn will_present(notification: &UNNotification) -> UNNotificationPresentationOptions {
+        crate::launch::ready_in_a_host();
         presentation(notification)
     }
 
@@ -882,6 +886,7 @@ pub mod host {
     /// `completion` once, on the main thread.
     #[cfg(feature = "sdk-background-push")]
     pub fn background_push(payload: &NSDictionary, completion: &DynBlock<dyn Fn(UIBackgroundFetchResult)>) {
+        crate::launch::ready_in_a_host();
         silent(payload, completion);
     }
 

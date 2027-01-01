@@ -796,9 +796,9 @@ fn push_is_the_last_to_be_installed() {
     assert!(init.find("crate::sdk::install_all()").unwrap() < init.find("crate::process::ready(").unwrap());
     assert!(!repo_file("crates/scion-android/src/sdk/mod.rs").contains("push::install"));
     let ios = repo_file("crates/scion-ios/src/launch.rs");
-    let ios = section(&ios, "pub(crate) fn ready() {", "\n}\n");
+    let ios = section(&ios, "fn install(is_launching: bool) {", "\n}\n");
     let last = ios.find("push::install()").unwrap();
-    for before in ["net::install", "KeychainStorage::install", "restoration::install", "install_app_group", "transfers::install", "background::install"] {
+    for before in ["net::install", "KeychainStorage::install", "restoration::install", "plugins::install", "install_app_group", "transfers::install", "background::install"] {
         assert!(ios.find(before).unwrap() < last, "{before}");
     }
 }

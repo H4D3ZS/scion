@@ -20,17 +20,33 @@ fn push_and_background_work_are_ready_before_the_launch_is_over() {
     let will = method(&app, "application:willFinishLaunchingWithOptions:");
     assert!(will.contains("crate::launch::ready();"), "{will}");
     let launch = source("launch.rs");
-    let ready = &launch[launch.find("fn ready() {").unwrap()..];
+    let ready = &launch[launch.find("fn install(is_launching: bool) {").unwrap()..];
     let ready = &ready[..ready.find("\n}\n").unwrap()];
     // The network and storage first: a handler is promised both, and a process without a scene had neither.
     let at = |call: &str| ready.find(call).unwrap_or_else(|| panic!("{call} is not in {ready}"));
     // The mark of a person too: a handler that finds the session over signs out, and no screen may ever have been there.
-    for before in ["crate::net::install()", "KeychainStorage::install()", "crate::restoration::install()"] {
+    for before in ["crate::net::install()", "KeychainStorage::install()", "crate::restoration::install()", "crate::images::install()", "plugins::install()"] {
         assert!(at(before) < at("crate::sdk::push::install()") && at(before) < at("crate::background::install()"));
     }
     let scene = method(&app, "scene:willConnectToSession:options:");
     let (read, built) = (scene.find("arrive_connection").unwrap(), scene.find("bootstrap_window_for_scene").unwrap());
     assert!(read < built, "the tap that opened the scene is read before the app is built for it");
+}
+
+/// A host app has its own delegate, so none of ours prepares the process. A push that it passes on may be the first thing
+/// that anything of Scion hears.
+#[test]
+fn a_push_that_a_host_app_passes_on_finds_everything_in_place() {
+    let push = source("sdk/push.rs");
+    let host = &push[push.find("pub mod host {").unwrap()..];
+    for entry in ["device_token", "registration_failed", "notification_response", "will_present", "background_push"] {
+        let body = &host[host.find(&format!("pub fn {entry}(")).unwrap_or_else(|| panic!("no {entry}"))..];
+        let first = body.lines().nth(1).unwrap().trim();
+        assert_eq!(first, "crate::launch::ready_in_a_host();", "{entry}");
+    }
+    let app = source("app.rs");
+    let boot = &app[app.find("fn boot_state(").unwrap()..];
+    assert!(boot.find("ready_in_a_host();").unwrap() < boot.find("install_all();").unwrap());
 }
 
 /// P9: a host app that embeds a screen keeps its notification delegate.

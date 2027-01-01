@@ -12,6 +12,8 @@ thread_local! {
     static ARRIVALS: RefCell<Arrivals> = const { RefCell::new(Arrivals::new()) };
     /// Whether a runtime was built in this process before.
     static OPENED: Cell<bool> = const { Cell::new(false) };
+    /// Whether [`install`] has done it in this process.
+    static READY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The class of the app's delegate. Only an app with push has the one with the methods Apple's push service
@@ -35,6 +37,20 @@ pub(crate) type BelowPush = crate::app::ScionAppDelegate;
 /// button of a notification or a silent push, with no scene to follow. Their handlers are promised storage and the
 /// network, and iOS wants to know the notification delegate and the tasks by now.
 pub(crate) fn ready() {
+    install(true);
+}
+
+/// The same in a host app that embeds a screen and has its own delegate: with the first screen, or with the first push
+/// that it passes on, whichever comes first. Without the tasks, which iOS takes only before the launch is over.
+pub(crate) fn ready_in_a_host() {
+    install(false);
+}
+
+fn install(is_launching: bool) {
+    if READY.with(|ready| ready.replace(true)) {
+        return;
+    }
+    scion_core::crash::install_panic_hook();
     crate::net::install();
     crate::secure_storage::KeychainStorage::install();
     #[cfg(feature = "sdk-filesystem")]
@@ -43,10 +59,18 @@ pub(crate) fn ready() {
     crate::sdk::install_app_group();
     // A sign-out makes what iOS keeps of the screens worthless.
     crate::restoration::install();
+    // And the pictures that were loaded for the last person.
+    crate::images::install();
+    // The handler of a silent push may have a widget drawn again, which is a plugin's.
+    crate::embed::plugins::install();
     #[cfg(feature = "sdk-transfers")]
     crate::sdk::transfers::install();
     #[cfg(feature = "background")]
-    crate::background::install();
+    if is_launching {
+        crate::background::install();
+    }
+    #[cfg(not(feature = "background"))]
+    let _ = is_launching;
     // The last: it gives again at once what an earlier process has not finished, to a handler that may use all of the above.
     #[cfg(feature = "sdk-notifications")]
     crate::sdk::push::install();

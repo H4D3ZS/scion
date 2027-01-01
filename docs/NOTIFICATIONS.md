@@ -143,6 +143,9 @@ It keeps its delegates, and passes on what is Scion's: `scion_embed_forwards_tok
 `scion_embed_registration_failed`, `scion_embed_notification_response`, `scion_embed_will_present`, and, with `background-push`,
 `scion_embed_background_push`. Without the first, `device_token` is *blocked* and says so.
 
+Register your handlers before the host's launch is over, from a Rust function that it calls: a push may start the app with no screen of
+Scion's, and what it then passes on finds storage, the network and the sign-out in place. Background tasks are the host's own there.
+
 ## When somebody signs out
 
 `signed_out()`, once, as [STATE.md](STATE.md#somebody-signs-out) has it. What this guide is about is named there already.

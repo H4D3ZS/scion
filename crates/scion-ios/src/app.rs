@@ -1636,12 +1636,7 @@ fn boot_state(
     mtm: MainThreadMarker,
 ) -> IosAppState {
     // Before any app or OTA guest code can start a request or read a secret.
-    crate::net::install();
-    crate::secure_storage::KeychainStorage::install();
-    crate::restoration::install();
-    crate::images::install();
-    crate::embed::plugins::install();
-    scion_core::crash::install_panic_hook();
+    crate::launch::ready_in_a_host();
     #[cfg(any(
         feature = "sdk-permissions",
         feature = "sdk-notifications",

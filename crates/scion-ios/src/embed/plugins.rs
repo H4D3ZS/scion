@@ -21,7 +21,7 @@ use scion_platform::plugin_bridge::{self, Invocation, PluginHost, native_name, v
 
 use super::{PlatformViewHandlers, register_platform_view_with};
 
-/// Connects the bridge. `boot_state` calls it on the main thread, before the app is built.
+/// Connects the bridge. `launch::ready` calls it on the main thread, before a handler or a screen of the app.
 pub(crate) fn install() {
     plugin_bridge::install(Arc::new(IosPlugins));
 }
