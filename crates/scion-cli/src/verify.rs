@@ -2545,11 +2545,29 @@ pub fn run_verify_project_scoped(root: &Path, scope: &VerifyScope) -> Result<ser
             report["framework"] = checkout.display().to_string().into();
             Ok(report)
         }
-        None => Err(format!(
+        None => Err(no_build_app(&written.app, &String::from_utf8_lossy(&out.stderr)).unwrap_or_else(|| format!(
             "the verify harness for `{package}` did not produce a report:\n{}",
             String::from_utf8_lossy(&out.stderr).trim()
-        )),
+        ))),
     }
+}
+
+/// That the package has no `build_app` to call, when that is why a generated program did not compile. The compiler says it of a file
+/// that nobody wrote, and it reads like an app that does not build. An app that does not is stopped before, in its own files.
+fn no_build_app(app: &ProjectApp, stderr: &str) -> Option<String> {
+    let ProjectApp { package, lib, .. } = app;
+    let missing = format!("cannot find value `build_app` in crate `{lib}`");
+    let why = if stderr.contains(&missing) {
+        "has no `build_app`"
+    } else if stderr.contains("function `build_app` is private") {
+        "has a `build_app` that is not `pub`"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "nothing was audited: the package `{package}` {why}, so there is no app to open. An app has `pub fn build_app(rt: &mut Runtime)` in \
+         src/lib.rs, or a `pub use` of it"
+    ))
 }
 
 /// A built app that nobody else builds over until this is dropped.
@@ -2584,6 +2602,10 @@ pub(crate) fn build_app_to_serve(root: &Path) -> Result<BuiltApp, String> {
         let stderr = String::from_utf8_lossy(&out.stderr);
         if crate::lockfile::is_stale(&stderr) {
             return Err(crate::lockfile::refusal(&harness.app.root));
+        }
+        let rendered: String = messages.iter().filter_map(|m| m["message"]["rendered"].as_str()).collect();
+        if let Some(why) = no_build_app(&harness.app, &rendered) {
+            return Err(why);
         }
         let errors = compile_errors(&messages, &harness.app.root);
         return Err(if errors.is_empty() { format!("the app was not built:\n{}", stderr.trim()) } else { errors });
@@ -2689,7 +2711,7 @@ fn project_app(root: &Path) -> Result<ProjectApp, String> {
         .flatten()
         .find(|t| t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "lib" || k == "rlib")))
         .and_then(|t| t["name"].as_str())
-        .ok_or_else(|| format!("package `{package}` has no library target exposing `build_app`"))?
+        .ok_or_else(|| format!("nothing was audited: the package `{package}` has no library, which is where `build_app` is, so there is no app to open"))?
         .replace('-', "_");
     let scion = app["dependencies"]
         .as_array()
@@ -2731,6 +2753,41 @@ fn take_versions(app: &ProjectApp, harness: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod harness_slot_tests {
     use super::*;
+
+    /// With what the compiler really says, in the version that is installed.
+    #[test]
+    fn a_package_without_build_app_is_told_apart_from_an_app_that_does_not_compile() {
+        let dir = crate::temp_dir::TempDirGuard::new("no_build_app").unwrap();
+        let at = |file: &str| dir.path().join(file);
+        let app = |lib: &str| ProjectApp {
+            package: "a-server".into(),
+            lib: lib.into(),
+            checkout: PathBuf::new(),
+            root: PathBuf::new(),
+            workspace: PathBuf::new(),
+            kept_in: PathBuf::new(),
+        };
+        let said = |source: &str| {
+            fs::write(at("lib.rs"), source).unwrap();
+            fs::write(at("main.rs"), "fn runs(_: impl Fn(&mut i32) + 'static) {}\nfn main() { runs(a_server::build_app) }\n").unwrap();
+            let rustc = |args: &[&str]| Command::new("rustc").args(args).current_dir(dir.path()).output().unwrap();
+            let built = rustc(&["--edition=2024", "--crate-type=rlib", "--crate-name=a_server", "lib.rs"]);
+            assert!(built.status.success());
+            String::from_utf8_lossy(&rustc(&["--edition=2024", "--emit=metadata", "--extern=a_server=liba_server.rlib", "main.rs"]).stderr).into_owned()
+        };
+        let named = |source: &str| {
+            let said = said(source);
+            no_build_app(&app("a_server"), &said).unwrap_or_else(|| panic!("`{source}` is left to the compiler, which says:\n{said}"))
+        };
+        let none = named("pub fn serve() {}");
+        assert!(none.contains("`a-server` has no `build_app`") && none.starts_with("nothing was audited"), "{none}");
+        let private = named("fn build_app(_: &mut i32) {}");
+        assert!(private.contains("not `pub`"), "{private}");
+        // Another mistake stays the compiler's to explain, and a `build_app` that is there is no finding.
+        let wrong = said("pub fn build_app(_: &mut u8) {}");
+        assert!(wrong.contains("error") && no_build_app(&app("a_server"), &wrong).is_none(), "{wrong}");
+        assert_eq!(no_build_app(&app("a_server"), &said("pub fn build_app(_: &mut i32) {}")), None);
+    }
 
     #[test]
     fn runs_at_the_same_time_get_their_own_harness_and_later_ones_reuse_it() {

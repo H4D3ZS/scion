@@ -9,6 +9,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   the assets and the plugin settings of the directory it was typed in, and not those in the `scion.toml` of the app.
 - `scion dev --once` now uses the directory of the package. `scion ship` and `scion build --release` refuse, and name the directory to
   give with `--dir`.
+- `scion verify` names a package that has no `build_app`. It gave the compiler's error about a file that nobody wrote.
 
 ### `scion mcp` drives your own app (`scion-cli`)
 - **An agent taps the real app now, so look at this if yours can order, pay or delete.** `open_app`, `tap_node`, `type_text` and the others
