@@ -90,8 +90,10 @@ The brief says that 41 names of database and HTTP crates pass. Those 41 are in t
 - **Only `domain`, `ports` and `contract` were looked behind.** An `app-core` with a wrapper around a database passed. Where a project has `infra`
   crates, `app`, `state` and `ui` are now held to it behind packages as well. The framework's own network is not held against them.
 - **A category can be wrong**: `svix-ksuid` makes ids and says `database`. The finding names the way out, a line with a reason in the
-  manifest of the crate. The same line serves for a crate that only begins like a name on a list: `iced-x86` decodes machine code. It has no say over a crate that is on a
-  list by its whole name. Twenty names that the reader found to get past are on the lists.
+  manifest of the crate, and the receipt names what it lets through. It has no say over a name on a list or one that begins like it. Twenty names that the first reader found to get past are on the lists.
+- **The rule was weakened for some hours, and is not any more.** The first reader asked for a way out for crates that only begin like a name on a list. It was built as a line in the manifest, and that line let `aws-sdk-s3`
+  and `google-cloud-storage` into the domain as well; the second reader proved it. Crates of the project itself that begin like one were no longer looked at either. Both are as they were. For the
+  harmless ones there is a fixed list of ten, each looked up on crates.io with what it depends on, which no manifest can add to.
 
 Each finding of SCION026 and SCION027 now ends with what to do instead.
 
@@ -106,7 +108,8 @@ Each finding of SCION026 and SCION027 now ends with what to do instead.
 
 | State | What |
 |---|---|
-| not executed | A second independent reading. Until it has been, the guide says not to rely on an approval |
+| **failed** | The second independent reading, 1 January, at `f8ba88b5`: 8 critical faults, 6 major, 7 minor, all proved. None had a test, and of sixteen other guards the reader took out, ten were not missed by a test. Looking at the same code again, its author found a ninth critical one: a rejection whose `.sig` is given another file name no longer counts. Being corrected; the guide says what does not hold today |
+| not executed | A third reading, after that |
 | not executed | `scion verify` on nine tabs of the starter templates: Search, Bag and Account of `commerce`, Explore, Inbox and Profile of `social`, Activity, Accounts and Settings of `dashboard`. A signal chooses the tab there and no router, so only the first tab of each can be opened. A router is the next change, and what the nine show then is reported here |
 | not executed | Signing on Windows and Linux, and with a hardware key. OpenSSH 10.0 on macOS with a key in a file only |
 | for the owner | Which key approves. Until there is one, everything that waits for a signature is *open* and holds nothing up |

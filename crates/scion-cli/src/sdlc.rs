@@ -22,7 +22,8 @@
 //!
 //! The name of the file is the id, and Git knows who wrote it and when. Two things are never written down by a person, because
 //! whoever writes them could make them up: that a test passed is a sealed receipt of the computer that ran it ([`rules`]), and that
-//! something is approved is a signature ([`chain`]). No file of `docs/sdlc/` is compiled or packaged, so none reaches an app.
+//! something is approved is a signature ([`chain`]). Scion packages no file of `docs/sdlc/`. A program can include one all the same, and
+//! then it is not seen as a part of the source: see the note at the top of `docs/PROCESS.md`.
 
 use std::fs;
 use std::path::Path;
