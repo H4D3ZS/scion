@@ -34,7 +34,8 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
 - Call `restores` **right after the hook**: the saved value is there when it returns, so what you compute next is right.
 - What `cx.dynamic` and `cx.keyed` are keyed on has to come back too, or what is under the key is not found. A revision counter needs `restores`.
 - **A screen comes back whole or not at all.** When one of its values no longer fits, all of the screen starts afresh: a field whose record has
-  changed since, a choice whose option is gone, another build of the app. `cx.started_afresh()` tells you, so that you can say it.
+  changed since, a choice whose option is gone. `cx.started_afresh()` tells you, so that you can say it. **Not after an update of the app, yet**: what was
+  typed before it is gone as well, and `cx.started_afresh()` answers `false` at once. A correction is being tested.
 - A value has the line of your code that made its signal for a name. So **rows need `cx.keyed`**: a signal made in a `for` has the same line for
   each row, nobody can say which row of today it belongs to, and the screen starts afresh. A helper that makes signals needs `#[track_caller]`.
 - What starts from a suggestion that moves, such as today, starts from something else the next time: `cx.restores_over(date, today)`. A signal that
@@ -48,6 +49,8 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
   signal is a secret from then on, for life. A keypad of your own is not bound to a field, so it is not saved either, unless you ask for it with
   `restores`. Do not.
 - 200 KiB is all there is room for. Of what is more, the largest store or screen goes first; a debug build says which, and the app can ask `left_out()`.
+  **Where the ids of the open screens alone are more than that, the app hangs as it leaves the screen**, and the system can end it then: one huge `route_id`
+  is enough, of a screen where something was typed. Keep the ids of routes short. Shown by a test without a phone; a correction is being tested.
 - An app that ends itself while it comes back, starts afresh the time after.
 - Alerts, menus, toasts, the keyboard and the focus do not come back.
 
