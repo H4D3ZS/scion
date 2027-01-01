@@ -1385,7 +1385,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "scion_verify",
-            "description": "Run `scion verify` for the project root (in a checkout of Scion, the reference app): failing scenarios in full, passing ones by name. `gate` adds the tests and `scion check`: one short answer that ends a task. Refused under --read-only.",
+            "description": "Run `scion verify` for the project root (in a checkout of Scion, the reference app): failing scenarios in full, passing ones by name. `gate` adds the tests and `scion check --strict`: one short answer that ends a task. Refused under --read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "screen": { "type": "string" }, "gate": { "type": "boolean" } },

@@ -1,7 +1,8 @@
 //! `scion verify --gate`: the tests of an app, `scion check` and `scion verify`, with one answer.
 //!
 //! They were three commands and three answers for every change. Each says here what it found in a line, and more only where it
-//! failed. What did not run is "not executed", never "passed".
+//! failed. What did not run is "not executed", never "passed": a check that could not look at everything names what it left out, and the
+//! whole has not passed. The one exception is the audit of release binaries, which a change does not have: `scion ship` does it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -9,7 +10,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::check::{Severity, run_check};
+use crate::check::{CheckReport, GateStatus, Severity, run_check_strict};
 use crate::verify::{VerifyScope, compile_errors, is_framework_checkout, run_verify_project_scoped};
 
 /// Lines of detail for one stage.
@@ -162,16 +163,33 @@ fn read_tests(printed: &str, succeeded: bool) -> Stage {
     Stage::new("tests", succeeded, says, why)
 }
 
+/// The check that no change can pass or fail: it reads what a release build made. It is named, and holds nothing up.
+const OF_A_RELEASE: &str = "release_binary_audit";
+
 fn check(root: &Path) -> Stage {
-    let report = run_check(root, true);
+    read_check(&run_check_strict(root, true))
+}
+
+/// The report of `scion check --strict`, as a stage.
+fn read_check(report: &CheckReport) -> Stage {
     let wrong: Vec<String> = report
         .diagnostics
         .iter()
         .filter(|found| !report.passed || found.severity != Severity::Error)
         .map(|found| format!("{} {}: {}", found.code, found.file, found.message))
         .collect();
-    let says = format!("{} findings in {} files, {}", report.diagnostics.len(), report.rust_files_scanned, format!("{:?}", report.status).to_lowercase());
-    Stage::new("check", report.passed, says, wrong)
+    let says = format!("{} findings in {} files", report.diagnostics.len(), report.rust_files_scanned);
+    let (later, missing): (Vec<_>, Vec<_>) = report.receipt.checks.iter().filter(|check| check.degrades()).partition(|check| check.name == OF_A_RELEASE);
+    if report.status == GateStatus::Fail {
+        return Stage::new("check", false, says, wrong);
+    }
+    let later = if later.is_empty() { "" } else { "; not executed: release_binary_audit, which reads a release build and is done by `scion ship`" };
+    if !missing.is_empty() {
+        let left_out = missing.iter().map(|check| format!("{}: {}", check.name, check.detail));
+        let says = format!("not all of it, for a reason that no change to the app removes; what ran has {says}{later}");
+        return Stage { name: "check", passed: None, says, details: left_out.chain(wrong).collect() };
+    }
+    Stage::new("check", true, says + later, wrong)
 }
 
 fn verify(root: &Path) -> Stage {
@@ -233,6 +251,36 @@ mod tests {
         assert_eq!(stage.details, ["home: value_cut, 2 times: cut (a)"]);
         assert_eq!(stage.says, "48 scenarios; 2 routes");
         assert_eq!(read_verify(&json!({ "passed": false, "error": "no routes", "total_scenarios": 24 })).details, ["no routes"]);
+    }
+
+    /// Every guardrail that could not run has to show, or a green answer covers what nobody looked at.
+    #[test]
+    fn a_check_that_did_not_see_everything_has_not_passed_and_says_what_it_left_out() {
+        let dir = crate::temp_dir::TempDirGuard::new("gate_check").unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n").unwrap();
+        std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+        // The ordinary check does not ask for release binaries, and would not name them.
+        let stage = check(dir.path());
+        assert!(stage.passed != Some(false) && stage.says.contains("not executed: release_binary_audit"), "{stage:?}");
+
+        let mut report = run_check_strict(dir.path(), false);
+        // Of this computer: whether it has the tools of both phones is not what is asked here.
+        report.receipt.checks.retain(|check| !matches!(check.name, "android_sdk" | "xcode"));
+        let stage = read_check(&report);
+        assert!(stage.passed == Some(true) && stage.says.contains("not executed: release_binary_audit"), "an app without a release build: {stage:?}");
+
+        let mut without = report.receipt.checks.iter().find(|check| check.name == OF_A_RELEASE).unwrap().clone();
+        (without.name, without.detail) = ("android_sdk", "NOT RUN: no Android SDK".to_owned());
+        report.receipt.checks.push(without);
+        report.status = GateStatus::Degraded;
+        let stage = read_check(&report);
+        assert!(stage.passed.is_none() && !passed(std::slice::from_ref(&stage)), "a check that left something out: {stage:?}");
+        assert_eq!(stage.details[0], "android_sdk: NOT RUN: no Android SDK");
+
+        report.status = GateStatus::Fail;
+        assert_eq!(read_check(&report).passed, Some(false));
     }
 
     #[test]

@@ -80,7 +80,7 @@ signatures, platform limits, and what Scion does not have. It names what it left
 4. `scion check --strict`: static guardrails SCION001-SCION028. Fix every diagnostic.
 5. `scion verify --summary`: layout, contrast and accessibility of every screen in `Route::every_route`, on 24
    device scenarios each.
-6. `cargo test` (recipe 18 below). `scion verify --gate` runs 4 to 6 at once and gives one short answer: repeat it until everything passes.
+6. `cargo test` (recipe 18 below). `scion verify --gate` runs 4 to 6 at once and gives one short answer: repeat it until nothing fails. `not executed` names what this computer lacks, which no change to the app removes: tell the person. A green one does not include the audit of release binaries: `scion ship` does that.
 
 A failure you do not recognise: `scion docs --task task.md --error fail.log`, or
 `references/errors-and-fixes.md`. `references/checks-and-tools.md` explains the tiers and MCP tools.

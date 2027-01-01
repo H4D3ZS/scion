@@ -312,7 +312,7 @@ COMMANDS:
                                         Route::every_route (--all-screens: fail when it declares
                                         none; --screen: only that one; --reference: hello-lippie;
                                         --summary: failing scenarios in full, passing ones by name)
-    verify --gate [--dir <path>]        The tests of the app, `scion check` and every declared screen, with one
+    verify --gate [--dir <path>]        The tests of the app, `scion check --strict` and every screen, with one
                                         short answer: what each found, and why where it failed
     verify --native [--dir <path>] [--screen <route>] [--look <name,...>] [--out <dir>]
            [--device mac|sim] [--baseline <dir> [--write-baseline]] [--summary]

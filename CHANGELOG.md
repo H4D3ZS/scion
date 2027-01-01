@@ -21,11 +21,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   in the browser, is not held. **On Linux and Windows nothing holds them**: point the app at a test server, or start
   the server with `--read-only`, which runs nothing. `network` in the first answer says which it is.
 - `scion verify` and `native_picture` tap nothing and are not held: what a screen requests as it opens goes out, as before.
-- `scion verify --gate` runs the tests of the app, `scion check` and `scion verify`, and gives one short answer. **Two things about
-  it are not as this entry first said, found by a reading of the branch.** The check it runs is the ordinary one, not the
-  `scion check --strict` that the guide beside it names; and **a check that comes back DEGRADED is reported as `passed`**, so
-  `--gate` can pass what it did not check. Both are open, and until they are repaired a green `--gate` is not a substitute for
-  running `scion check --strict` yourself.
+- `scion verify --gate` runs the tests of the app, `scion check --strict` and `scion verify`, and gives one short answer. A check that
+  could not look at everything, for example on a computer without the Android SDK, is `not executed` with the reason, and the whole has
+  not passed. Only the audit of release binaries does not count, which `scion ship` does.
 
 ### What the user left is there again (`scion-core`, `scion-router`, `scion-platform`, `scion-ios`, `scion-android`)
 - After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices, open sheets and scroll

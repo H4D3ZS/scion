@@ -412,7 +412,7 @@ Kotlin for screens, no DSL, no proc-macros, no nested generic widget types.
         r#"
 ## Verify
 ```
-scion verify --gate    # the tests, `scion check`, and every route on phones and tablets, light, dark and large type: one answer
+scion verify --gate    # the tests, `scion check --strict`, and every route on phones and tablets, light, dark and large type: one answer
 ```
 `scion identity` audits Scion's own reference app, not this one.
 

@@ -145,7 +145,7 @@ impl GateCheck {
     }
 
     /// Whether the gate cannot pass because of this one. A skip has to say that it is harmless to be so.
-    fn degrades(&self) -> bool {
+    pub(crate) fn degrades(&self) -> bool {
         self.outcome == CheckOutcome::Skipped
             && !matches!(self.skip, Some(Skip::NotAskedFor | Skip::NothingToCheck | Skip::NotExecuted))
     }
