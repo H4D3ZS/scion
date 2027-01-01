@@ -95,7 +95,15 @@ const PLANNING: &[Step] = &[
         h.rt.enter(|| app.filing.set(None));
         h.relayout();
     }),
-    ("a new journey", |h, app| go(h, app, Route::JourneyForm(None))),
+    // Not the place the form would suggest, so a form that forgets it shows another one.
+    ("a new journey, from the page of Kyoto", |h, app| {
+        h.rt.enter(|| {
+            assert_ne!(app.store.feature().map(|city| city.id), Some(4));
+            app.planning_in.set(Some(4));
+        });
+        go(h, app, Route::JourneyForm(None));
+        assert!(h.shows("Kyoto"), "{:?}", h.texts());
+    }),
     ("one more traveller", |h, _| press_named(h, "Increase, Travelling")),
     ("a stop to add, at the first free time", |h, app| go(h, app, Route::AddStop(1, 0))),
     ("a place for it", |h, _| press_named(h, "Lagos, Portugal")),
