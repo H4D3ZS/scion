@@ -538,6 +538,13 @@ fn the_readme_gives_the_standing_of_the_catalogue_as_it_is() {
         }
         let said = format!(" {} {words}", count(key));
         assert!(line.contains(&said) || line.contains(&format!("entries,{said}")), "the README does not say `{}`: {line}", said.trim());
+        // It names those that ran. A name can stay where it was while the number is corrected.
+        if key.starts_with("ran") {
+            let named = line.split_once(&said).and_then(|(_, rest)| rest.split_once('.')).map(|(list, _)| list).unwrap_or_default();
+            let named: BTreeSet<&str> = named.split('`').skip(1).step_by(2).collect();
+            let are: BTreeSet<&str> = catalog().entries().iter().filter(|e| e.standing().key() == key).map(|e| e.slug.as_str()).collect();
+            assert_eq!(named, are, "the names that the README has for `{key}`");
+        }
     }
     assert!(line.contains("Of the 150 entries") && line.contains("until an adapter is written its plugin is *blocked*"), "{line}");
 }
