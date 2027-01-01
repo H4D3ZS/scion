@@ -238,7 +238,8 @@ struct AndroidAppState {
     events: EventQueue,
     mounter: Global<JObject<'static>>,
     /// `Choreographer` frame-time clock: drift-free whole-ms steps at any refresh rate.
-    frame_clock: scion_core::display::FrameClock,
+    /// In a cell, because whether the next frame is needed is asked of a state that is only read.
+    frame_clock: std::cell::Cell<scion_core::display::FrameClock>,
     /// Rust-driven physics engine stepped once per `Choreographer` frame; emits a per-frame
     /// view-property batch. Shared engine with iOS and Web — Android adds no second physics.
     motion_engine: scion_core::MotionEngine,
@@ -742,7 +743,11 @@ fn with_state<'local, R>(
     env: &mut Env<'local>,
     f: impl FnOnce(&mut AndroidAppState, &mut Env<'local>) -> jni::errors::Result<R>,
 ) -> jni::errors::Result<Option<R>> {
-    match APP_STATE.with(|cell| cell.with(env, f)) {
+    let caught_up = |state: &mut AndroidAppState, env: &mut Env<'local>| {
+        state.catch_up();
+        f(state, env)
+    };
+    match APP_STATE.with(|cell| cell.with(env, caught_up)) {
         Ok(ran) => ran.transpose(),
         Err(WithError::Busy) => Ok(None),
         Err(WithError::Sink(error)) => Err(error),
@@ -772,6 +777,22 @@ fn dispatch_event<'local>(env: &mut Env<'local>, handler: u64, payload: EventPay
 }
 
 impl AndroidAppState {
+    fn tick(&self, with: impl FnOnce(&mut scion_core::display::FrameClock) -> u64) -> u64 {
+        let mut clock = self.frame_clock.get();
+        let ms = with(&mut clock);
+        self.frame_clock.set(clock);
+        ms
+    }
+
+    /// The time that passed while no frames were asked for, before anything looks at the clock or sets a timer. No timer is
+    /// waiting then, or frames would run.
+    fn catch_up(&mut self) {
+        let rested = self.tick(|clock| clock.wake(std::time::Instant::now()));
+        if rested > 0 {
+            self.runtime.advance_clock(rested);
+        }
+    }
+
     /// Queues a handler event, with the haptic its node asked for.
     fn take_event(&mut self, handler: u64, payload: EventPayload) {
         if let Some(style) = event_haptic(&self.runtime, handler, &payload) {
@@ -845,6 +866,9 @@ impl AndroidAppState {
         // Leaving the foreground stops the Choreographer callback, so the next frame after a
         // resume would otherwise carry the whole backgrounded gap as one `dt` and teleport every
         // live track. Re-base the clock instead.
+        if event == LifecycleEvent::Background {
+            self.frame_clock.take();
+        }
         if event != LifecycleEvent::Foreground {
             self.motion_clock.reset();
             scion_core::motion::keep_drag_edges(&mut self.pan_samples);
@@ -1358,7 +1382,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
                 mounter: mounter_global,
                 host: host_global,
                 bars_appearance: None,
-                frame_clock: scion_core::display::FrameClock::new(),
+                frame_clock: std::cell::Cell::default(),
                 motion_engine: scion_core::MotionEngine::new(),
                 exits: scion_core::ExitPool::default(),
                 motion_clock: scion_core::MotionClock::new(),
@@ -2238,18 +2262,18 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnVsync<'caller>(
         // Busy means a frame is being applied by the callback that asked for this vsync.
         with_state(env, |state, env| {
             // `frameTimeNanos` is the vsync this frame is being prepared for.
-            let dt_ms = state.frame_clock.advance(frame_time_nanos.max(0) as u64);
             #[cfg(feature = "ota")]
             let guest = state.guest.is_some();
             #[cfg(not(feature = "ota"))]
             let guest = false;
+            let dt_ms = state.tick(|clock| clock.advance(frame_time_nanos.max(0) as u64));
+            // The time goes on without a timer, too: somebody may ask how long something has been.
+            let waits = state.runtime.clock().pending_count() > 0;
+            let fired = !guest && dt_ms > 0 && !state.runtime.advance_clock(dt_ms).is_empty();
             let should_flush = !guest
                 && (state.runtime.pending_restyles() > 0
                     || scion_layout::lifecycle::rebuild_requested()
-                    || (state.runtime.clock().pending_count() > 0 && dt_ms > 0 && {
-                        let fired = state.runtime.advance_clock(dt_ms);
-                        !fired.is_empty() || state.runtime.is_layout_dirty()
-                    }));
+                    || (waits && dt_ms > 0 && (fired || state.runtime.is_layout_dirty())));
             if should_flush {
                 flush_state(env, state)?;
             }
@@ -2549,13 +2573,20 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFrameDemand<'caller
         let busy = busy || state.guest.as_ref().is_some_and(scion_ota::OtaSession::clock_pending);
         // A live engine must keep the Choreographer callback posted, otherwise an animation
         // would stall the moment nothing else asked for frames.
-        Some(match state.motion_engine.frame_rate_hint() {
+        let demand = match state.motion_engine.frame_rate_hint() {
             scion_core::FrameRateHint::HighImpact | scion_core::FrameRateHint::Standard => {
                 Demand::Interactive
             }
             scion_core::FrameRateHint::Idle if busy => Demand::Interactive,
             scion_core::FrameRateHint::Idle => Demand::Idle,
-        })
+        };
+        if demand == Demand::Idle {
+            state.tick(|clock| {
+                clock.rest(std::time::Instant::now());
+                0
+            });
+        }
+        Some(demand)
     }).ok().flatten().flatten()));
     #[allow(unused_mut)]
     let mut demand = demand.unwrap_or(Demand::Interactive);

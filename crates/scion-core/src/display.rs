@@ -13,6 +13,7 @@
 //!   [`LOW_POWER_AMBIENT_HZ`] in Low Power / Battery Saver mode.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
 
 /// Frame rate ambient (non-interactive) animation is capped to in Low Power / Battery Saver.
 pub const LOW_POWER_AMBIENT_HZ: f32 = 30.0;
@@ -131,22 +132,29 @@ pub const MAX_CLOCK_STEP_MS: u64 = 100;
 /// At 240Hz a frame lasts 4.1667ms; truncating each step to 4ms would run timers 4% slow, and
 /// rounding to 5ms 20% fast. `FrameClock` carries the remainder, so any refresh rate (and rates
 /// that change frame to frame on adaptive panels) advances the clock by exactly the elapsed time.
+///
+/// There are two ways to have no frames. A host whose app shows something that does not change [rests](Self::rest): the time goes
+/// on, and [`wake`](Self::wake) says how much of it there was. An app that left the screen is [reset](Self::reset): its clock stands
+/// still, and goes on where it was.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameClock {
     last_ns: Option<u64>,
     carry_ns: u64,
+    /// Since when there are no frames because none are needed.
+    resting: Option<Instant>,
 }
 
 impl FrameClock {
     /// A clock that has not seen a frame.
     #[must_use]
     pub const fn new() -> Self {
-        Self { last_ns: None, carry_ns: 0 }
+        Self { last_ns: None, carry_ns: 0, resting: None }
     }
 
     /// Whole milliseconds elapsed since the previous frame for a frame presented at
     /// `presented_ns` (the first frame, and any step back in time, yields 0).
     pub fn advance(&mut self, presented_ns: u64) -> u64 {
+        self.resting = None;
         let Some(last) = self.last_ns.replace(presented_ns) else {
             return 0;
         };
@@ -163,7 +171,22 @@ impl FrameClock {
         ms
     }
 
-    /// Forgets the previous frame (the ticker was paused).
+    /// There are no frames from `at` on, because nothing needs one. A clock that rests already goes on with that.
+    pub fn rest(&mut self, at: Instant) {
+        let since = self.resting.unwrap_or(at);
+        *self = Self { resting: Some(since), ..Self::new() };
+    }
+
+    /// Whole milliseconds that the clock has rested and not told yet. A host asks before it lets anything look at the time or set
+    /// a timer: one that is set by a clock that is behind would be due too early. It rests on until the next frame.
+    pub fn wake(&mut self, at: Instant) -> u64 {
+        let Some(since) = self.resting else { return 0 };
+        let whole = at.saturating_duration_since(since).as_millis().min(u128::from(u64::MAX)) as u64;
+        self.resting = since.checked_add(std::time::Duration::from_millis(whole));
+        whole
+    }
+
+    /// Forgets the previous frame, and that it rested: the app was not on the screen, and its time stood still.
     pub fn reset(&mut self) {
         *self = Self::new();
     }
@@ -233,5 +256,44 @@ mod tests {
         assert_eq!(clock.advance(5_000_000), 0, "time never runs backwards");
         clock.reset();
         assert_eq!(clock.advance(20_000_000), 0);
+    }
+
+    #[test]
+    fn time_goes_on_while_a_clock_rests_and_stands_still_while_the_app_is_away() {
+        let began = Instant::now();
+        let at = |us: u64| began + std::time::Duration::from_micros(us);
+        let mut clock = FrameClock::new();
+        clock.advance(1_000_000_000);
+        assert_eq!(clock.wake(at(0)), 0, "it does not rest");
+
+        clock.rest(at(0));
+        clock.rest(at(400_000));
+        assert_eq!(clock.wake(at(1_800_000_700)), 1_800_000, "half an hour, all of it and not 100 ms");
+        assert_eq!(clock.wake(at(1_800_001_500)), 1, "each millisecond once, and no part of one is lost");
+        assert_eq!(clock.advance(5_000_000_000), 0, "the next frame does not count it again");
+        assert_eq!((clock.wake(at(9_000_000_000)), clock.advance(5_016_000_000)), (0, 16));
+
+        clock.rest(at(0));
+        clock.reset();
+        assert_eq!(clock.wake(at(1_800_000_000)), 0, "the app goes on where it was");
+    }
+
+    /// What a host does when somebody touches a screen that nothing happened on for a while.
+    #[test]
+    fn a_timer_that_is_set_after_a_rest_waits_all_of_its_time() {
+        let began = Instant::now();
+        let (mut rt, mut clock) = (crate::Runtime::new(), FrameClock::new());
+        let rang = std::rc::Rc::new(std::cell::Cell::new(false));
+        let before = rt.clock().now_ms();
+        clock.rest(began);
+        rt.advance_clock(clock.wake(began + std::time::Duration::from_secs(10)));
+        assert_eq!(rt.clock().now_ms() - before, 10_000, "somebody who asks how long it has been is told");
+        let ring = std::rc::Rc::clone(&rang);
+        rt.schedule_after(300, move || ring.set(true));
+        rt.advance_clock(clock.advance(1));
+        rt.advance_clock(290);
+        assert!(!rang.get(), "290 ms are not 300");
+        rt.advance_clock(10);
+        assert!(rang.get());
     }
 }

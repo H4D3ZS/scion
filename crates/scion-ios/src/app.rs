@@ -408,9 +408,22 @@ impl IosAppState {
             if !running {
                 // Resume measures intervals from the next tick, not across the pause. The frame
                 // that settles the last motion pauses the link, so no idle tick resets its clock.
-                self.frame_clock.reset();
+                if self.runtime.lifecycle_state() == Some(LifecycleEvent::Background) {
+                    self.frame_clock.reset();
+                } else {
+                    self.frame_clock.rest(std::time::Instant::now());
+                }
                 self.motion_clock.reset();
             }
+        }
+    }
+
+    /// The time that passed while the display link was paused, before anything looks at the clock or sets a timer. No timer is
+    /// waiting then, or the link would run.
+    fn catch_up(&mut self) {
+        let rested = self.frame_clock.wake(std::time::Instant::now());
+        if rested > 0 {
+            self.runtime.advance_clock(rested);
         }
     }
 
@@ -591,11 +604,13 @@ impl IosAppState {
         if self.runtime.pending_restyles() > 0 || scion_layout::lifecycle::rebuild_requested() {
             self.flush_all(false);
         }
-        if self.runtime.clock().pending_count() == 0 || dt_ms == 0 {
+        if dt_ms == 0 {
             return;
         }
+        // The time goes on without a timer, too: somebody may ask how long something has been.
+        let waits = self.runtime.clock().pending_count() > 0;
         let fired = self.runtime.advance_clock(dt_ms);
-        if !fired.is_empty() || self.runtime.is_layout_dirty() {
+        if waits && (!fired.is_empty() || self.runtime.is_layout_dirty()) {
             self.flush_all(false);
         }
     }
@@ -635,6 +650,7 @@ impl IosAppState {
         }
         // No frames run in the background: measure from the first one back.
         if event == LifecycleEvent::Background {
+            self.frame_clock.reset();
             self.motion_clock.reset();
             crate::mounter::motion::keep_drag_edges();
         }
@@ -830,7 +846,11 @@ thread_local! {
 /// Runs `f` on the app state and then delivers what native callbacks left while it ran. `false`
 /// when a flush holds the state: the caller leaves its input with [`leave`] instead.
 fn with_state(f: impl FnOnce(&mut IosAppState)) -> bool {
-    APP_STATE.with(|cell| cell.with(&mut (), |state, ()| f(state)).is_ok_and(|ran| ran.is_some()))
+    let caught_up = |state: &mut IosAppState, (): &mut ()| {
+        state.catch_up();
+        f(state);
+    };
+    APP_STATE.with(|cell| cell.with(&mut (), caught_up).is_ok_and(|ran| ran.is_some()))
 }
 
 /// Leaves input for the state; the flush that holds it delivers it before it returns. Debug builds

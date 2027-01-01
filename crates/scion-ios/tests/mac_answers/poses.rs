@@ -4,9 +4,10 @@
 //! where it was, for a glide that was then called off. No test could see it, because every one of them asked the engine.
 
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use objc2::rc::Retained;
-use objc2_ui_kit::{NSObjectUIAccessibilityAction, UIImageView, UIView, UIViewContentMode};
+use objc2_ui_kit::{NSObjectUIAccessibilityAction, UIControl, UIControlEvents, UIImageView, UIView, UIViewContentMode};
 use scion_core::{
     ContentMode, Dimension, ImageSource, Insets, LayoutStyle, MotionRequest, NodeId, Signal, SpringConfig, Transform,
     UiContext, ZoomMotionConfig, request_motion,
@@ -24,6 +25,8 @@ thread_local! {
     static MOVED: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
     /// How often the picture was looked at while its card was closing.
     static CLOSING: Cell<u32> = const { Cell::new(0) };
+    /// What the clock of the app said when the button was pressed last, and when that was.
+    static PRESSED: Cell<Option<(u64, Instant)>> = const { Cell::new(None) };
     static NODES: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
     static VIEWS: RefCell<Vec<(&'static str, Retained<UIView>)>> = const { RefCell::new(Vec::new()) };
 }
@@ -111,6 +114,15 @@ pub fn run() -> ! {
                             });
                     });
                     closing(cx);
+                    cx.button("What time is it")
+                        .width(50.0)
+                        .height(50.0)
+                        .on_tap(|| PRESSED.set(Some((scion_core::now_ms(), Instant::now()))))
+                        .with_native_view(|view| {
+                            if let Some(view) = view.downcast_mut::<Retained<UIView>>() {
+                                VIEWS.with_borrow_mut(|views| views.push(("asks", view.clone())));
+                            }
+                        });
                     let picture = cx
                         .image(ImageSource::Asset("none".into()))
                         .content_mode(ContentMode::Contain)
@@ -134,7 +146,26 @@ pub fn run() -> ! {
     })
 }
 
+/// Presses the button, and answers with the time of the app and of the world.
+fn ask() -> (u64, Instant) {
+    let button = VIEWS.with_borrow(|views| views.iter().find(|(name, _)| *name == "asks").expect("it was mounted").1.clone());
+    PRESSED.set(None);
+    button.downcast_ref::<UIControl>().expect("a button").sendActionsForControlEvents(UIControlEvents::TouchUpInside);
+    PRESSED.get().expect("the app heard of it")
+}
+
+/// Nothing moves for most of these three seconds, so no frame is asked for. The clock of the app goes on all the same.
+fn the_time_went_on(before: (u64, Instant)) {
+    let (now, at) = ask();
+    let (told, passed) = (u128::from(now - before.0), at.duration_since(before.1).as_millis());
+    assert!(told.abs_diff(passed) < 200, "the app was told of {told} ms, and {passed} passed");
+}
+
 fn move_them() {
+    later(20, || {
+        let before = ask();
+        later(2900, move || the_time_went_on(before));
+    });
     MOVED.get().expect("the app was built").set(true);
     // As a list does with a row that turns up somewhere else.
     let called_off = NODES.with_borrow(|nodes| nodes[0]);
@@ -167,7 +198,7 @@ fn on_its_way() {
 
 fn look() {
     VIEWS.with_borrow(|views| {
-        assert_eq!(views.len(), 7, "every view was mounted");
+        assert_eq!(views.len(), 8, "every view was mounted");
         assert!(CLOSING.get() > 0, "nobody saw the card close");
         for (name, view) in views {
             let (shown, layer) = (view.transform(), view.layer().affineTransform());
