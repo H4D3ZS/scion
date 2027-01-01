@@ -4,7 +4,7 @@
 #
 #   scripts/android-plugins.sh <serial> [part ...]   # an emulator that is up, with API 35 or later
 #
-# The parts are: refused contacts calendar others asked. Without one, all of them. It prints a line for each check, `passed` or
+# The parts are: refused contacts calendar others storage asked. Without one, all of them. It prints a line for each check, `passed` or
 # `failed`, a line `measured` for what depends on the image, and ends with 1 if one failed.
 #
 # `contacts` and `calendar` change what a person has on a phone. So each puts somebody there first whom a mistake would take: a
@@ -12,7 +12,7 @@
 # What was there before has to be there afterwards, row for row. It refuses to run on anything but an emulator.
 set -u
 serial=${1:?usage: $0 <serial of an emulator> [part ...]}; shift
-parts=${*:-refused contacts calendar others asked}
+parts=${*:-refused contacts calendar others storage asked}
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 app=dev.scion.plugintour
 people=content://com.android.contacts; dates=content://com.android.calendar
@@ -119,6 +119,20 @@ others() {
   for call in text-to-speech.voices text-to-speech.speak "text-to-speech.speak (a voice that is not there)" "text-to-speech.speak (stopped)" \
               "rating-prompt.open_store_page (no number)" vision-ocr.linked apple-mapkit.linked; do measured "$call"; done
   picture others
+}
+
+# The value has to outlive the process, or it was only in memory, and the phone's disk may not have it in words.
+storage() {
+  fresh; open_app; says "secure-storage.get (from the last start): passed nothing"
+  says "secure-storage.set: passed written"; says "secure-storage.get: passed the secret"; says "secure-storage.delete: passed gone"
+  says "secure-storage.get (deleted): passed nothing"; says "secure-storage.set (no base64): failed"
+  open_app; says "secure-storage.get (from the last start): passed the secret"
+  # The secret is "a secret of the tour". Both forms of it are looked for, in everything that the app has on the disk. The same search has to
+  # find the vault, or it found no secret because it did not look.
+  sh "run-as $app sh -c 'grep -rlE \"secret of the tour|YSBzZWNyZXQgb2Yg\" . 2>/dev/null'" >"$out/storage.found"
+  sh "run-as $app sh -c 'grep -rlE \"<map|no such words\" . 2>/dev/null'" >"$out/storage.files"
+  grep -q shared_prefs/scion_secure.xml "$out/storage.files"; check "the vault is on the disk, and the search sees it" $?
+  [ ! -s "$out/storage.found" ]; check "the secret is nowhere on the disk in words" $?
 }
 
 # The middle of the first thing on the screen that has $1 in it.

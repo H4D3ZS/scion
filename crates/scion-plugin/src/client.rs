@@ -68,6 +68,14 @@ pub fn linked(slug: &str) -> Result<Arc<dyn PluginClient>, PluginError> {
         .ok_or_else(|| PluginError::NotLinked(slug.to_string()))
 }
 
+/// Has the native half of `contract` checked when the app starts, or now if it has. A plugin that has its adapter in this process, such
+/// as `secure-storage`, has none there, and it is not reported as missing.
+pub fn declare(contract: &'static Contract) {
+    if linked(contract.plugin).is_err() {
+        scion_platform::plugin_bridge::declare(contract);
+    }
+}
+
 /// Returns the adapter for the plugin of `contract`: the one [`link`] registered, or the native half that
 /// is in this build.
 ///

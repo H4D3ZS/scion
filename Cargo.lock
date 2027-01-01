@@ -2243,6 +2243,7 @@ dependencies = [
  "scion-plugin-passkeys",
  "scion-plugin-pdf-kit",
  "scion-plugin-rating-prompt",
+ "scion-plugin-secure-storage",
  "scion-plugin-text-to-speech",
  "scion-plugin-vision-ocr",
 ]
@@ -3186,6 +3187,14 @@ dependencies = [
  "scion-plugin",
  "scion-plugin-store",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-secure-storage"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
  "serde_json",
 ]
 

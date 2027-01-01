@@ -20,6 +20,7 @@ use scion_plugin_image_editor::ImageEditorPlugin;
 use scion_plugin_passkeys::PasskeysPlugin;
 use scion_plugin_pdf_kit::PdfKitPlugin;
 use scion_plugin_rating_prompt::RatingPromptPlugin;
+use scion_plugin_secure_storage::{PluginError, SecureStoragePlugin};
 use scion_plugin_text_to_speech::TextToSpeechPlugin;
 use scion_plugin_vision_ocr::{NativeFailure, VisionOcrPlugin, json};
 
@@ -40,6 +41,7 @@ pub fn on_launch() {
     PasskeysPlugin::declare();
     PdfKitPlugin::declare();
     RatingPromptPlugin::declare();
+    SecureStoragePlugin::declare();
     TextToSpeechPlugin::declare();
     VisionOcrPlugin::declare();
 }
@@ -67,7 +69,10 @@ struct Said(Signal<String>);
 
 impl Said {
     fn line(self, plugin: &str, call: &str, answer: Answer) {
-        let line = answer.map_or_else(|failure| failure.text(), |value| format!("passed {value}"));
+        self.text(plugin, call, &answer.map_or_else(|failure| failure.text(), |value| format!("passed {value}")));
+    }
+
+    fn text(self, plugin: &str, call: &str, line: &str) {
         say(&format!("{plugin}.{call}: {line}"));
         self.0.update(|all| {
             if !all.is_empty() {
@@ -117,6 +122,7 @@ pub fn build_app(rt: &mut Runtime) {
                     calendar(cx);
                     passkeys(cx);
                     rating_prompt(cx);
+                    secure_storage(cx);
                 })
                 .padding(Insets { top: 16.0, bottom: 16.0, left: 16.0, right: 16.0 })
                 .gap(12.0)
@@ -389,20 +395,76 @@ fn rating_prompt(cx: &mut UiContext<'_>) {
     cx.spawn(async move { said.line(NAME, "open_store_page (no number)", plugin.open_store_page("x").await.map(|()| "opened".to_string())) });
 }
 
+/// The one whose native half every app has. What is written here is read at the next start: a build without a vault keeps it in
+/// memory, which would pass everything else.
+fn secure_storage(cx: &mut UiContext<'_>) {
+    const NAME: &str = "secure-storage";
+    const KEPT: &str = "tour.kept";
+    /// `a secret of the tour`, as the plugin takes it.
+    const SECRET: &str = "YSBzZWNyZXQgb2YgdGhlIHRvdXI=";
+    let said = section(cx, NAME);
+    let plugin = match SecureStoragePlugin::linked() {
+        Ok(plugin) => plugin,
+        Err(error) => return said.text(NAME, "linked", &error.text()),
+    };
+    // Its calls block. These few are short; an app with more of them makes them off this thread.
+    cx.spawn(async move {
+        let read = |key: &str| plugin.get(&json!({ "key": key })).map(|found| match found["value_base64"].as_str() {
+            None => "nothing".to_string(),
+            Some(SECRET) => "the secret".to_string(),
+            Some(_) => "something else".to_string(),
+        });
+        let line = |call: &str, answer: Result<String, PluginError>| {
+            said.text(NAME, call, &answer.map_or_else(|error| format!("failed: {}", error.text()), |value| format!("passed {value}")));
+        };
+        line("get (from the last start)", read(KEPT));
+        line("set", plugin.set(&json!({ "key": KEPT, "value_base64": SECRET })).map(|_| "written".to_string()));
+        line("get", read(KEPT));
+        line("set (another)", plugin.set(&json!({ "key": "tour.gone", "value_base64": SECRET })).map(|_| "written".to_string()));
+        line("delete", plugin.delete(&json!({ "key": "tour.gone" })).map(|_| "gone".to_string()));
+        line("get (deleted)", read("tour.gone"));
+        line("set (no base64)", plugin.set(&json!({ "key": "tour.gone", "value_base64": "?" })).map(|_| "written".to_string()));
+    });
+}
+
 scion::android_entry!(build_app, launch = on_launch);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, PoisonError};
+
+    /// Both tests open the whole app, and what it stores is one for the process.
+    static ONE_APP: Mutex<()> = Mutex::new(());
 
     /// On a desktop there is no native half: each section says so in its one line, and nothing is asked.
     #[test]
     fn without_a_native_half_each_section_says_that_it_is_blocked() {
+        let _alone = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
         let mut rt = Runtime::new();
         build_app(&mut rt);
         rt.flush_mutations();
         let lines: Vec<String> = rt.nodes().filter_map(|(_, node)| node.text.clone()).filter(|text| text.starts_with("linked: ")).collect();
         assert_eq!(lines.len(), 11, "{lines:?}");
         assert!(lines.iter().all(|line| line.starts_with("linked: blocked (")), "{lines:?}");
+    }
+
+    /// Here it is memory, and the second start is a second runtime.
+    #[test]
+    fn what_is_stored_is_there_at_the_next_start() {
+        let _alone = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
+        SecureStoragePlugin::linked().unwrap().delete(&json!({ "key": "tour.kept" })).unwrap();
+        let start = || {
+            let mut rt = Runtime::new();
+            build_app(&mut rt);
+            rt.flush_mutations();
+            rt.flush_mutations();
+            rt.nodes().filter_map(|(_, node)| node.text.clone()).find(|text| text.starts_with("get (from the last start)")).expect("the section")
+        };
+        let wrong = "set (no base64): failed: ";
+        let (first, second) = (start(), start());
+        assert!(first.starts_with("get (from the last start): passed nothing\nset: passed written\nget: passed the secret\n"), "{first}");
+        assert!(first.contains("\ndelete: passed gone\nget (deleted): passed nothing\n") && first.contains(wrong), "{first}");
+        assert!(second.starts_with("get (from the last start): passed the secret\n"), "{second}");
     }
 }

@@ -50,6 +50,7 @@ graph TD
     plugin-tour --> scion-plugin-passkeys
     plugin-tour --> scion-plugin-pdf-kit
     plugin-tour --> scion-plugin-rating-prompt
+    plugin-tour --> scion-plugin-secure-storage
     plugin-tour --> scion-plugin-text-to-speech
     plugin-tour --> scion-plugin-vision-ocr
     scion-agent-cockpit --> scion-agent-protocol
@@ -128,6 +129,7 @@ graph TD
     scion-plugin-rating-prompt --> scion-plugin
     scion-plugin-revenuecat --> scion-plugin
     scion-plugin-revenuecat --> scion-plugin-store
+    scion-plugin-secure-storage --> scion-plugin
     scion-plugin-store --> scion-core
     scion-plugin-store --> scion-framework
     scion-plugin-store --> scion-layout
@@ -209,7 +211,7 @@ The API digest changes with any public declaration.
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
 | `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 384 | `712e24793498` |
-| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 59 | `089e7797507d` |
+| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 60 | `be1b604d6c85` |
 | `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
 | `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
 | `scion-plugin-apple-mapkit` | Native MKMapView maps, annotations and local search on iOS. | 6 | `c90749f6c759` |
@@ -225,6 +227,7 @@ The API digest changes with any public declaration.
 | `scion-plugin-play-billing` | Google Play Billing 9, typed: what Play's store can do, in Play's words. | 8 | `dd8fdeb8fd25` |
 | `scion-plugin-rating-prompt` | Native App Store and Play Store review prompt. | 4 | `7dc466cc359e` |
 | `scion-plugin-revenuecat` | RevenueCat behind the API of `scion-plugin-store`. | 3 | `2a974e299135` |
+| `scion-plugin-secure-storage` | Keychain and Android Keystore encrypted key-value storage. | 5 | `7b02c62668eb` |
 | `scion-plugin-store` | Purchases, subscriptions and what they open, over the App Store and Google Play. | 41 | `8e3ae2aaf8d6` |
 | `scion-plugin-storekit2` | StoreKit 2, typed: what Apple's store can do, in Apple's words. | 8 | `1e396cb7161f` |
 | `scion-plugin-stripe` | Paying on Stripe's own page, for what is **used outside the app**: goods that are shipped, food, tickets, rides. | 3 | `84c30823b038` |

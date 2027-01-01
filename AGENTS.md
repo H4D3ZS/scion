@@ -67,7 +67,7 @@ scion/
 ├── apps/                          # scion-go, scion-remote
 └── examples/                      # hello-lippie, scion-gallery, scion-finance, scion-travel, motion-acceptance, ...
 
-Cargo.toml (abridged; the file itself is authoritative): 46 listed workspace members (on 2026-12-30 `plugin-probe`, `plugin-tour`, `store-paywall` and the first seven crates in `plugins/` joined, on 2026-12-31 `notifications`, `plugins/fcm` and `plugins/push-server`), plus the two lab domain crates (`finance-domain`, `travel-domain`) and the fourteen plugin crates of `plugin-probe` and `plugin-tour`, which join as path dependencies — `cargo metadata` and the layer rules see 62. apple-codesign is the in-tree fork crates/scion-codesign (package = "scion-codesign"), not the crates.io release.
+Cargo.toml (abridged; the file itself is authoritative): 46 listed workspace members (on 2026-12-30 `plugin-probe`, `plugin-tour`, `store-paywall` and the first seven crates in `plugins/` joined, on 2026-12-31 `notifications`, `plugins/fcm` and `plugins/push-server`), plus the two lab domain crates (`finance-domain`, `travel-domain`) and the fifteen plugin crates of the examples (`secure-storage` since 2027-01-01), which join as path dependencies — `cargo metadata` and the layer rules see 63. apple-codesign is the in-tree fork crates/scion-codesign (package = "scion-codesign"), not the crates.io release.
 [workspace.dependencies]
 slotmap = "1.0"
 taffy = "0.16.1"

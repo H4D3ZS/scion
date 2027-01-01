@@ -157,6 +157,7 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - `contacts` and `calendar` delete what was meant and nothing else: a contact that the app made is never joined to somebody of the same name,
   and an event that repeats is `unsupported`, because its id does not say which date. An app that has them already gets the new
   halves with `scion plugin add contacts calendar --force`, which writes their crates anew.
+- `SecureStoragePlugin::declare()` no longer has the log say "blocked (adapter_missing)" of a plugin that works.
 - A finished package without the class of a plugin does not ship.
 - `calendar`, `pdf-kit` and `image-editor` ran on an Android emulator too, and are *ran* in the catalogue.
 - `scion plugin info` no longer calls StoreKit 2, Play Billing, RevenueCat and Firebase messaging *missing*: they come with Scion and are *partial*.

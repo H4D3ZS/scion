@@ -1118,6 +1118,8 @@ int main(void) {
             "calendar.calendar_access: passed",
             "calendar.list_events: ",
             "rating-prompt.open_store_page (no number): failed (app_id)",
+            // The Keychain answers a signed app and refuses another.
+            "secure-storage.get (from the last start): ",
         ];
         let said = run_app(&bin, &expected);
         let missing: Vec<&str> = expected.into_iter().filter(|line| !said.contains(line)).collect();

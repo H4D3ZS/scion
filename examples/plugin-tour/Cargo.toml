@@ -23,3 +23,4 @@ scion-plugin-contacts = { path = ".scion/plugins/scion-plugin-contacts" }
 scion-plugin-calendar = { path = ".scion/plugins/scion-plugin-calendar" }
 scion-plugin-passkeys = { path = ".scion/plugins/scion-plugin-passkeys" }
 scion-plugin-rating-prompt = { path = ".scion/plugins/scion-plugin-rating-prompt" }
+scion-plugin-secure-storage = { path = ".scion/plugins/scion-plugin-secure-storage" }

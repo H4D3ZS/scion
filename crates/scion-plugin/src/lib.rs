@@ -25,12 +25,12 @@ mod scripted;
 pub mod wire;
 
 pub use catalog::{Caveats, Category, Defect, PluginCatalog, Phone, Place, PluginEntry, PluginTier, Run, Standing};
-pub use client::{MockPluginClient, PluginClient, SecureStorageClient, StreamControl, base64, link, link_secure_storage, linked, linked_to};
+pub use client::{MockPluginClient, PluginClient, SecureStorageClient, StreamControl, base64, declare, link, link_secure_storage, linked, linked_to};
 pub use error::PluginError;
 #[cfg(feature = "sqlite")]
 pub use queue::{Delivery, FlushReport, OfflineQueue, QueuedRequest};
 pub use scion_core::NativeViewSlot;
 pub use scion_platform::plugin_bridge::{
-    Access, Call, Contract, Events, Flow, Gap, Method, NativeFailure, Outcome, Part, Plugin, Reply, Stopper, Support, declare,
+    Access, Call, Contract, Events, Flow, Gap, Method, NativeFailure, Outcome, Part, Plugin, Reply, Stopper, Support,
 };
 pub use scripted::ScriptedNative;

@@ -10,7 +10,7 @@ of two. *verified* takes a phone of each kind, or for an HTTP client the real se
 **What the emulator is worth, in this order:**
 
 1. **What was written has run** on 1 January: `image-editor`, `pdf-kit` and `calendar` are *ran*. `contacts` waits for one call, `text-to-speech` for an
-   image with a speech engine, and `secure-storage` for one more section in the example.
+   image with a speech engine, and `secure-storage` for a device: its section in the example is written.
 2. **Two changes of the runner that open more than any plugin does.** It hears the answer of another activity and does not hand it to a plugin:
    `contacts`, `screen-capture`, `doc-scanner` and most kits for payment, identity and sign-in wait for that. And it is a plain `Activity`, where many
    of those kits want a `ComponentActivity`. A look at the first is worth the time while the emulator is there.
@@ -29,7 +29,7 @@ The image of `versions.env` is enough: no Play, no account, no line of native co
 | Entry | Now | What it takes | Then |
 |---|---|---|---|
 | `contacts` | ran-ios | every call ran but one. `pick_contact` is `unsupported` there until the runner hands the answer of another activity to a plugin, so either that comes or the entry says that the call is for iOS | ran, once that is decided |
-| `secure-storage` | partial | a section in `examples/plugin-tour` that sets, reads and deletes. Both hosts have the code, and the store itself passed on the emulator before (`framework-08/android-runtime`), not through this plugin. The iOS half needs a Simulator build that is signed with a keychain entitlement | ran |
+| `secure-storage` | partial | the section in `examples/plugin-tour` to run on a device of each kind. It sets, reads, deletes, and reads again at the next start. Both hosts have the code, and the store itself passed on the emulator before (`framework-08/android-runtime`), not through this plugin. The iOS half needs a Simulator build that is signed with a keychain entitlement | ran |
 
 ## 2. A Mac or the iOS Simulator, with what is written today: 5
 
