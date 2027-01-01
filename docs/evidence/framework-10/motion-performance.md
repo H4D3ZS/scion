@@ -233,7 +233,7 @@ Six corrections were taken out again, one at a time, and the test of each notice
 | a picture that goes with its place (section 6) | "no closer than it was": 20 points high instead of 40 |
 | catching up after a rest (section 10), in the real UIKit host | "the app was told of 1100 ms, and 3035 passed" |
 
-The test by name was written four times. The first three passed without the correction too, each for a reason of its own: a word broke, and the row gave way for that; no width had changed, and the rows stayed as they were; and in a row that has not given way a word may be pressed to nothing, so it broke after all. What the fault needs is a row that gave way, a phone that is turned, a rule that has this row wrap then, and in it a row whose children have a least width of their own.
+The test by name was written four times. The first three passed without the correction too, each for a reason of its own: a word broke, and the row gave way for that; no width had changed, and the rows stayed as they were; and in a row that has not given way a word may be pressed to nothing, so it broke after all. The fourth has a row that gave way, a phone that is turned, a rule that has this row wrap then, and in it a row whose children have a least width of their own. That is enough for the fault, and not the only way to it: by reading, a window that only gets lower is enough as well where the outer row had taken the first step and not the second, because the rule then changes its style, and every row starts again. That was not run, and the two random trees were not taken apart.
 
 Findings 6, 7, 8, 9 and 11 were not taken out one by one: the same programs showed them before they were corrected.
 
