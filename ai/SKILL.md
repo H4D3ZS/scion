@@ -264,8 +264,12 @@ taken). For a control that is not a text box, keep the `Field` for its rules and
 week, whether the day has 24 hours, and which day it is where the phone is. The hosts fill it. Never write `"."`, `","`, `"AM"` or an order
 of day and month into a string yourself, and never work out today from `SystemTime`: that is the day in Greenwich.
 
-- `region()` and `today()` are plain values. Read them while a screen is built. When the settings change, at midnight and after a
-  flight, the tree is built again over its own state, so what is typed and the open page stay.
+- `region()` and `today()` are plain values. Read them while a screen is built. When the look or **the text size** changes, at midnight
+  and after a flight, the tree is built again over its own state, so what is typed and the open page stay — **except for a value of that
+  screen which starts from `today()` or from `region()` itself.** Such a value starts from something else after midnight or in another
+  region; the screen then counts as being about something else and is begun afresh, and everything typed on it goes with it. Say
+  `cx.restores_over(date)` for that value (`docs/STATE.md`), and the same for a field filled with `plain_amount(..)` when the region
+  changes. Read as a promise without that exception, this line was wrong; corrected on 2 January 2027.
 - Read what was typed with the same value: `read_amount("12,50", 2)` is `Some(1250)` in Vienna and `None` in Boston. Keep amounts as whole
   cents. `Rule::number`, `Rule::min`, `Rule::max` and `Field::number` read it that way as well.
 - Fill a field with `plain_amount`, which has no sign between thousands.
