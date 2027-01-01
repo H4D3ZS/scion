@@ -11,6 +11,8 @@
 5. The parts of the gate are the whole of it, and in-parts.sh passes when each of them did, and not when one did not.
 6. reclaim.sh, against folders of different ages: it takes the stale build units and the stale harnesses, spares the fresh
    ones, shared-deps and every other project's folder, and names what it removed and whose folder it is.
+7. space.sh, against a stand-in process tree: one sample names the job that holds the lock and not the one waiting for it,
+   and a fall makes it write how far the room fell and the size of each place that could be holding it.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -122,6 +124,36 @@ def reclaimed():
         names = h / ".scion-gate/logs/reclaimed-units.txt"
         return ({where for where in made if (h / ".cargo/targets" / where).exists()}, done.stdout,
                 names.read_text() if names.exists() else "")
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+def spaced():
+    """One sample from space.sh, and the look it takes when the room falls. The hard part is naming the job that holds the lock:
+    it comes from the process tree, because a job in the middle of a compile writes nothing for minutes, and two earlier versions
+    of the recorder said "none" while a job held the lock. So `ps` here is a stand-in printing a tree with one holder and one
+    waiter, and the test is of the parsing, not of this machine."""
+    h = home(False)
+    try:
+        shared = h / ".cargo/targets/scion-test"
+        (shared / "debug").mkdir(parents=True, exist_ok=True)
+        (shared / "debug/a").write_bytes(b"x" * 4096)
+        for where in ("cache", "swarm"):
+            (h / where).mkdir(parents=True, exist_ok=True)
+            (h / where / "f").write_bytes(b"y" * 2048)
+        # A holder (run.sh whose parent is a lockf) and a waiter (run.sh that is a lockf's own argument).
+        write(h / "tools/ps", "#!/bin/bash\ncat <<'EOF'\n"
+              "  PID  PPID COMMAND\n"
+              "  100     1 /usr/bin/lockf -k -s -t 10 /tmp/cargo.lock /x/scripts/gate/run.sh holder-job bash job.sh\n"
+              "  101   100 /bin/bash /x/scripts/gate/run.sh holder-job bash job.sh\n"
+              "  200     1 /usr/bin/lockf -k -s -t 10 /tmp/cargo.lock /x/scripts/gate/run.sh waiting-job bash job.sh\n"
+              "EOF\n")
+        out = h / "space.tsv"
+        done = subprocess.run([str(h / "checkout/scripts/gate/space.sh"), "--once", "--last", "30", "--fall", "2", str(out)],
+                              cwd=h, env={**env(h), "SCION_SPACE_SHARED": str(shared),
+                                          "SCION_SPACE_DIRS": f"{shared} {h / 'cache'} {h / 'swarm'}"},
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        return out.read_text() if out.exists() else "", done.stdout
     finally:
         shutil.rmtree(h, ignore_errors=True)
 
@@ -357,6 +389,18 @@ def main():
     judge(len(wrote) == 1 and wrote[0][1] == "scion-test/debug/build/pkg-stale/out" and "T" in wrote[0][0]
           and "pkg-fresh" not in names, "it writes each build unit it took, with the time, to a file a later job can read",
           f"the file of removed units says {names!r}, expected one line for pkg-stale and none for pkg-fresh")
+
+    recorded, said = spaced()
+    rows = [line for line in recorded.splitlines() if line and not line.startswith(("#", "time\t"))]
+    fields = rows[0].split("\t") if rows else []
+    judge(len(rows) == 1 and len(fields) == 4 and fields[2] == "holder-job" and fields[1].replace(".", "", 1).isdigit(),
+          "the recorder takes one sample and names the job that holds the lock, not the one waiting for it",
+          f"the recorder wrote {rows!r}, expected one row of four fields naming holder-job\n{said[-400:]}")
+    looked = [line for line in recorded.splitlines() if line.startswith("#")]
+    judge(any("fell 30" in line and "holder-job" in line for line in looked) and len(looked) == 4
+          and all("MB" in line for line in looked[1:]),
+          "on a fall it writes how far the room fell, whose job was running, and the size of each place that could hold it",
+          f"the recorder's look after a fall says {looked!r}, expected a first line and one per place")
 
     print(f"selftest: FAILED, {len(faults)}" if faults else "selftest: passed")
     return 1 if faults else 0
