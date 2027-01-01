@@ -177,15 +177,19 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   into a recycled cell 2,597 → 128 µs (`benchmarks/perf/app`, three rounds under the build lock; the counts were the
   same in every round). Whether a list that scrolls takes longer is *inconclusive*: slower in one round, faster in
   another.
-- What a row becomes can depend on what was shown before it, in one case that is still open. A row has given way; the
-  window then changes so that a style rule such as `.on_landscape(|s| s.wrap(true))` makes that same row wrap. The row
-  does not give way and reaches out of its box — in one tree 99 points past a 390-point window. The cause is
-  `some_row_wraps` in `crates/scion-layout/src/engine.rs`, which is computed against the row set of the pass before.
-  What was measured: eleven groups of 400 random trees, twelve changes each, compared with a fresh layout after every
-  change — 0 differences; two sweeps of 4,200 trees restricted to window, text, list and scroll changes — 0 differences
-  each; a wider sweep of 12,000 trees — 2 differ. An earlier entry here said this dependency never exists, on the first
-  of those measurements alone. The wider sweep withdraws it: the narrow result stands for the changes it covers, and the
-  general claim does not hold.
+- What a row becomes can depend on what was shown before it, in one case that is still open in this release. A row has
+  given way; the window then changes so that a style rule such as `.on_landscape(|s| s.wrap(true))` makes that same row
+  wrap. That row wraps as the rule says — but a row **inside** it does not give way, and reaches out of its box, in one
+  tree 99 points past a 390-point window. The next layout pass heals it, so it is a wrong frame and not a wrong screen
+  for good. The cause is `some_row_wraps` in `crates/scion-layout/src/engine.rs`, which is computed against the row set
+  of the pass before. What was measured: eleven groups of 400 random trees, twelve changes each, compared with a fresh
+  layout after every change — 0 differences; two sweeps of 4,200 trees restricted to window, text, list and scroll
+  changes — 0 differences each; a wider sweep of 12,002 trees, which also flips style values, lets children come, go and
+  turn round, and types text — 2 differ, and both of those came from a change of the window, not from a flip. A
+  differential run of that same sweep, with the same random numbers, puts the cause on this one clause: with the clause
+  corrected 0 of 12,002 differ, and with the correction taken out again exactly those two do. An earlier entry here said
+  this dependency never exists, on the first of those measurements alone. The wider sweep withdraws it: the narrow
+  result stands for the changes it covers, and the general claim does not hold.
 - Fifteen faults an independent reader found are corrected, each with a test: rows that scrolled in during a drag were
   drawn 400 points beside their place for good, what was in a growing box lost its place or stayed distorted, a list
   that got shorter during a drag ended the app (`ReorderableList` takes keys), a zoomed picture vanished when the phone
