@@ -49,6 +49,12 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   released code against the commit the 134 was measured on: +2.3 % in work, and 164 against 151 ms in time on 2 January where the same
   pair gave 162 and 147 earlier that evening. **The new mark for what a row stands for is not the cause: 0.005 % more work.**
   Measured in the same run and in the other direction: a **plain** list needs **70 % less** work than before the repair for going dark.
+  **One caution, added within the hour of publishing the figures above and not yet settled: they may include the cost of a developer
+  tool that no shipped app carries.** `HotRegistry::forget` walks every signal remembered so far for each row it keeps — 32 million
+  passes for one switch at 8,000 rows — and the step measured above is 32.1 million instructions, one for each pass. That module is
+  compiled only in a debug build or with the `devtools` feature, and the benchmark turns `devtools` on. This is read from the code and
+  from the counts, not run; a measurement that settles it is queued, and these figures will be corrected again if it holds. A **plain**
+  list does not go through that loop, so the 70 % above is unaffected.
   1,000 typed rows
   take 145 kB of the 200 KiB there is room for, where they took 112, so about 1,412 fit where about 1,828 did.
 - **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
