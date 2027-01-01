@@ -453,7 +453,7 @@ pub fn markdown_view(
                 MarkdownBlock::CodeBlock { language, code } => {
                     let lang_label = language.as_deref().unwrap_or("code").to_string();
                     let code_clone = code.clone();
-                    let copied = cx.use_state(false);
+                    let copied = cx.component_state(false);
                     let copy_cb = on_copy_code.clone();
                     cx.vstack(move |cx| {
                         cx.hstack(move |cx| {
@@ -689,7 +689,7 @@ pub fn diff_view(
         .background(theme.chip_bg);
 
         for hunk in hunks_owned {
-            let expanded = cx.use_state(true);
+            let expanded = cx.component_state(true);
             let header = hunk.header.clone();
             let lines = hunk.lines;
 

@@ -58,6 +58,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - A field that masks its text, or asks for a password or a code, is left out, though not yet in every case (the note in `docs/STATE.md`);
   `.private()` marks another one. The boxes for a passcode
   no longer show their digits in DevTools and `scion mcp`.
+- What somebody typed is no longer lost at the switch to dark because of a component beside it: a code block whose "Copy" was tapped, a
+  section of a diff that was closed, a figure that had rolled, or a page with a large title that was scrolled. It happened when there was one
+  more or one fewer of them than before, as in a chat with a new answer.
 - A value comes back only where it is certain: the same line, as many of them, the same start. Elsewhere the screen starts afresh and
   `cx.started_afresh()` says so. **What it costs, counted in processor instructions in a build as an app ships, before this work against
   the released code — going dark with `cx.keyed`:** **The figures in this entry describe the version before the loops it names were

@@ -481,7 +481,7 @@ impl PageScaffold {
         let scroll_y = match self.scroll_y {
             Some(existing) => existing,
             None => {
-                let created = cx.create_signal(0.0f32);
+                let created = cx.component_state(0.0f32);
                 self.scroll_y = Some(created);
                 created
             }

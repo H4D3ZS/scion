@@ -285,7 +285,7 @@ pub fn animated_counter<'a>(
     style: TextStyle,
 ) -> NodeBuilder<'a> {
     let style = style.tabular();
-    let left = cx.use_state(String::new());
+    let left = cx.component_state(String::new());
     let last: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
     let rolls: Rc<Cell<u32>> = Rc::new(Cell::new(0));
     cx.zstack(move |cx| {

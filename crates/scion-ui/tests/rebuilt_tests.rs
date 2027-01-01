@@ -90,7 +90,7 @@ fn a_list_with_another_window_leaves_what_was_typed_and_shows_the_rows_it_is_scr
 type Build = fn(&mut UiContext<'_>, Signal<usize>, Signal<String>, Theme);
 
 /// Components that keep something for themselves. What they are bound to is made once, by the page.
-const COMPONENTS: [(&str, Build); 7] = [
+const COMPONENTS: [(&str, Build); 11] = [
     ("a carousel", |cx, active, _, theme| {
         carousel(cx, 3, 200.0, active, theme, |cx| {
             for slide in 0..3 {
@@ -117,6 +117,17 @@ const COMPONENTS: [(&str, Build); 7] = [
     ("a list", |cx, _, _, _| {
         virtual_list(cx, || 90, ROW, 0.0, 300.0, |cx, item| {
             cx.reactive_text(move || format!("item {}", item.get()));
+        });
+    }),
+    ("an answer with code in it", |cx, _, _, theme| markdown_view(cx, "```rust\nlet a = 1;\n```", theme, |_| {})),
+    ("a change of a file", |cx, _, _, theme| diff_view(cx, "a.rs", &parse_diff_hunks("@@ -1,1 +1,1 @@\n-a\n+b\n"), theme)),
+    ("a figure that rolls", |cx, number, _, theme| {
+        cx.button("One more").on_tap(move || number.update(|number| *number += 1));
+        animated_counter(cx, move || number.get() as f64, |number| format!("{number}"), TextStyle::body(theme));
+    }),
+    ("a page with a large title", |cx, _, _, theme| {
+        PageScaffold::new(theme).mount_with_large_title(cx, "Accounts", |cx| {
+            cx.text("Everyday");
         });
     }),
 ];

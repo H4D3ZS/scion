@@ -323,7 +323,7 @@ impl<R: Route> RouterHost<R> {
             initial_top,
             initial_rev,
         )));
-        let tick = cx.use_state(0u64);
+        let tick = cx.component_state(0u64);
         let rev = router.store().select(RouterState::revision);
         let build = Rc::new(build);
 
