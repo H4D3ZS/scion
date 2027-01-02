@@ -197,11 +197,11 @@ The API digest changes with any public declaration.
 | `scion-agent-cockpit` | Shared mobile coding-agent cockpit UI crate built in 100% Safe Scion Rust. | 8 | `ae9563e63976` |
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
-| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 176 | `93e22a2d01df` |
+| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 176 | `4a19915a6bba` |
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 794 | `1158b76b753c` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 514 | `7dea36078e55` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 516 | `0a357078de50` |
 | `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 115 | `ab9cfae9ba14` |
 | `scion-framework` | # Scion, batteries included | 2 | `51a7327b5203` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
@@ -209,7 +209,7 @@ The API digest changes with any public declaration.
 | `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 20 | `fe486fafa6b3` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 164 | `02e2408f3a27` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 78 | `5e6ed958a70e` |
-| `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 87 | `553a1f57ac3b` |
+| `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 87 | `995f2bfdc35c` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
 | `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 392 | `15dd6b71d495` |
