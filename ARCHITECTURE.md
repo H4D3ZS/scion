@@ -213,7 +213,7 @@ The API digest changes with any public declaration.
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
 | `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 389 | `d1334543f826` |
-| `scion-plugin` | Curated 151-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 60 | `ff5df45925ca` |
+| `scion-plugin` | Curated 151-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 60 | `10fd68b068bc` |
 | `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
 | `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
 | `scion-plugin-apple-mapkit` | Native MKMapView maps, annotations and local search on iOS. | 6 | `c90749f6c759` |
