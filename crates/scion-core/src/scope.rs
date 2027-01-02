@@ -33,14 +33,14 @@ struct Owned {
     kept: RefCell<Vec<Box<dyn Any>>>,
     /// What each hook made, in order.
     hooks: RefCell<Hooks>,
-    /// What each hook made in the tree before this one, until it asks for it again.
-    before: RefCell<Before>,
+    /// What each hook made in the tree before this one, until it asks for it again. Only there while somebody may ask.
+    before: RefCell<Option<Box<Before>>>,
     /// Its scrollers, in the order they were made.
     scrollers: RefCell<Vec<NodeId>>,
     /// What it is called in saved state, where its key has a text.
     name: RefCell<Option<String>>,
     /// What was kept of it by an earlier process, until its hooks and its children ask.
-    saved: RefCell<Option<SavedScope>>,
+    saved: RefCell<Option<Box<SavedScope>>>,
     /// A screen comes back whole or not at all.
     is_screen: Cell<bool>,
     /// Its builder is running.
@@ -135,7 +135,7 @@ impl Scope {
     pub(crate) fn expect(&self, saved: SavedScope) {
         self.0.starts_afresh.set(saved.starts_afresh);
         self.0.is_around_screens.set(saved.has_screens());
-        self.0.saved.replace(Some(saved));
+        self.0.saved.replace(Some(Box::new(saved)));
     }
 
     /// Makes it a screen, which is written down only while `is_written` says so.
@@ -232,7 +232,7 @@ impl Scope {
 
     /// Whether something is saved here that somebody would miss, and nobody has asked for it yet.
     pub(crate) fn waits_for_something(&self) -> bool {
-        self.0.saved.borrow().as_ref().is_some_and(SavedScope::is_touched)
+        self.0.saved.borrow().as_ref().is_some_and(|saved| saved.is_touched())
     }
 
     /// Why something that was saved here belongs to nobody now that the builder has run, if anything does. A signal that
@@ -276,7 +276,7 @@ impl Scope {
 
     /// What was saved and nobody has asked for yet: a screen that is not open, a sheet that builds its form later.
     pub(crate) fn still_saved(&self) -> SavedScope {
-        self.0.saved.borrow().clone().unwrap_or_default()
+        self.0.saved.borrow().as_deref().cloned().unwrap_or_default()
     }
 
     /// Takes what was saved of the child that `container` has under `name`.

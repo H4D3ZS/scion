@@ -135,12 +135,12 @@ impl Scope {
 
     /// The next signal that `line` made in the tree before.
     pub(crate) fn kept_signal(&self, line: u64) -> Option<SignalId> {
-        self.0.before.borrow_mut().signals.get_mut(&line)?.pop_front()
+        self.0.before.borrow_mut().as_mut()?.signals.get_mut(&line)?.pop_front()
     }
 
     /// The next store that `line` made in the tree before.
     pub(crate) fn kept_store(&self, line: u64) -> Option<StoreId> {
-        self.0.before.borrow_mut().stores.get_mut(&line)?.pop_front()
+        self.0.before.borrow_mut().as_mut()?.stores.get_mut(&line)?.pop_front()
     }
 
     /// Counts a keyed container, and answers with its place.
@@ -180,7 +180,7 @@ impl Scope {
     /// The scope of the child that `list` had under this key in the tree before.
     pub(crate) fn kept_child(&self, list: ListPlace, is_key: impl Fn(&dyn Any) -> bool) -> Option<Scope> {
         let mut before = self.0.before.borrow_mut();
-        let children = before.children.get_mut(&list.place)?;
+        let children = before.as_mut()?.children.get_mut(&list.place)?;
         let at = children.iter().position(|child| child.scope.is_live() && is_key(&*child.key))?;
         children.remove(at).map(|child| child.scope)
     }
@@ -198,11 +198,11 @@ impl Scope {
             next.stores.entry(line).or_default().push_back(id);
         }
         // A child nobody asked for in between, such as a tab that was not opened, keeps waiting.
-        let waiting = std::mem::take(&mut before.children).into_values().flatten();
+        let waiting = before.take().map(|before| before.children).unwrap_or_default().into_values().flatten();
         for child in made.children.into_iter().chain(waiting).filter(|child| child.scope.is_live()) {
             next.children.entry(child.container).or_default().push_back(child);
         }
-        *before = next;
+        *before = Some(Box::new(next));
         self.0.signals.borrow_mut().clear();
         self.0.stores.borrow_mut().clear();
         self.0.scrollers.borrow_mut().clear();
@@ -221,7 +221,7 @@ impl Scope {
         let hooks = self.0.hooks.borrow();
         let before = self.0.before.borrow();
         // One that waits to be asked for again, such as a tab after a switch to dark, is as open as the others.
-        let all = before.children.values().flatten().chain(&hooks.children);
+        let all = before.iter().flat_map(|before| before.children.values()).flatten().chain(&hooks.children);
         all.filter(|child| child.scope.is_live()).map(of).collect()
     }
 
@@ -239,6 +239,7 @@ impl Scope {
     pub(crate) fn changed_lines(&self) -> Vec<ChangedLine> {
         let (before, hooks) = (self.0.before.borrow(), self.0.hooks.borrow());
         let mut changed = Vec::new();
+        let Some(before) = before.as_ref() else { return Vec::new() };
         for (&line, &was) in &before.lines {
             let now = hooks.lines.get(&line).copied().unwrap_or_default();
             if now != was {
@@ -254,6 +255,7 @@ impl Scope {
     /// The children of the lists whose line made another number of lists in the tree before.
     pub(crate) fn children_of_changed_lists(&self) -> Vec<Self> {
         let (before, hooks) = (self.0.before.borrow(), self.0.hooks.borrow());
+        let Some(before) = before.as_ref() else { return Vec::new() };
         let is_changed =
             |line: &u64| before.lists.get(line).is_some_and(|was| hooks.lists.get(line).copied().unwrap_or_default() != *was);
         let all = before.children.values().flatten().chain(&hooks.children);
@@ -263,17 +265,22 @@ impl Scope {
     /// What no hook asked for again, once the builder has run. The children stay: a tab is built
     /// when the user opens it, and finds its state then.
     pub(crate) fn leftovers(&self) -> (Vec<SignalId>, Vec<StoreId>) {
-        let mut before = self.0.before.borrow_mut();
+        let mut kept = self.0.before.borrow_mut();
+        let Some(before) = kept.as_mut() else { return (Vec::new(), Vec::new()) };
         let signals = std::mem::take(&mut before.signals).into_values().flatten().collect();
         let stores = std::mem::take(&mut before.stores).into_values().flatten().collect();
         before.lines.clear();
         before.lists.clear();
+        // Where no child waits there is nothing left to ask for, as in every row.
+        if before.children.values().all(VecDeque::is_empty) {
+            *kept = None;
+        }
         (signals, stores)
     }
 
     /// Takes the children that wait, for a tree that starts afresh.
     pub(crate) fn take_waiting(&self) -> Vec<Self> {
-        let waiting = std::mem::take(&mut self.0.before.borrow_mut().children);
+        let waiting = self.0.before.borrow_mut().as_mut().map(|before| std::mem::take(&mut before.children)).unwrap_or_default();
         waiting.into_values().flatten().map(|child| child.scope).filter(Self::is_live).collect()
     }
 
@@ -345,6 +352,25 @@ mod tests {
         around.children_ended(made);
         assert!(around.is_repeated(9), "the keys are gone, and nothing was busy");
         assert!(around.0.hooks.borrow().children.is_empty());
+    }
+
+    /// Every row of a list has a scope for as long as it is there. What it needs only while it is built again, or after a restart, is
+    /// made then.
+    #[test]
+    fn a_scope_is_as_large_as_what_a_row_needs() {
+        let size = size_of::<super::super::Owned>();
+        eprintln!("a scope has {size} bytes, and {} more while it is built again", size_of::<Before>());
+        assert!(size <= 576, "{size} bytes for each row that is open");
+
+        let scope = Scope::default();
+        scope.made_signal(7, SignalId::default());
+        scope.begin_again();
+        assert!(scope.0.before.borrow().is_some(), "it is built again");
+        assert!(scope.kept_signal(7).is_some() && scope.kept_signal(7).is_none());
+        scope.made_signal(7, SignalId::default());
+        assert!(scope.changed_lines().is_empty());
+        scope.leftovers();
+        assert!(scope.0.before.borrow().is_none(), "it was built again, and nobody waits");
     }
 
     /// A loop over ten thousand rows asks for the second one whether the first was given something, and for no other.

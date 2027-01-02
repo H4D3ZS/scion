@@ -612,8 +612,9 @@ outside, and what the page said was read each time. **It is an emulator and no p
 ### Open on 2 January
 
 - **Nothing of this section ran on a phone, and nothing of iOS outside a Mac.**
-- **A row is about 300 bytes larger than before the restoration work**, also one that is open. Found by the workstream for performance, with its own test. By size alone most of it is what a
-  row keeps for the case that it is built again, and it can be made when it is needed. Not done.
+- **A row had become about 300 bytes larger through the restoration work**, also one that is open. Found by the workstream for performance, with its own test. What a scope needs only while it is built
+  again or after a restart is made then, and no longer lies in every one: **568 bytes**, measured in `so3-53`, which holds it with a test. Before it was 896 by the sum of its fields,
+  which nobody measured. It is the size of the scope alone. What a whole row takes was not measured again.
 - Closing a screen with many rows is measured nowhere.
 - The sheet that could be left open and out of sight is mended by another workstream. The test for it from this side waits for that commit.
 - A camera on iOS that runs on after its screen was left: nobody has it.
