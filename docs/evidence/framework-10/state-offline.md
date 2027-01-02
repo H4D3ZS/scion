@@ -606,8 +606,27 @@ outside, and what the page said was read each time. **It is an emulator and no p
 
 - **Once it was no result:** the system did not end the process at the first try, which was seen by its number. It was done again.
 - **A language that is changed while the app is not running** did not reach it: the system started it in the old one, twice, and said so itself. So that case was not tried.
-- *Not executed*: the camera, a video, documents, pictures of `image-editor`, the queue of the analytics plugins, `restyle()`, and the twenty points with Finance. The machine was needed for
-  something else by then.
+- *Not executed*: the camera, a video, documents, pictures of `image-editor`, the queue of the analytics plugins, and `restyle()`.
+
+**Finance, twenty points, 08:59 to 09:09** (package `0a0ff8e546ed`, `so3-54`, which kept every build away). At each the app was left, its process was ended by the system, it was opened, and what is
+on the screen was read before and after. A point only counts where the process has another number.
+
+| Points | Result |
+|---|---|
+| Overview; second tab; filter form empty, with a text, with a category, an amount and a period; the filtered list; an empty payment; a merchant and a wrong amount; the right amount and another category; the budgets; the empty search; the search with a word and what it found; the page of a payment; the sheet over it; a form in the dark | as it was |
+| The saved payment in the list | as it was, but for the passing message |
+| The filtered list after a scroll | as it was. It shows nothing about scrolling: the list may be too short for it |
+| The system's calendar open over the form | the form with everything in it. **The calendar is closed** |
+| The form scrolled to its end, and the overview scrolled | everything typed is there. **Both are at the top again** |
+
+- **A defect, found here: on Android no page comes back to where it was scrolled.** The offset is written down and given back; that is tested headless, and on the iPhone simulator it was seen. This record said
+  "scroll" for both phones, and for Android nobody had looked. By reading, the offset was set before Android had laid out the content, when there is nothing to scroll yet.
+  **Mended since, and seen on the same emulator** (10:00 to 10:01, package `bc721e9ad2be`, `so3-55`): the overview, the whole list of payments and the form scrolled to its end were each where they had
+  been, in a new process. That package also has the work on overlays in it, so this does not show which change did it; the same package without this one is built for that (`so3-57`) and *not executed* yet.
+  Scrolling to the side goes the same way and was not tried.
+- With the payment form open, the day changed with the time zone. Finance went on, the form was there, and the day it suggests was the new one. A payment had been saved before, so it is not the
+  very state in which it once ended.
+- **No results, and done again:** a walk on the lock screen, a list that was read while a form was closing over it, and twice a search in which nothing had been typed.
 
 ### Open on 2 January
 

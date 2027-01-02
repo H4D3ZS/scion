@@ -76,9 +76,9 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices and open sheets come back
   by themselves. iOS keeps them with the scene, Android in the activity's bundle, and both drop them when the user closes the app.
   `Route::from_route_id` has to know the ids that `route_id` gives.
-  **Scroll offsets: on iOS they come back, seen on a simulator. On Android the page is there but not how far it was scrolled** -- seen on
-  an emulator on 2 January. This entry said both platforms; for Android it had only been tested headless, where the fault cannot show.
-  A repair is being written.
+  **A page comes back to where it was scrolled as well**, seen on an iPhone simulator and on an Android emulator. On Android it did not
+  before 2 January, though this entry said so: it had only been tested without a screen, where the fault cannot show. Scrolling to the side
+  was not tried there.
 - `cx.restores(signal)` and `cx.restores_as` do the same for state of your own, `cx.persist_store` for a store.
 - A field that masks its text, or asks for a password or a code, is left out, though not yet in every case (the note in `docs/STATE.md`);
   `.private()` marks another one. The boxes for a passcode

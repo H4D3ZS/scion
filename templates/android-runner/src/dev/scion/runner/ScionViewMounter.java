@@ -1791,7 +1791,7 @@ public final class ScionViewMounter {
                     if (f[1] > 0.5f) {
                         scroll.smoothScrollTo(scroll.getScrollX(), y);
                     } else {
-                        scroll.scrollTo(scroll.getScrollX(), y);
+                        scrollOnceLaidOut(scroll, () -> scroll.scrollTo(scroll.getScrollX(), y));
                     }
                 }
                 break;
@@ -1803,7 +1803,7 @@ public final class ScionViewMounter {
                     if (f[1] > 0.5f) {
                         scroll.smoothScrollTo(x, scroll.getScrollY());
                     } else {
-                        scroll.scrollTo(x, scroll.getScrollY());
+                        scrollOnceLaidOut(scroll, () -> scroll.scrollTo(x, scroll.getScrollY()));
                     }
                 }
                 break;
@@ -2530,6 +2530,18 @@ public final class ScionViewMounter {
     public int[] hotScrollOffset(long id) {
         View v = views.get(id);
         return v == null ? null : new int[] {v.getScrollX(), v.getScrollY()};
+    }
+
+    /**
+     * Runs {@code to} now, or after the layout that {@code scroll} waits for. Before it the content has no height, nothing can be
+     * scrolled, and a page that came back after the system had ended the app stayed at its start.
+     */
+    static void scrollOnceLaidOut(View scroll, Runnable to) {
+        if (scroll.isLaidOut() && !scroll.isLayoutRequested()) {
+            to.run();
+        } else {
+            scroll.post(to);
+        }
     }
 
     /** {@code scion dev}: restores an offset read by {@link #hotScrollOffset} after layout. */

@@ -1449,3 +1449,62 @@ public final class Harness {
         ],
     );
 }
+
+/// A page comes back to where it was scrolled. Rust says so in the frame that makes the page, and Android lays out its content only
+/// afterwards: before that there is nothing to scroll, and the page stayed at its start.
+#[test]
+fn a_page_that_came_back_is_scrolled_once_it_is_laid_out() {
+    let mounter = runner("ScionViewMounter");
+    let start = "    static void scrollOnceLaidOut(";
+    let (_, rest) = mounter.split_once(start).expect("the method");
+    let scrolls = format!(
+        "package dev.scion.runner;\nimport android.view.View;\nclass Scrolls {{\n{start}{}\n    }}\n}}\n",
+        rest.split_once("\n    }\n").unwrap().0
+    );
+    run_harness("scrolled", &[
+        ("android/view/View.java", r#"
+package android.view;
+/** A scroller: it goes no further than its content does, and that has a height once it was laid out. */
+public class View {
+    public int content, y;
+    private boolean isLaidOut, isRequested = true;
+    private final java.util.List<Runnable> later = new java.util.ArrayList<>();
+    public boolean isLaidOut() { return isLaidOut; }
+    public boolean isLayoutRequested() { return isRequested; }
+    public boolean post(Runnable what) { later.add(what); return true; }
+    public void scrollTo(int to) { y = Math.max(0, Math.min(to, content)); }
+    public void requestLayout() { isRequested = true; }
+    /** The next frame: the layout, and then what was posted. */
+    public void frame(int height) { content = height; isLaidOut = true; isRequested = false; later.forEach(Runnable::run); later.clear(); }
+}"#),
+        ("dev/scion/runner/Scrolls.java", &scrolls),
+        ("dev/scion/runner/Harness.java", r#"
+package dev.scion.runner;
+import android.view.View;
+public class Harness {
+    static void check(boolean is, String what) { if (!is) throw new AssertionError(what); }
+    public static void main(String[] args) {
+        View page = new View();
+        Scrolls.scrollOnceLaidOut(page, () -> page.scrollTo(340));
+        page.frame(900);
+        check(page.y == 340, "a page that has just been made is at " + page.y);
+
+        Scrolls.scrollOnceLaidOut(page, () -> page.scrollTo(500));
+        check(page.y == 500, "one that is there is scrolled at once, and is at " + page.y);
+
+        // More was loaded, and the page is to be scrolled to it.
+        page.requestLayout();
+        Scrolls.scrollOnceLaidOut(page, () -> page.scrollTo(1400));
+        page.frame(2000);
+        check(page.y == 1400, "one that has grown is at " + page.y);
+        System.out.println("OK");
+    }
+}
+"#),
+    ]);
+    // Both ways a page can be scrolled ask it.
+    for (case, next) in [("case 19: {", "case 21: {"), ("case 21: {", "case 18: {")] {
+        let body = mounter.split_once(case).and_then(|(_, rest)| rest.split_once(next)).expect("the case").0;
+        assert!(body.contains("scrollOnceLaidOut(scroll, () -> scroll.scrollTo("), "{case} scrolls by itself");
+    }
+}
