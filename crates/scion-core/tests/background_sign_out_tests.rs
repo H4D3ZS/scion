@@ -13,14 +13,21 @@ fn a_sign_out_stops_what_carries_on_also_before_it_has_begun() {
     let ends = Arc::new(Mutex::new(Vec::new()));
     let later: Arc<Mutex<Option<Later>>> = Arc::default();
     let (told, keep) = (Arc::clone(&ends), Arc::clone(&later));
+    let (returns, has_returned) = mpsc::channel();
     background::install_carrier(move |work| {
         let (told, name) = (Arc::clone(&told), work.identifier.clone());
         let is_later = name == "later";
+        let (returns, moves) = (returns.clone(), name == "moved");
         let run: Later = Box::new(move || work.run(|_| {}, drop, move |ok| told.lock().unwrap().push(format!("{name} {ok}"))));
         if is_later {
             *keep.lock().unwrap() = Some(run);
         } else {
-            std::thread::spawn(run);
+            std::thread::spawn(move || {
+                run();
+                if moves {
+                    let _ = returns.send(());
+                }
+            });
         }
         Ok(())
     });
@@ -69,7 +76,8 @@ fn a_sign_out_stops_what_carries_on_also_before_it_has_begun() {
     })
     .unwrap();
     has_moved.recv_timeout(wait).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    // Not a span of time: as long as its handler is at work it is named for that, and nothing would be shown here.
+    has_returned.recv_timeout(wait).expect("its handler has returned");
     let still = signed_out().left;
     let work = still.iter().find(|part| part.what.contains("goes on")).expect("both still write");
     assert!(work.why.message().contains("Mia's letters"), "{}", work.why.message());
