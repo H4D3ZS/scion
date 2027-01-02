@@ -201,9 +201,9 @@ The API digest changes with any public declaration.
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 794 | `1158b76b753c` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 513 | `6e5cb7931a61` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 514 | `7dea36078e55` |
 | `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 115 | `ab9cfae9ba14` |
-| `scion-framework` | # Scion, batteries included | 2 | `070a0e494780` |
+| `scion-framework` | # Scion, batteries included | 2 | `51a7327b5203` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
 | `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 20 | `fe486fafa6b3` |
@@ -212,7 +212,7 @@ The API digest changes with any public declaration.
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 87 | `553a1f57ac3b` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
-| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 389 | `d1334543f826` |
+| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 392 | `15dd6b71d495` |
 | `scion-plugin` | Curated 151-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 60 | `10fd68b068bc` |
 | `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
 | `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
