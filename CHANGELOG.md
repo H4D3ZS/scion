@@ -328,6 +328,11 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   `SharedElementDelta`, `shared_element_delta` and `keyboard_docked_offset` are gone. No host ever read
   them. `docs/MIGRATION.md` says what to use.
 - **Breaking**: `ScrollMotionBinding` has two more fields; build it with `ScrollMotionBinding::new`.
+- **Breaking**, for whoever writes a host: `ExitPool::finish` takes one more argument, whether the host can show a part of a picture.
+  `motion::Crop` is two numbers and not four, how wide and how high the place of the picture is. `ShapeItem` has the field `fit`. And
+  the view of an overlay is attached to the root, or to the content of a sheet of the system, and not to the view it was called in:
+  `Runtime::shown_in` says which. They are there for the hosts. No app and no plugin in this repository uses them, and none outside
+  it is known.
 - `.follows(source, channel, stops)` moves a view along with whatever moves another one.
 - `keyframe_track` with a curve or a spring for every stop, and `background_keyframes`.
 - A part of a `sequence`, `parallel` or `stagger` keeps its repeats and its completion callback. Both
@@ -356,27 +361,36 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   the Finance lab's "New goal", a flick closed the sheet, and tapping the button that opens it then left only a grey
   rectangle — the sheet counted as open and was out of sight, and restarting the app was the way out. Seen twice on an
   emulator, the second time from a fresh start. A sheet now opens where it opened first, also after a flick has closed
-  it, and one resting at its lower height counts a drag from there. **Still open, and it comes with the sheet's
-  layering: a slow drag can leave a sheet out of sight and open.** The repair's evidence is headless — on a device it
+  it, and one resting at its lower height counts a drag from there. **A slow drag no longer leaves
+  it out of sight and open**: a sheet that Scion draws is as high as its highest height now, so that at a lower one the rest of
+  it is below.
+  The repair's evidence is headless — on a device it
   is *not executed*. **The fault is older than the fix, which made it common rather than
   possible**: a slow drag of more than 382 points closed that sheet before as well, and left it in the same state. The
   cause is that letting go of a sheet both closes it and lets the engine carry it to the nearest height, while nothing
   puts it back when it opens again — so it opens where the engine left it. That also tells the two labs apart: with a
   window of 850 points, "New goal" rests halfway at 136 and "Add to a list" at 170, so a flick of 150 passes the mark
   for one and not the other, and the first is carried to 272 while the second returns to 0.
-- What a row becomes can depend on what was shown before it, in one case that is still open in this release. A row has
-  given way; the window then changes so that a style rule such as `.on_landscape(|s| s.wrap(true))` makes that same row
-  wrap. That row wraps as the rule says — but a row **inside** it does not give way, and reaches out of its box, in one
-  tree 99 points past a 390-point window. The next layout pass heals it, so it is a wrong frame and not a wrong screen
-  for good. The cause is `some_row_wraps` in `crates/scion-layout/src/engine.rs`, which is computed against the row set
-  of the pass before. What was measured: eleven groups of 400 random trees, twelve changes each, compared with a fresh
-  layout after every change — 0 differences; two sweeps of 4,200 trees restricted to window, text, list and scroll
-  changes — 0 differences each; a wider sweep of 12,002 trees, which also flips style values, lets children come, go and
-  turn round, and types text — 2 differ, and both of those came from a change of the window, not from a flip. A
-  differential run of that same sweep, with the same random numbers, puts the cause on this one clause: with the clause
-  corrected 0 of 12,002 differ, and with the correction taken out again exactly those two do. An earlier entry here said
-  this dependency never exists, on the first of those measurements alone. The wider sweep withdraws it: the narrow
-  result stands for the changes it covers, and the general claim does not hold.
+- What a row becomes no longer depends on what was shown before it, in the one case that was found. A row had given way; the
+  window then changed so that a style rule such as `.on_landscape(|s| s.wrap(true))` made that same row wrap. A row **inside** it
+  did not give way then, and reached out of its box until the next layout pass, in one tree 99 points past a 390-point window.
+  Shown by a test for a phone that is turned. Of 12,002 random trees 2 had it, and with the correction none. Other ways to it are
+  not ruled out. An earlier entry here said that the dependency never exists. That was more than had been measured.
+- **A sheet, a dialog, a menu, an open photo and a `Modal` lie over the whole window, wherever they are called.** Called in a screen,
+  as `docs/MIGRATION.md` shows it, they had only the room that was left there: a sheet or a dialog the strip below the page with its
+  button under the bar of the system, and a menu pushed down what came after it. What is typed in one is still as private as the
+  place it is called from, and it goes and hides with its screen. Each of the five is a test that fails on the code before. The fault
+  was seen on an Android emulator and, for the sheet and the menu, in UIKit's own window on a Mac. There the repair was checked as
+  well. It was not looked at on the emulator yet, and nothing of this on a phone.
+- A drawn sheet that is open when the phone goes dark stays at the height it was dragged to. Before, it could be drawn in one place
+  and count the next drag from another.
+- What leaves a list or a screen without a rebuild is seen to leave. Its view was taken out before the exit began. Under Reduce Motion
+  it fades where it is.
+- A page that grows out of a card is seen on Android while it grows, and a card that closes shows the picture it had and not a closer
+  part of it. A quick drag of an enlarged picture is no tap any more.
+- Time goes on while an app shows something that does not change. Its clock stood still whenever no frame was needed, so "just now"
+  stayed "just now". In the background it still stands still.
+- The layout gives back what the largest screen needed when memory is short and in the background.
 - An app no longer ends when a row of a list is held while the tree is built again in a lower window.
 - Fifteen faults an independent reader found are corrected, each with a test: rows that scrolled in during a drag were
   drawn 400 points beside their place for good, what was in a growing box lost its place or stayed distorted, a list
