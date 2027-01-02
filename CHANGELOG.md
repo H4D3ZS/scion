@@ -73,9 +73,12 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
   rejection. Signing it again needs the key of the approver. A pass is of the whole repository now, so each has to be run once more.
 
 ### What the user left is there again (`scion-core`, `scion-router`, `scion-platform`, `scion-ios`, `scion-android`)
-- After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices, open sheets and scroll
-  offsets come back by themselves. iOS keeps them with the scene, Android in the activity's bundle, and both drop them when the user
-  closes the app. `Route::from_route_id` has to know the ids that `route_id` gives.
+- After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices and open sheets come back
+  by themselves. iOS keeps them with the scene, Android in the activity's bundle, and both drop them when the user closes the app.
+  `Route::from_route_id` has to know the ids that `route_id` gives.
+  **Scroll offsets: on iOS they come back, seen on a simulator. On Android the page is there but not how far it was scrolled** -- seen on
+  an emulator on 2 January. This entry said both platforms; for Android it had only been tested headless, where the fault cannot show.
+  A repair is being written.
 - `cx.restores(signal)` and `cx.restores_as` do the same for state of your own, `cx.persist_store` for a store.
 - A field that masks its text, or asks for a password or a code, is left out, though not yet in every case (the note in `docs/STATE.md`);
   `.private()` marks another one. The boxes for a passcode
