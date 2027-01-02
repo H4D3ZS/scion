@@ -202,7 +202,7 @@ The API digest changes with any public declaration.
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 516 | `0a357078de50` |
-| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 115 | `ab9cfae9ba14` |
+| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 116 | `93cbaee7674a` |
 | `scion-framework` | # Scion, batteries included | 2 | `51a7327b5203` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
@@ -241,7 +241,7 @@ The API digest changes with any public declaration.
 | `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 19 | `c2b3988fdee9` |
 | `scion-store-contract` | What an app and its server agree on about purchases: products and prices, one purchase, what it opens, and the words they say to each other about it. | 54 | `c908bb88e3ea` |
 | `scion-store-server` | The server's half of purchases, for a server in Rust. | 61 | `941842ddf059` |
-| `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 131 | `af197241da96` |
+| `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 132 | `27ddcd3b91e6` |
 | `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 370 | `31e627f031a3` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 59 | `790e6adc9b75` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 6 | `8616ac0084fc` |
