@@ -587,10 +587,31 @@ and "ignored" in a total reads like nothing at all. Another workstream asked, af
 ends early would have been green. It asks for at least 200,000 now. It ran again in `so3-41`, on the
 queue as it is: **333,219 orders of up to five events, in 37.9 seconds, and none loses or repeats a change.** Six and seven have not run since 31 December.
 
+### On an emulator, 2 January, 08:20 to 08:27
+
+Android 16, `scion_accept_api36`, a debug build of `a3b034fe` with the fixture `android-leaving`, which writes on its page what it holds (`so3-52`, package `267e65115824`). It was opened, tapped and typed in from
+outside, and what the page said was read each time. **It is an emulator and no phone, and nothing of it is about iOS.** The log has no crash of the app.
+
+| What was done | What was there |
+|---|---|
+| A note, 1.800 and another day, then the dark, larger text, and a time zone where it is still yesterday | all of it, in the same process, built again three times |
+| The same, for the builder that calls `update()` on a value nobody had changed | it counted 1, 2, 3, and the app went on. Before `c9ce7ba5` this was the panic |
+| The language changed to German of Austria while the app is open | 1.800 is 1,800, and still 1.8. Android makes the activity anew for that, so this is what is written down and read again, and not the tree that is built again |
+| Left, ended by the system, opened in French | the same: 1,800, still 1.8, in a new process |
+| On the second page, built again for the light, then Back | the form, and not out of the app |
+| On the second page, ended by the system, opened, then Back | the second page, and then the form with everything in it |
+| A loaded picture, a picked photo and a sound that plays, then a sign-out | both files gone from the cache, no player left, the form empty. `left` is empty |
+| A note, a sign-out, ended by the system, opened | an empty form |
+| Closed by hand from the list of recent apps, opened | an empty form, as it should be |
+
+- **Once it was no result:** the system did not end the process at the first try, which was seen by its number. It was done again.
+- **A language that is changed while the app is not running** did not reach it: the system started it in the old one, twice, and said so itself. So that case was not tried.
+- *Not executed*: the camera, a video, documents, pictures of `image-editor`, the queue of the analytics plugins, `restyle()`, and the twenty points with Finance. The machine was needed for
+  something else by then.
+
 ### Open on 2 January
 
-- **Nothing of this section ran on a phone.** Asked for, and waiting for a turn on an emulator: the pictures after a sign-out, an activity that is closed on purpose, the points at
-  which state is written down, and the sounds.
+- **Nothing of this section ran on a phone, and nothing of iOS outside a Mac.**
 - **A row is about 300 bytes larger than before the restoration work**, also one that is open. Found by the workstream for performance, with its own test. By size alone most of it is what a
   row keeps for the case that it is built again, and it can be made when it is needed. Not done.
 - Closing a screen with many rows is measured nowhere.

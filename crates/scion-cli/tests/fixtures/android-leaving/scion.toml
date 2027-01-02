@@ -1,0 +1,6 @@
+[app]
+name = "Android Leaving"
+bundle_id = "dev.scion.androidleaving"
+
+[sdk]
+enabled = ["audio", "filesystem", "photos"]
