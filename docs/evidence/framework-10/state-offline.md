@@ -572,6 +572,11 @@ has its own faults, in the table of jobs.
 | `so3-41` | storage that says when it does not know, as handed in, and the longer walk; 06:18 to 06:22 | all 0; 787 passed, 12 ignored |
 | `so3-43` | the queue of the analytics plugins, 06:27 to 06:29 | all 0; 8 planted faults found |
 | `so3-51` | the same where it lands, 07:47 to 07:50 | all 0; 205 passed, 2 ignored |
+| `so3-52`, `so3-54` | the packages for the emulator, and the lock for the walk with Finance | see above |
+| `so3-53` | a smaller scope for each row, 08:36 to 08:40 | all 0; 1,480 passed, 9 ignored |
+| `so3-55` | a page that is scrolled once it is laid out, 09:54 to 09:58 | all 0; with the code as it was the page is at 0 |
+| `so3-56` | the sheet that was dragged low, 10:15 to 10:16 | all 0; found without the line |
+| `so3-57`, `so3-58` | the package without the scroll repair; what 2,000 rows take | *not executed* |
 
 Passed is the raw sum of a log. A suite that ran twice in a job is in it twice.
 
@@ -635,5 +640,6 @@ on the screen was read before and after. A point only counts where the process h
   again or after a restart is made then, and no longer lies in every one: **568 bytes**, measured in `so3-53`, which holds it with a test. Before it was 896 by the sum of its fields,
   which nobody measured. It is the size of the scope alone. What a whole row takes was not measured again.
 - Closing a screen with many rows is measured nowhere.
-- The sheet that could be left open and out of sight is mended by another workstream. The test for it from this side waits for that commit.
+- The sheet that could be left open and out of sight is mended by another workstream. The test for it from this side is in and green (`so3-56`): with one sheet more or less after the app
+  was built again, a sheet counts from where it is drawn. Without the line it is about, the sheet lies 272 points too low.
 - A camera on iOS that runs on after its screen was left: nobody has it.

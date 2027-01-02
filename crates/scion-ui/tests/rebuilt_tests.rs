@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use scion_core::region::{CalendarDate, Region, region, set_region, set_today};
-use scion_core::{EventKind, EventPayload, WidgetKind};
+use scion_core::{EventKind, EventPayload, MotionHost, NodeId, PanEvent, PanPhase, PanSample, WidgetKind};
 use scion_ui::gestures::ReorderableList;
 use scion_ui::prelude::*;
 use scion_ui::virtualize::{virtual_grid, virtual_list, virtual_list_variable};
@@ -201,4 +201,111 @@ fn one_component_more_leaves_what_was_typed() {
         }
     }
     assert!(lost.is_empty(), "what was typed beside it is gone:\n{}", lost.join("\n"));
+}
+
+/// A form in an app with a sheet, and the engine that brings the sheet to rest.
+struct Phone {
+    rt: Runtime,
+    motion: MotionHost,
+    note: Signal<String>,
+    is_open: Signal<bool>,
+}
+
+impl Phone {
+    fn build(rt: &mut Runtime, sheets: usize) -> (Signal<String>, Signal<bool>) {
+        rt.build(|cx| {
+            let (note, is_open) = (cx.use_state(String::new()), cx.use_state(true));
+            cx.screen(|cx| {
+                cx.text_input(note);
+                for number in 0..sheets {
+                    let is_open = if number == 0 { is_open } else { cx.component_state(false) };
+                    BottomSheet::new(Theme::light()).detents(vec![0.6, 0.92]).mount(cx, is_open, move |cx| {
+                        cx.text(format!("sheet {number}"));
+                    });
+                }
+            });
+            (note, is_open)
+        })
+    }
+
+    fn new(sheets: usize) -> Self {
+        let mut rt = Runtime::with_viewport(Viewport { width: 392.0, height: 850.0, ..Viewport::default() });
+        let (note, is_open) = Self::build(&mut rt, sheets);
+        let mut phone = Self { rt, motion: MotionHost::new(), note, is_open };
+        phone.play(1_000);
+        phone
+    }
+
+    fn goes_dark(&mut self, sheets: usize) {
+        let mut next = dark(&mut self.rt);
+        (self.note, self.is_open) = Self::build(&mut next, sheets);
+        // Where the tree is another one a host makes its views anew, and the engine knows nothing of them.
+        if !next.adopt_mounted_from(&self.rt) {
+            self.motion = MotionHost::new();
+        }
+        self.rt = next;
+        self.play(1_000);
+    }
+
+    fn play(&mut self, ms: u64) {
+        for _ in 0..ms / 16 {
+            let mut ops = self.rt.flush_mutations();
+            self.motion.observe(&mut ops);
+            self.motion.advance(&mut self.rt, 16);
+        }
+    }
+
+    /// The sheet that is open.
+    fn sheet(&self) -> NodeId {
+        let (mut at, _) = self.rt.nodes().find(|(_, node)| node.text.as_deref() == Some("sheet 0")).unwrap();
+        while self.rt.get_node(at).unwrap().tag.as_deref() != Some(SHEET_CONTENT_TAG) {
+            at = self.rt.get_node(at).unwrap().parent.unwrap();
+        }
+        at
+    }
+
+    /// How far below its highest place it is drawn.
+    fn down(&self) -> f32 {
+        self.motion.engine().pose(self.sheet()).map_or(0.0, |pose| pose.translate_y)
+    }
+
+    /// Drags it slowly, and answers whether it is still open.
+    fn drag(&mut self, dy: f32) -> bool {
+        let node = self.sheet();
+        let pan = self.rt.get_node(node).unwrap().event_handlers[&EventKind::Pan];
+        for (phase, ty, event) in [
+            (PanPhase::Began, 0.0, PanEvent::Began),
+            (PanPhase::Changed, dy, PanEvent::Changed { dx: 0.0, dy, vx: 0.0, vy: 0.0 }),
+            (PanPhase::Ended, dy, PanEvent::Ended { vx: 0.0, vy: 0.0 }),
+        ] {
+            self.motion.push_pan_sample(PanSample { node, phase, tx: 0.0, ty, vx: 0.0, vy: 0.0 });
+            self.play(16);
+            self.rt.dispatch_event(pan, EventPayload::Pan(event));
+        }
+        self.play(2_000);
+        self.rt.enter(|| self.is_open.get_untracked())
+    }
+}
+
+/// Somebody has dragged the sheet to its lower height when the phone goes dark. With as many sheets as before it stays there. With
+/// another number it starts again at its first place. In both, what it counts from is where it is drawn: a short drag closes it from
+/// its lower height only.
+#[test]
+fn a_sheet_that_was_dragged_low_counts_from_where_it_is_drawn() {
+    for (before, after) in [(1, 1), (2, 2), (1, 2), (2, 1)] {
+        let _ = scion_core::drain_requests();
+        let what = format!("{before} before and {after} after");
+        let mut phone = Phone::new(before);
+        phone.note.set("dear Ada".into());
+        assert!(phone.drag(200.0));
+        let low = phone.down();
+        assert!(low > 200.0, "{what}: it is not low, and this shows nothing: {low}");
+
+        phone.goes_dark(after);
+        assert_eq!(phone.note.get_untracked(), "dear Ada", "{what}: what was typed is gone");
+        let is_low = before == after;
+        let place = if is_low { low } else { 0.0 };
+        assert!((phone.down() - place).abs() < 0.5, "{what}: {} points down, and not {place}", phone.down());
+        assert_eq!(phone.drag(150.0), !is_low, "{what}: it counts from another place than it is drawn at");
+    }
 }
